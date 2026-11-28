@@ -68,7 +68,9 @@ from fsutil import atomic_write_bytes
 from procutil import restart_pending, schedule_clean_exit
 from backup_crypto import is_wrapped, unwrap, wrap
 from settings import (
+    DEFAULT_AUTOCLOSE_DAYS,
     DEFAULT_DAILY_AUTOFIX_LIMIT,
+    DEFAULT_FOLLOWUP_DELAY_DAYS,
     PBKDF2_ITERATIONS,
     Settings,
     SettingsStore,
@@ -817,6 +819,7 @@ def _settings_page(
     allow_all_chk = " checked" if s.autofix_allow_all else ""
     unlimited_chk = " checked" if s.daily_autofix_unlimited else ""
     blocklist_chk = " checked" if s.autofix_blocklist_on_repeat else ""
+    followups_chk = " checked" if s.ticket_followups_enabled else ""
     ids_lock = ' readonly class="locked"' if s.autofix_allow_all else ""
     limit_lock = ' readonly class="locked"' if s.daily_autofix_unlimited else ""
 
@@ -970,6 +973,21 @@ def _settings_page(
     Auto-fix blocklists on a repeat
   </label>
   <div class="note">When a Reporter's Auto-fix brings back what looks like the same release, Usher runs Mark Failed once by itself: it blocklists that release and searches again. Off by default. Risks: a good release can be blocklisted when the download client was at fault; the only available release can be removed; and the blocklist grows. Admin Fixes never trigger it.</div>
+
+  <h2>Ticket follow-ups</h2>
+  <label class="inline-check" for="ticket-followups">
+    <input type="checkbox" id="ticket-followups" name="ticket_followups_enabled"{followups_chk}>
+    Follow up on open Tickets
+  </label>
+  <div class="note">Applies to Tickets filed through Usher. When no Auto-fix ran, you get a reminder once at the Follow-up delay and once at the Auto-close age; Usher never closes those Tickets.</div>
+
+  <label>Follow-up delay (days)</label>
+  <input type="text" name="followup_delay_days" value="{int(s.followup_delay_days)}" inputmode="numeric" pattern="[0-9]+" required>
+  <div class="note">At least 1. Default {DEFAULT_FOLLOWUP_DELAY_DAYS}.</div>
+
+  <label>Auto-close age (days)</label>
+  <input type="text" name="autoclose_days" value="{int(s.autoclose_days)}" inputmode="numeric" pattern="[0-9]+" required>
+  <div class="note">Must be greater than the Follow-up delay. Default {DEFAULT_AUTOCLOSE_DAYS}.</div>
 
   <div class="btn-row divided">
     <button type="button" class="test-btn" data-test="autofix" data-form="autofix-form">Test</button>
@@ -1743,6 +1761,38 @@ async def autofix_post(request: web.Request) -> web.Response:
                                     csrf_token=csrf_for_request(request)),
                 content_type="text/html", status=400,
             )
+    # Follow-up ages: a field not sent keeps the saved value.
+    ages: dict[str, int] = {}
+    for name, label in (("followup_delay_days", "Follow-up delay"),
+                        ("autoclose_days", "Auto-close age")):
+        if form.get(name) is None:
+            ages[name] = getattr(s, name)
+            continue
+        try:
+            ages[name] = int(str(form.get(name)).strip())
+            if ages[name] < 1:
+                raise ValueError
+        except ValueError:
+            return web.Response(
+                text=_settings_page(s, error=f"{label} must be a whole "
+                                    "number of days, at least 1.",
+                                    active_tab="autofix",
+                                    webhook_url=_webhook_url_from_request(request),
+                                    csrf_token=csrf_for_request(request)),
+                content_type="text/html", status=400,
+            )
+    if ages["autoclose_days"] <= ages["followup_delay_days"]:
+        return web.Response(
+            text=_settings_page(s, error="Auto-close age must be greater "
+                                "than the Follow-up delay.",
+                                active_tab="autofix",
+                                webhook_url=_webhook_url_from_request(request),
+                                csrf_token=csrf_for_request(request)),
+            content_type="text/html", status=400,
+        )
+    s.followup_delay_days = ages["followup_delay_days"]
+    s.autoclose_days = ages["autoclose_days"]
+    s.ticket_followups_enabled = form.get("ticket_followups_enabled") is not None
     s.radarr_url = (form.get("radarr_url") or "").strip()
     s.radarr_api_key = _form_secret(
         form, "radarr_api_key", s.radarr_api_key, clearable=True)

@@ -69,6 +69,40 @@ class ShareExpiry:
     last_alerted_at: Optional[str]     # when the Admin was last told, UTC
 
 
+# The follow-up steps of a Ticket, each with its own sent-time column.
+FOLLOWUP_ASKED = "asked"                    # the Reporter asked (Auto-fix ran)
+FOLLOWUP_ADMIN_DELAY = "admin_delay"        # the Admin reminded at the delay
+FOLLOWUP_ADMIN_CLOSE = "admin_close_age"    # the Admin reminded at the close age
+FOLLOWUP_AUTO_CLOSED = "auto_closed"        # the Ticket closed by Usher
+_FOLLOWUP_STEP_COLS = {
+    FOLLOWUP_ASKED: "asked_at",
+    FOLLOWUP_ADMIN_DELAY: "admin_delay_at",
+    FOLLOWUP_ADMIN_CLOSE: "admin_close_at",
+    FOLLOWUP_AUTO_CLOSED: "auto_closed_at",
+}
+
+
+@dataclass(frozen=True)
+class TicketFollowup:
+    """What Usher keeps about a Ticket it filed, for the follow-up job. Times
+    are UTC text (const.db_time); a step's time is None until it was sent
+    (or claimed: it is written before the message goes). `pending_id` is the
+    Auto-fix's poller row when one ran."""
+    ticket_id: int
+    user_id: int
+    chat_id: int
+    label: str
+    filed_at: str
+    autofix_ran: bool
+    pending_id: Optional[int]
+    answered: bool
+    closed: bool
+    asked_at: Optional[str]
+    admin_delay_at: Optional[str]
+    admin_close_at: Optional[str]
+    auto_closed_at: Optional[str]
+
+
 @dataclass
 class Link:
     telegram_id: int
@@ -583,6 +617,29 @@ class UserStore:
                     last_attempt_at TEXT,
                     last_error TEXT,
                     last_alerted_at TEXT
+                )
+                """
+            )
+            # One row per Ticket Usher filed (from the report flow), for the
+            # follow-up job. A Ticket filed before this table existed has no
+            # row and is never followed up. CREATE IF NOT EXISTS runs on every
+            # start, so an existing database gets it too.
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS ticket_followups (
+                    ticket_id INTEGER PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    chat_id INTEGER NOT NULL,
+                    label TEXT NOT NULL DEFAULT '',
+                    filed_at TEXT NOT NULL,
+                    autofix_ran INTEGER NOT NULL DEFAULT 0,
+                    pending_id INTEGER,
+                    answered INTEGER NOT NULL DEFAULT 0,
+                    closed INTEGER NOT NULL DEFAULT 0,
+                    asked_at TEXT,
+                    admin_delay_at TEXT,
+                    admin_close_at TEXT,
+                    auto_closed_at TEXT
                 )
                 """
             )
@@ -1333,6 +1390,87 @@ class UserStore:
                 return c.execute(
                     "DELETE FROM share_expiries WHERE share_id = ?",
                     (share_id,)).rowcount > 0
+        return await self._run(_do)
+
+    # Ticket follow-ups
+
+    _FOLLOWUP_COLS = ("ticket_id, user_id, chat_id, label, filed_at, "
+                      "autofix_ran, pending_id, answered, closed, asked_at, "
+                      "admin_delay_at, admin_close_at, auto_closed_at")
+
+    @staticmethod
+    def _followup_from_row(r) -> TicketFollowup:
+        return TicketFollowup(r[0], r[1], r[2], r[3], r[4], bool(r[5]), r[6],
+                              bool(r[7]), bool(r[8]), r[9], r[10], r[11],
+                              r[12])
+
+    async def add_ticket_followup(self, *, ticket_id: int, user_id: int,
+                                  chat_id: int, label: str, filed_at: str,
+                                  autofix_ran: bool = False,
+                                  pending_id: Optional[int] = None) -> None:
+        """Record a Ticket the report flow just filed. A second write for the
+        same Ticket is ignored."""
+        def _do() -> None:
+            with self._conn() as c:
+                c.execute(
+                    """
+                    INSERT OR IGNORE INTO ticket_followups
+                        (ticket_id, user_id, chat_id, label, filed_at,
+                         autofix_ran, pending_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (ticket_id, user_id, chat_id, label or "", filed_at,
+                     1 if autofix_ran else 0, pending_id))
+        await self._run(_do)
+
+    async def get_ticket_followup(self, ticket_id: int
+                                  ) -> Optional[TicketFollowup]:
+        def _do():
+            with self._conn() as c:
+                return c.execute(
+                    f"SELECT {self._FOLLOWUP_COLS} FROM ticket_followups "
+                    "WHERE ticket_id = ?", (ticket_id,)).fetchone()
+        row = await self._run(_do)
+        return None if row is None else self._followup_from_row(row)
+
+    async def list_open_ticket_followups(self) -> list[TicketFollowup]:
+        """Rows not yet closed, oldest first."""
+        def _do() -> list[tuple]:
+            with self._conn() as c:
+                return c.execute(
+                    f"SELECT {self._FOLLOWUP_COLS} FROM ticket_followups "
+                    "WHERE closed = 0 ORDER BY filed_at, ticket_id"
+                ).fetchall()
+        return [self._followup_from_row(r) for r in await self._run(_do)]
+
+    async def mark_ticket_followup_closed(self, ticket_id: int) -> None:
+        """The Ticket is closed (by any route): no step fires for it again."""
+        def _do() -> None:
+            with self._conn() as c:
+                c.execute("UPDATE ticket_followups SET closed = 1 "
+                          "WHERE ticket_id = ?", (ticket_id,))
+        await self._run(_do)
+
+    async def mark_ticket_followup_answered(self, ticket_id: int) -> None:
+        """The Reporter answered (the completion message or a follow-up)."""
+        def _do() -> None:
+            with self._conn() as c:
+                c.execute("UPDATE ticket_followups SET answered = 1 "
+                          "WHERE ticket_id = ?", (ticket_id,))
+        await self._run(_do)
+
+    async def claim_ticket_followup_step(self, ticket_id: int, step: str,
+                                         at: str) -> bool:
+        """Stamp a step's sent time if it has none; True when this call set
+        it. Callers claim before sending, so a failed send is not retried."""
+        col = _FOLLOWUP_STEP_COLS[step]
+
+        def _do() -> bool:
+            with self._conn() as c:
+                return c.execute(
+                    f"UPDATE ticket_followups SET {col} = ? "
+                    f"WHERE ticket_id = ? AND {col} IS NULL",
+                    (at, ticket_id)).rowcount > 0
         return await self._run(_do)
 
     # New-content poller

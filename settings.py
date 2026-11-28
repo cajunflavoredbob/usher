@@ -66,6 +66,8 @@ class AdminAccount:
 
 
 DEFAULT_DAILY_AUTOFIX_LIMIT = 3
+DEFAULT_FOLLOWUP_DELAY_DAYS = 3
+DEFAULT_AUTOCLOSE_DAYS = 7
 DEFAULT_INACTIVE_SHARE_DAYS = 60
 DEFAULT_LOW_DISK_PERCENT = 10
 DEFAULT_LOW_DISK_GB = 0
@@ -132,6 +134,12 @@ class Settings:
     # When True, a Reporter's Auto-fix that comes back as a repeat makes the
     # bot run Mark Failed once by itself. Off by default (it blocklists).
     autofix_blocklist_on_repeat: bool = False
+    # Ticket follow-ups: the hourly job reminds the Admin (and, after an
+    # Auto-fix, asks the Reporter) once a Ticket is followup_delay_days old,
+    # and again at autoclose_days, which must be greater than the delay.
+    ticket_followups_enabled: bool = True
+    followup_delay_days: int = DEFAULT_FOLLOWUP_DELAY_DAYS
+    autoclose_days: int = DEFAULT_AUTOCLOSE_DAYS
     webhook_secret: str = ""
     # Admin dismissed the "Seerr's New Plex Sign-In is enabled" banner.
     # Cleared automatically whenever a check observes the setting OFF, so
@@ -166,6 +174,16 @@ class Settings:
             inactive_days = DEFAULT_INACTIVE_SHARE_DAYS
         if inactive_days < 1:
             inactive_days = DEFAULT_INACTIVE_SHARE_DAYS
+        def _days(key: str, default: int) -> int:
+            try:
+                v = int(data.get(key) or default)
+            except (TypeError, ValueError):
+                return default
+            return v if v >= 1 else default
+        delay_days = _days("followup_delay_days", DEFAULT_FOLLOWUP_DELAY_DAYS)
+        close_days = _days("autoclose_days", DEFAULT_AUTOCLOSE_DAYS)
+        if close_days <= delay_days:
+            close_days = max(DEFAULT_AUTOCLOSE_DAYS, delay_days + 1)
         def _threshold(key: str, default: int) -> int:
             try:
                 v = int(data.get(key) if data.get(key) is not None else default)
@@ -223,6 +241,10 @@ class Settings:
             daily_autofix_limit=daily_limit,
             daily_autofix_unlimited=bool(data.get("daily_autofix_unlimited")),
             autofix_blocklist_on_repeat=bool(data.get("autofix_blocklist_on_repeat")),
+            ticket_followups_enabled=bool(
+                data.get("ticket_followups_enabled", True)),
+            followup_delay_days=delay_days,
+            autoclose_days=close_days,
             webhook_secret=data.get("webhook_secret", "") or "",
             seerr_new_plex_login_ack=bool(data.get("seerr_new_plex_login_ack")),
             admin=AdminAccount(

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html
 import logging
+from datetime import datetime, timezone
 from typing import Optional
 
 from telegram import (
@@ -94,6 +95,7 @@ from bot.tickets import describe_fix_target, run_arr_action
 from telegram.helpers import escape_markdown
 from const import (
     AUTOFIX_TIMEOUT_HOURS,
+    db_time,
     EPISODE_BUTTONS_PER_ROW,
     EPISODE_PICKER_PAGE_SIZE,
     TICKET_FLOW_TIMEOUT_S,
@@ -1280,6 +1282,20 @@ async def _submit_ticket_inner(
                                           as_plex_token=link.plex_token)
         except Exception:
             logger.exception("couldn't add the Auto-fix note to ticket #%d", created.id)
+
+    # The follow-up record: the Ticket exists, so this never blocks the reply.
+    try:
+        await store.add_ticket_followup(
+            ticket_id=created.id,
+            user_id=update.effective_user.id,
+            chat_id=update.effective_chat.id,
+            label=label,
+            filed_at=db_time(datetime.now(timezone.utc)),
+            autofix_ran=pending_id is not None,
+            pending_id=pending_id)
+    except Exception:
+        logger.exception("couldn't record the follow-up for ticket #%d",
+                         created.id)
 
     lines.append("\nUse /tickets to manage it.")
     markup = None if hub is None else end_markup(hub)

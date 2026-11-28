@@ -138,6 +138,9 @@ from bot.invite_flow import (_INV_KEYS, _invite_conversation,
                              share_matches, share_remove,
                              share_expiry, share_view, uninvite_cancel,
                              uninvite_go)
+from bot.ticket_followup_job import (TICKET_FOLLOWUP_FIRST_DELAY_S,
+                                     TICKET_FOLLOWUP_INTERVAL_S,
+                                     ticket_followup_job)
 from bot.share_expiry_job import (SHARE_EXPIRY_FIRST_DELAY_S,
                                   SHARE_EXPIRY_INTERVAL_S,
                                   share_expiry_action, share_expiry_job)
@@ -767,6 +770,12 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
         interval=SHARE_EXPIRY_INTERVAL_S,
         first=SHARE_EXPIRY_FIRST_DELAY_S,
         name="share_expiry",
+    )
+    app.job_queue.run_repeating(
+        ticket_followup_job,
+        interval=TICKET_FOLLOWUP_INTERVAL_S,
+        first=TICKET_FOLLOWUP_FIRST_DELAY_S,
+        name="ticket_followup",
     )
     app.job_queue.run_repeating(
         auto_retry_job,

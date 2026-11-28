@@ -205,15 +205,21 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
 async def handle_seerr_resolved(app: Application, payload: dict) -> None:
     """Process an ISSUE_RESOLVED webhook and DM the reporter (and the admin
     unless admin IS the reporter)."""
-    if not app.bot_data["settings_store"].settings.tg_notify_issues:
-        return
     ticket = payload.get("issue") or {}
     media = payload.get("media") or {}
 
     try:
         ticket_id = int(ticket.get("issue_id"))
     except (TypeError, ValueError):
-        logger.warning("Webhook resolved: missing/invalid ticket_id; dropping")
+        if app.bot_data["settings_store"].settings.tg_notify_issues:
+            logger.warning("Webhook resolved: missing/invalid ticket_id; dropping")
+        return
+    # Whatever the DM setting, a closed Ticket gets no follow-up.
+    try:
+        await app.bot_data["store"].mark_ticket_followup_closed(ticket_id)
+    except Exception:
+        logger.exception("couldn't mark ticket #%d's follow-up closed", ticket_id)
+    if not app.bot_data["settings_store"].settings.tg_notify_issues:
         return
 
     reporter_username = (ticket.get("reportedBy_username") or "").strip()
