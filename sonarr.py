@@ -7,7 +7,7 @@ from typing import Optional
 
 import httpx
 
-from fix_result import (FixResult, ReleaseFingerprint, build_fingerprint,
+from fix_result import (FixResult, file_name_of, ReleaseFingerprint, build_fingerprint,
                         find_grab_for_import, parse_queue_records)
 from http_util import (APIError, NotFoundAPIError, execute, json_or_raise,
                        user_friendly_message)
@@ -408,6 +408,20 @@ class SonarrClient:
             code = f"S{e.get('seasonNumber') or 0:02d}E{e.get('episodeNumber') or 0:02d}"
             out.append((code, bool(e.get("hasFile"))))
         return out
+
+    async def episode_new_file(self, episode_id: int) -> "tuple[Optional[int], Optional[str]]":
+        """(season number, file name) of the episode's file now on disk; the
+        name is None when it has no file. The name is the last part of the
+        file's path (either slash), which is how Plex lists it too."""
+        r = await execute(self._client, "GET", f"/episode/{episode_id}",
+                          service=_SERVICE)
+        episode = json_or_raise(r, service=_SERVICE, what="episode detail")
+        season = episode.get("seasonNumber")
+        file_id = episode.get("episodeFileId") if episode.get("hasFile") else None
+        if not file_id:
+            return season, None
+        record = await self._episode_file(file_id)
+        return season, file_name_of(record)
 
     async def episode_has_file(self, episode_id: int) -> bool:
         r = await execute(self._client, "GET", f"/episode/{episode_id}",

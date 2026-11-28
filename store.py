@@ -235,6 +235,17 @@ class PendingAutofix:
     auto_blocklisted: int = 0           # 1 = the bot's own Mark Failed on a
                                         # repeat; its own repeat never
                                         # triggers another
+    plex_wait: int = 0                  # 1 = the Plex server was connected when
+                                        # the Fix was enqueued, so completion
+                                        # waits for Plex to list the new file
+                                        # (0 = old row / no connection)
+    plex_rating_key: str = ""           # the title's Plex rating key ("" = unknown)
+    plex_section: str = ""              # its Library section id ("" = unknown)
+    plex_folder: str = ""               # its folder as Plex listed it when the
+                                        # Fix was enqueued ("" = unknown)
+    plex_scan_asked: int = 0            # 1 = Plex was asked to scan once
+    plex_file_since: str = ""           # UTC time the download system first had
+                                        # every tracked file ("" = not yet)
 
     async def is_complete(self, radarr, sonarr) -> tuple[bool, str]:
         """Returns (done, extra_suffix). Polymorphic dispatch over media_type
@@ -400,7 +411,13 @@ class UserStore:
                     issue_url TEXT NOT NULL,
                     started_at TEXT NOT NULL DEFAULT (datetime('now')),
                     timeout_at TEXT NOT NULL,
-                    status TEXT NOT NULL DEFAULT 'pending'
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    plex_wait INTEGER NOT NULL DEFAULT 0,
+                    plex_rating_key TEXT NOT NULL DEFAULT '',
+                    plex_section TEXT NOT NULL DEFAULT '',
+                    plex_folder TEXT NOT NULL DEFAULT '',
+                    plex_scan_asked INTEGER NOT NULL DEFAULT 0,
+                    plex_file_since TEXT NOT NULL DEFAULT ''
                 )
                 """
             )
@@ -652,7 +669,7 @@ class UserStore:
     # schema; 0 = any pre-stamp database (CREATE TABLE IF NOT
     # EXISTS never reconciles an existing old-shape table, and a missing
     # column is a permanent poller kill).
-    SCHEMA_VERSION = 4
+    SCHEMA_VERSION = 5
 
     # Full expected column sets, table -> (column, ADD COLUMN ddl). ALTER
     # TABLE ADD COLUMN needs a default for NOT NULL adds, so nullable/
@@ -700,6 +717,13 @@ class UserStore:
             # JSON ('' = unknown, which is what every older row reads as).
             ("before_fingerprint",   "ALTER TABLE pending_autofixes ADD COLUMN before_fingerprint TEXT NOT NULL DEFAULT ''"),
             ("auto_blocklisted",     "ALTER TABLE pending_autofixes ADD COLUMN auto_blocklisted INTEGER NOT NULL DEFAULT 0"),
+            # Schema 5: the Plex wait. Old rows read as 0 / '' (no wait).
+            ("plex_wait",            "ALTER TABLE pending_autofixes ADD COLUMN plex_wait INTEGER NOT NULL DEFAULT 0"),
+            ("plex_rating_key",      "ALTER TABLE pending_autofixes ADD COLUMN plex_rating_key TEXT NOT NULL DEFAULT ''"),
+            ("plex_section",         "ALTER TABLE pending_autofixes ADD COLUMN plex_section TEXT NOT NULL DEFAULT ''"),
+            ("plex_folder",          "ALTER TABLE pending_autofixes ADD COLUMN plex_folder TEXT NOT NULL DEFAULT ''"),
+            ("plex_scan_asked",      "ALTER TABLE pending_autofixes ADD COLUMN plex_scan_asked INTEGER NOT NULL DEFAULT 0"),
+            ("plex_file_since",      "ALTER TABLE pending_autofixes ADD COLUMN plex_file_since TEXT NOT NULL DEFAULT ''"),
         ],
     }
 
@@ -1803,6 +1827,10 @@ class UserStore:
         before_fingerprint: Optional[ReleaseFingerprint] = None,
         event_id: Optional[int] = None,
         auto_blocklisted: bool = False,
+        plex_wait: bool = False,
+        plex_rating_key: str = "",
+        plex_section: str = "",
+        plex_folder: str = "",
     ) -> int:
         """event_id: the autofix_events row this Fix logged; it is tied to
         the new pending row so the poller can record the outcome on it.
@@ -1819,15 +1847,19 @@ class UserStore:
                         radarr_movie_id, sonarr_series_id, sonarr_episode_id, sonarr_season,
                         expected_episode_ids, label, issue_id, issue_url,
                         message_id, action_name, before_fingerprint, auto_blocklisted,
+                        plex_wait, plex_rating_key, plex_section, plex_folder,
                         timeout_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', ?))
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', ?))
                     """,
                     (
                         chat_id, user_id, media_type,
                         radarr_movie_id, sonarr_series_id, sonarr_episode_id, sonarr_season,
                         json.dumps(expected_episode_ids or []), label, ticket_id, ticket_url,
                         message_id, action_name, fingerprint_json,
-                        1 if auto_blocklisted else 0, f"+{timeout_hours} hours",
+                        1 if auto_blocklisted else 0,
+                        1 if plex_wait else 0, plex_rating_key or "",
+                        plex_section or "", plex_folder or "",
+                        f"+{timeout_hours} hours",
                     ),
                 )
                 if event_id is not None:
@@ -1844,7 +1876,9 @@ class UserStore:
                            expected_episode_ids, label, issue_id, issue_url,
                            started_at, timeout_at, message_id, last_progress,
                            bumped, reply_markup, action_name, before_fingerprint,
-                           auto_blocklisted"""
+                           auto_blocklisted, plex_wait, plex_rating_key,
+                           plex_section, plex_folder, plex_scan_asked,
+                           plex_file_since"""
 
     @staticmethod
     def _pending_from_row(r) -> PendingAutofix:
@@ -1864,6 +1898,9 @@ class UserStore:
             action_name=r[18] or "",
             before_fingerprint=ReleaseFingerprint.from_json(r[19]),
             auto_blocklisted=r[20] or 0,
+            plex_wait=r[21] or 0, plex_rating_key=r[22] or "",
+            plex_section=r[23] or "", plex_folder=r[24] or "",
+            plex_scan_asked=r[25] or 0, plex_file_since=r[26] or "",
         )
 
     async def list_pending_autofixes(self) -> list[PendingAutofix]:
@@ -1979,6 +2016,32 @@ class UserStore:
                 c.execute(
                     "UPDATE pending_autofixes SET bumped = 1 WHERE id = ?",
                     (pending_id,))
+
+        await self._run(_do)
+
+    async def mark_autofix_file_landed(self, pending_id: int) -> str:
+        """Record when the download system first had every tracked file (kept
+        if already set). Returns the stored UTC time."""
+        def _do() -> str:
+            with self._conn() as c:
+                c.execute(
+                    "UPDATE pending_autofixes SET plex_file_since = "
+                    "datetime('now') WHERE id = ? AND plex_file_since = ''",
+                    (pending_id,))
+                return c.execute(
+                    "SELECT plex_file_since FROM pending_autofixes WHERE id = ?",
+                    (pending_id,)).fetchone()[0]
+
+        return await self._run(_do)
+
+    async def mark_autofix_plex_scanned(self, pending_id: int) -> None:
+        """Record that Plex was asked to scan for this Fix (once per Fix, kept
+        across a restart)."""
+        def _do():
+            with self._conn() as c:
+                c.execute(
+                    "UPDATE pending_autofixes SET plex_scan_asked = 1 "
+                    "WHERE id = ?", (pending_id,))
 
         await self._run(_do)
 

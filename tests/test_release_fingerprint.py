@@ -240,9 +240,10 @@ async def test_schema_3_database_migrates_and_old_row_reads_empty(
         c.execute("PRAGMA user_version = 3")
     store = UserStore(tmp_db_path, crypto=fresh_token_crypto)
     with sqlite3.connect(tmp_db_path) as c:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert c.execute("PRAGMA user_version").fetchone()[0] == UserStore.SCHEMA_VERSION
     [old] = await store.list_pending_autofixes()
     assert old.before_fingerprint == FP()
+    assert (old.plex_wait, old.plex_scan_asked, old.plex_file_since) == (0, 0, "")
     await store.add_pending_autofix(
         chat_id=1, user_id=2, media_type="movie", label="New", ticket_id=8,
         ticket_url="u", radarr_movie_id=6,

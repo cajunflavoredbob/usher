@@ -30,6 +30,7 @@ class PlexItem:
     type: str
     section_id: Optional[str]
     files: list[str] = field(default_factory=list)
+    index: Optional[int] = None   # a season's or episode's number in its parent
 
 
 def _container(body: dict) -> dict:
@@ -52,7 +53,8 @@ def _parse_item(row: dict, default_section: Optional[str]) -> PlexItem:
         title=str(row.get("title", "")),
         type=str(row.get("type", "")),
         section_id=str(section) if section not in (None, "") else None,
-        files=files)
+        files=files,
+        index=row["index"] if isinstance(row.get("index"), int) else None)
 
 
 def _items(body: dict) -> list[PlexItem]:

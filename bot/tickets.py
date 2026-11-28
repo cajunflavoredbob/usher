@@ -44,6 +44,7 @@ from sonarr import PREVIEW_UNKNOWN, SonarrClient
 from store import UserStore
 
 from bot.ask_admin import mark_failed_button
+from bot.plex_wait import PlexTarget, read_plex_target
 from bot.playback import playback_lines
 from bot.callback_prefixes import (
     TICKETS_LIST,
@@ -607,6 +608,7 @@ class _FixContext:
     season: Optional[int]
     episode: Optional[int]
     label: str
+    rating_key: Optional[str] = None   # the title's Plex rating key (Seerr)
 
 
 # Start of the resolve_fix_context error that a retry can fix.
@@ -673,13 +675,15 @@ async def resolve_fix_context(
         episode=episode,
     )
     return _FixContext(ticket_id=ticket_id, media=media, season=season,
-                       episode=episode, label=label), None
+                       episode=episode, label=label,
+                       rating_key=getattr(ticket, "rating_key", None)), None
 
 
 async def enqueue_fix_completion(
     store: UserStore, *, fix: _FixContext, result: FixResult,
     chat_id: int, user_id: int, ticket_url: str, action_name: str = "",
     event_id: Optional[int] = None, auto_blocklisted: bool = False,
+    plex: Optional[PlexTarget] = None,
 ) -> int:
     """Build the pending_autofix row from result.poll_info; returns the row
     id so the caller can attach the Fix's Progress card to it. Raises on
@@ -696,6 +700,7 @@ async def enqueue_fix_completion(
         "before_fingerprint": result.before,
         "event_id": event_id,
         "auto_blocklisted": auto_blocklisted,
+        **(plex.as_kwargs() if plex else {}),
     }
     if fix.media["type"] == "movie":
         kwargs["radarr_movie_id"] = poll_info.get("movie_id")
@@ -854,6 +859,11 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *, strategy:
         await card.show(f"⏳ {action_name} for #{ticket_id} - working...")
         await _restore_ticket_card(update, q, ctx, ticket_id, from_list, from_dm)
 
+        # Read before the Fix deletes anything, so the folder is known.
+        plex_target = await read_plex_target(
+            ctx.bot_data.get("plex_server"), rating_key=fix.rating_key,
+            media_type=fix.media["type"], season=fix.season,
+            episode=fix.episode)
         action: FixAction = "fix" if strategy == "redownload" else "mark_failed"
         result = await run_arr_action(
             fix.media, fix.season, fix.episode, radarr, sonarr, action=action,
@@ -883,6 +893,7 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *, strategy:
                     user_id=update.effective_user.id,
                     ticket_url=f"{seerr.public_url}/issues/{ticket_id}",
                     action_name=action_name, event_id=event_id,
+                    plex=plex_target,
                 )
             except Exception:
                 logger.exception("failed to enqueue pending autofix for #%d", ticket_id)

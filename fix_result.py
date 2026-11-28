@@ -235,3 +235,22 @@ def compare_fingerprints(before: ReleaseFingerprint,
     if any(a and b and not eq(a, b) for a, b in pairs):
         return "different"
     return "unknown"
+
+
+def split_path(path: str) -> tuple[str, str]:
+    """(folder, file name) of a path written with either slash; the folder is
+    "" when the path has no slash."""
+    cut = max(path.rfind("/"), path.rfind(chr(92)))
+    return (path[:cut], path[cut + 1:]) if cut >= 0 else ("", path)
+
+
+def file_name_of(file_record: Optional[dict]) -> Optional[str]:
+    """The file name of an arr file record (from its path, else its path
+    relative to the title's folder), None when it names none."""
+    if not isinstance(file_record, dict):
+        return None
+    for key in ("path", "relativePath"):
+        value = file_record.get(key)
+        if isinstance(value, str) and value.strip():
+            return split_path(value.strip())[1] or None
+    return None

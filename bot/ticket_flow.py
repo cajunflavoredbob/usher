@@ -91,6 +91,7 @@ from bot.shared import (
     user_in_conversation,
     timeout_is_live,
 )
+from bot.plex_wait import PlexTarget, read_plex_target
 from bot.tickets import describe_fix_target, run_arr_action
 from telegram.helpers import escape_markdown
 from const import (
@@ -1065,6 +1066,26 @@ async def _submit_ticket(
         end_submit(ctx, "submitting_ticket", marker)
 
 
+async def _read_plex_target_for(ctx, ticket_id: int, media_type: str,
+                                season: Optional[int],
+                                episode: Optional[int]) -> PlexTarget:
+    """Where Plex keeps the title of a just-filed Ticket (its rating key comes
+    from Seerr's copy of the Ticket). With no Plex connection this is the
+    non-waiting target and Seerr is not asked. Never raises."""
+    plex = ctx.bot_data.get("plex_server")
+    if plex is None:
+        return PlexTarget()
+    rating_key = None
+    try:
+        rating_key = (await ctx.bot_data["seerr"].get_issue(ticket_id)).rating_key
+    except Exception:
+        logger.warning("couldn't read the Plex rating key for ticket #%d",
+                       ticket_id, exc_info=True)
+    return await read_plex_target(plex, rating_key=rating_key,
+                                  media_type=media_type, season=season,
+                                  episode=episode)
+
+
 async def _submit_ticket_inner(
     update: Update,
     ctx: ContextTypes.DEFAULT_TYPE,
@@ -1147,6 +1168,7 @@ async def _submit_ticket_inner(
     # report's draft clear, or another submit running meanwhile, must not
     # take or replace it before its Progress card is attached below.
     pending_id: Optional[int] = None
+    plex_target = PlexTarget()
 
     lines = [
         f"✅ Reported as ticket #{created.id}",
@@ -1211,6 +1233,8 @@ async def _submit_ticket_inner(
                         limit_hit = True
                         result = None
                     else:
+                        plex_target = await _read_plex_target_for(
+                            ctx, created.id, media["type"], season, episode)
                         result = await run_arr_action(media, season, episode, radarr, sonarr, action="fix")
                 except Exception as exc:
                     logger.exception("auto-fix raised")
@@ -1248,6 +1272,7 @@ async def _submit_ticket_inner(
                                 "ticket_url": created.url,
                                 "before_fingerprint": result.before,
                                 "event_id": event_id,
+                                **plex_target.as_kwargs(),
                             }
                             if media["type"] == "movie":
                                 kwargs["radarr_movie_id"] = poll_info.get("movie_id")

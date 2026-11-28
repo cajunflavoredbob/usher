@@ -28,6 +28,7 @@ from store import UserStore
 from bot.ask_admin import (ask_admin_button, mark_failed_button,
                            release_description)
 from bot.callback_prefixes import RESOLVE
+from bot.plex_wait import plex_lists_new_files, read_plex_target
 from bot.progress_card import (maybe_bump_priority, refresh_arr_downloads,
                                resolve_progress_line)
 from bot.shared import (end_action, media_action_key, record_btn,
@@ -90,11 +91,14 @@ async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 except Exception:
                     logger.exception("couldn't mark fix %d timed out; retrying next tick", fix.id)
                     continue
-                missing = await _missing_episodes(fix, sonarr)
+                missing = ("" if _awaiting_plex(fix)
+                           else await _missing_episodes(fix, sonarr))
                 await _paint_progress(
                     ctx, store, fix,
                     final=(f"⏱️ Timed out after {AUTOFIX_TIMEOUT_HOURS}h, "
-                           + (f"still missing {missing}." if missing
+                           + ("downloaded, but Plex hasn't added it yet."
+                              if _awaiting_plex(fix)
+                              else f"still missing {missing}." if missing
                               else "no new file imported.")))
                 await _notify_timeout(ctx, fix, missing)
                 continue
@@ -110,6 +114,14 @@ async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                         # dropped across a restart.
                         await store.set_autofix_expected_episodes(
                             fix.id, fix.expected_episode_ids)
+                waiting_on_plex = False
+                plex = ctx.bot_data.get("plex_server")
+                if done and fix.plex_wait and plex is not None:
+                    # The download system has the file; the Fix is complete
+                    # only once Plex lists it.
+                    done = await _wait_for_plex(
+                        ctx, store, fix, plex, radarr, sonarr)
+                    waiting_on_plex = not done
                 if done:
                     await store.mark_autofix_status(fix.id, OUTCOME_COMPLETE)
                     repeat = await _detect_repeat(fix, radarr, sonarr)
@@ -137,7 +149,7 @@ async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                         ctx, fix, extra, repeat=repeat,
                         refunded=refunded and _limit_enforced(ctx),
                         retrying=retrying)
-                else:
+                elif not waiting_on_plex:
                     await _paint_progress(ctx, store, fix)
             except NotFoundAPIError:
                 # Media was deleted from Sonarr/Radarr between enqueue and poll.
@@ -150,6 +162,40 @@ async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 logger.exception("poll failed for fix %d", fix.id, exc_info=exc)
         finally:
             _inflight.discard(fix.id)
+
+
+PLEX_WAIT_LINE = "📥 Downloaded, waiting for Plex to add it…"
+
+
+def _awaiting_plex(fix) -> bool:
+    """True when the download landed and the Fix waits only for Plex."""
+    return bool(fix.plex_wait and fix.plex_file_since)
+
+
+async def _wait_for_plex(ctx, store: UserStore, fix, plex, radarr,
+                         sonarr) -> bool:
+    """The Plex phase of a Fix whose download landed: record when it landed,
+    ask Plex for one scan, then report whether Plex lists the new file. A
+    Plex that cannot be reached counts as "not yet" (the timeout speaks).
+    The scan is marked after it was asked: a failed ask is tried again next
+    tick, and a scan asked twice only does the work twice."""
+    if not fix.plex_file_since:
+        fix.plex_file_since = await store.mark_autofix_file_landed(fix.id)
+    if not fix.plex_scan_asked and fix.plex_section:
+        try:
+            await plex.scan(fix.plex_section, fix.plex_folder or None)
+            await store.mark_autofix_plex_scanned(fix.id)
+            fix.plex_scan_asked = 1
+        except Exception as exc:
+            logger.warning("couldn't ask Plex to scan for fix %d: %s",
+                           fix.id, exc)
+    try:
+        if await plex_lists_new_files(plex, fix, radarr, sonarr):
+            return True
+    except Exception as exc:
+        logger.warning("couldn't check Plex for fix %d: %s", fix.id, exc)
+    await _paint_progress(ctx, store, fix, final=PLEX_WAIT_LINE)
+    return False
 
 
 async def _missing_episodes(fix, sonarr) -> str:
@@ -238,6 +284,11 @@ async def _blocklist_on_repeat(ctx, store: UserStore, fix,
                                         "another fix is running for this title.")
             return False
         try:
+            plex_target = await read_plex_target(
+                ctx.bot_data.get("plex_server"),
+                rating_key=fix_ctx.rating_key,
+                media_type=fix_ctx.media["type"], season=fix_ctx.season,
+                episode=fix_ctx.episode)
             result = await run_arr_action(
                 fix_ctx.media, fix_ctx.season, fix_ctx.episode,
                 ctx.bot_data.get("radarr"), ctx.bot_data.get("sonarr"),
@@ -261,7 +312,8 @@ async def _blocklist_on_repeat(ctx, store: UserStore, fix,
                     await enqueue_fix_completion(
                         store, fix=fix_ctx, result=result, chat_id=fix.chat_id,
                         user_id=fix.user_id, ticket_url=fix.ticket_url,
-                        event_id=event_id, auto_blocklisted=True)
+                        event_id=event_id, auto_blocklisted=True,
+                        plex=plex_target)
                     searching = True
                 except Exception:
                     logger.exception("couldn't enqueue the blocklist-on-repeat "
@@ -475,11 +527,17 @@ async def _notify_timeout(ctx: ContextTypes.DEFAULT_TYPE, fix,
     # The admin follows up on their own Tickets; don't tell them to comment
     # "for the admin".
     is_admin = fix.user_id == ctx.bot_data.get("admin_id")
+    if _awaiting_plex(fix):
+        detail = ("The new file downloaded, but Plex hasn't added it yet."
+                  + (" Check the Plex library." if is_admin else ""))
+    else:
+        detail = ((f"Still no new file for {html.escape(missing)}." if missing
+                   else "No new file was imported.")
+                  + (" Check Sonarr/Radarr to see if a release was grabbed."
+                     if is_admin else ""))
     lines = [
         f"⏱️ {_fix_name(fix)} timed out ({AUTOFIX_TIMEOUT_HOURS}h) for <b>{html.escape(fix.label)}</b>.",
-        (f"Still no new file for {html.escape(missing)}." if missing
-         else "No new file was imported.")
-        + (" Check Sonarr/Radarr to see if a release was grabbed." if is_admin else ""),
+        detail,
         *_ticket_line(fix),
         "",
         "Want to add a note to the ticket?" if is_admin
