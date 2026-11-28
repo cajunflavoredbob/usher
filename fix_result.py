@@ -244,6 +244,12 @@ def split_path(path: str) -> tuple[str, str]:
     return (path[:cut], path[cut + 1:]) if cut >= 0 else ("", path)
 
 
+def file_size_of(file_record: Optional[dict]) -> Optional[int]:
+    """The size in bytes of an arr file record, None when it reports none."""
+    size = file_record.get("size") if isinstance(file_record, dict) else None
+    return _clean_size(size)
+
+
 def file_name_of(file_record: Optional[dict]) -> Optional[str]:
     """The file name of an arr file record (from its path, else its path
     relative to the title's folder), None when it names none."""

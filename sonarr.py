@@ -7,7 +7,7 @@ from typing import Optional
 
 import httpx
 
-from fix_result import (FixResult, file_name_of, ReleaseFingerprint, build_fingerprint,
+from fix_result import (FixResult, file_name_of, file_size_of, ReleaseFingerprint, build_fingerprint,
                         find_grab_for_import, parse_queue_records)
 from http_util import (APIError, NotFoundAPIError, execute, json_or_raise,
                        user_friendly_message)
@@ -409,9 +409,11 @@ class SonarrClient:
             out.append((code, bool(e.get("hasFile"))))
         return out
 
-    async def episode_new_file(self, episode_id: int) -> "tuple[Optional[int], Optional[str]]":
-        """(season number, file name) of the episode's file now on disk; the
-        name is None when it has no file. The name is the last part of the
+    async def episode_new_file(
+            self, episode_id: int
+    ) -> "tuple[Optional[int], Optional[tuple[str, Optional[int]]]]":
+        """(season number, (file name, size)) of the episode's file now on
+        disk; the second is None when it has no file or no name. The name is the last part of the
         file's path (either slash), which is how Plex lists it too."""
         r = await execute(self._client, "GET", f"/episode/{episode_id}",
                           service=_SERVICE)
@@ -421,7 +423,8 @@ class SonarrClient:
         if not file_id:
             return season, None
         record = await self._episode_file(file_id)
-        return season, file_name_of(record)
+        name = file_name_of(record)
+        return season, (name, file_size_of(record)) if name else None
 
     async def episode_has_file(self, episode_id: int) -> bool:
         r = await execute(self._client, "GET", f"/episode/{episode_id}",

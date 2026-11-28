@@ -33,10 +33,15 @@ def _clear_inflight():
     autofix_poll._inflight.clear()
 
 
-def _movie(*names, rk="500", section="3"):
+OLD_SIZE = 1000
+NEW_SIZE = 2000
+
+
+def _movie(*names, rk="500", section="3", size=OLD_SIZE):
+    paths = [f"{MOVIE_DIR}/{n}" for n in names]
     return PlexItem(rating_key=rk, title="Film", type="movie",
-                    section_id=section,
-                    files=[f"{MOVIE_DIR}/{n}" for n in names])
+                    section_id=section, files=paths,
+                    parts=[(p, size) for p in paths])
 
 
 def _plex(*names):
@@ -51,7 +56,7 @@ def _ctx(store, plex, *, user=USER):
     ctx.bot_data["settings_store"].settings.daily_autofix_unlimited = True
     radarr = ctx.bot_data["radarr"]
     radarr.movie_has_file = AsyncMock(return_value=True)
-    radarr.movie_new_file = AsyncMock(return_value=NEW)
+    radarr.movie_new_file = AsyncMock(return_value=(NEW, NEW_SIZE))
     radarr.read_fingerprint = AsyncMock(side_effect=RuntimeError("n/a"))
     radarr.get_queue_progress = AsyncMock(return_value=None)
     ctx.bot.send_message = AsyncMock(return_value=make_message(message_id=900))
@@ -186,7 +191,7 @@ async def test_it_completes_once_plex_lists_the_new_file_name(fresh_store):
     ctx = _ctx(fresh_store, plex)
     await poll_pending_autofixes(ctx)
     assert not _texts(ctx)
-    plex.get_item.return_value = _movie(NEW)
+    plex.get_item.return_value = _movie(NEW, size=NEW_SIZE)
     await poll_pending_autofixes(ctx)
     assert await _status(fresh_store, pid)
     assert any("complete" in t and "Did this resolve" in t for t in _texts(ctx))
@@ -258,7 +263,7 @@ async def test_every_tracked_episode_must_be_listed_before_completion(
         plex_rating_key="100", plex_section="2", plex_folder="/tv/Show/S1")
     seasons = [PlexItem("101", "S1", "season", "2", [], index=1)]
     listed = [PlexItem("201", "E1", "episode", "2", ["/tv/Show/S1/a.mkv"],
-                       index=1)]
+                       parts=[("/tv/Show/S1/a.mkv", 10)], index=1)]
     plex = SimpleNamespace(
         get_item=AsyncMock(), scan=AsyncMock(),
         get_children=AsyncMock(side_effect=lambda k: seasons if k == "100"
@@ -267,14 +272,15 @@ async def test_every_tracked_episode_must_be_listed_before_completion(
     sonarr = SimpleNamespace(
         episode_has_file=AsyncMock(return_value=True),
         episode_new_file=AsyncMock(side_effect=lambda i: (
-            1, "a.mkv" if i == 501 else "b.mkv")),
+            1, ("a.mkv", 10) if i == 501 else ("b.mkv", 20))),
         get_queue_progress=AsyncMock(return_value=None),
         read_fingerprint=AsyncMock(side_effect=RuntimeError("n/a")))
     ctx.bot_data["sonarr"] = sonarr
     await poll_pending_autofixes(ctx)
     assert not await _status(fresh_store, pid)       # b.mkv not listed yet
     listed.append(PlexItem("202", "E2", "episode", "2",
-                           ["/tv/Show/S1/b.mkv"], index=2))
+                           ["/tv/Show/S1/b.mkv"],
+                           parts=[("/tv/Show/S1/b.mkv", 20)], index=2))
     await poll_pending_autofixes(ctx)
     assert await _status(fresh_store, pid)
 
@@ -347,25 +353,25 @@ async def test_the_download_systems_report_the_new_file_name_of_either_slash():
 
     def radarr_handler(request):
         return httpx.Response(200, json={"id": 5, "movieFile": {
-            "path": "/movies/Film (2020)/Film.2020.mkv"}})
+            "path": "/movies/Film (2020)/Film.2020.mkv", "size": 77}})
 
     def sonarr_handler(request):
         if request.url.path.endswith("/episode/9"):
             return httpx.Response(200, json={
                 "seasonNumber": 2, "hasFile": True, "episodeFileId": 4})
         return httpx.Response(200, json={
-            "path": "D:" + chr(92) + "tv" + chr(92) + "Show" + chr(92) + "a.mkv"})
+            "path": "D:" + chr(92) + "tv" + chr(92) + "Show" + chr(92) + "a.mkv", "size": 55})
 
     radarr = RadarrClient("http://radarr.test", "key")
     radarr._client = httpx.AsyncClient(
         base_url="http://radarr.test/api/v3",
         transport=httpx.MockTransport(radarr_handler))
-    assert await radarr.movie_new_file(5) == "Film.2020.mkv"
+    assert await radarr.movie_new_file(5) == ("Film.2020.mkv", 77)
     sonarr = SonarrClient("http://sonarr.test", "key")
     sonarr._client = httpx.AsyncClient(
         base_url="http://sonarr.test/api/v3",
         transport=httpx.MockTransport(sonarr_handler))
-    assert await sonarr.episode_new_file(9) == (2, "a.mkv")
+    assert await sonarr.episode_new_file(9) == (2, ("a.mkv", 55))
 
 
 async def test_a_title_with_no_rating_key_does_not_wait_for_plex():
@@ -374,3 +380,44 @@ async def test_a_title_with_no_rating_key_does_not_wait_for_plex():
                                season=None, episode=None)
     assert t == PlexTarget()
     plex.get_item.assert_not_awaited()
+
+
+async def _movie_wait(fresh_store, listed: PlexItem):
+    pid = await _enqueue(fresh_store)
+    plex = _plex()
+    plex.get_item.return_value = listed
+    ctx = _ctx(fresh_store, plex)
+    await poll_pending_autofixes(ctx)
+    return pid, ctx
+
+
+async def test_the_same_name_with_the_old_size_keeps_waiting(fresh_store):
+    pid, ctx = await _movie_wait(fresh_store, _movie(NEW, size=OLD_SIZE))
+    assert not await _status(fresh_store, pid)
+    assert not _texts(ctx)
+
+
+async def test_the_same_name_with_the_new_size_completes(fresh_store):
+    pid, ctx = await _movie_wait(fresh_store, _movie(NEW, size=NEW_SIZE))
+    assert await _status(fresh_store, pid)
+    assert any("Did this resolve" in t for t in _texts(ctx))
+
+
+async def test_a_different_name_with_the_new_size_keeps_waiting(fresh_store):
+    pid, ctx = await _movie_wait(fresh_store, _movie(OLD, size=NEW_SIZE))
+    assert not await _status(fresh_store, pid)
+    assert not _texts(ctx)
+
+
+async def test_a_plex_part_with_no_size_never_matches(fresh_store):
+    item = _movie(NEW)
+    item.parts = [(f, None) for f, _ in item.parts]
+    pid, _ = await _movie_wait(fresh_store, item)
+    assert not await _status(fresh_store, pid)
+
+
+async def test_plex_part_sizes_are_read_from_the_media_part():
+    from plex_server import _parse_item
+    item = _parse_item({"ratingKey": "1", "Media": [{"Part": [
+        {"file": "/a/b.mkv", "size": 5}, {"file": "/a/c.mkv"}]}]}, None)
+    assert item.parts == [("/a/b.mkv", 5), ("/a/c.mkv", None)]

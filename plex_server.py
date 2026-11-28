@@ -30,6 +30,8 @@ class PlexItem:
     type: str
     section_id: Optional[str]
     files: list[str] = field(default_factory=list)
+    parts: list[tuple[str, Optional[int]]] = field(default_factory=list)
+                                  # (file path, size in bytes or None) per part
     index: Optional[int] = None   # a season's or episode's number in its parent
 
 
@@ -43,17 +45,22 @@ def _parse_item(row: dict, default_section: Optional[str]) -> PlexItem:
     if section in (None, ""):
         section = default_section
     files = []
+    parts: list[tuple[str, Optional[int]]] = []
     for media in row.get("Media") or []:
         for part in (media.get("Part") or []) if isinstance(media, dict) else []:
             f = part.get("file") if isinstance(part, dict) else None
             if isinstance(f, str) and f:
                 files.append(f)
+                size = part.get("size")
+                parts.append((f, size if isinstance(size, int)
+                              and not isinstance(size, bool) and size > 0
+                              else None))
     return PlexItem(
         rating_key=str(row.get("ratingKey", "")),
         title=str(row.get("title", "")),
         type=str(row.get("type", "")),
         section_id=str(section) if section not in (None, "") else None,
-        files=files,
+        files=files, parts=parts,
         index=row["index"] if isinstance(row.get("index"), int) else None)
 
 

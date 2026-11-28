@@ -2,7 +2,7 @@
 enqueued, and checking later whether Plex lists the new file.
 
 With the Plex server connected, a Fix is complete only once Plex lists a file
-whose name matches the new file the download system reports. Everything here
+whose name and size match the new file the download system reports. Everything here
 is best effort: an unreachable Plex never raises out of the enqueue read (the
 Fix still waits, with less known) and the poll-time check raises so the
 poller can keep waiting and let the timeout speak.
@@ -78,8 +78,16 @@ async def _season_episodes(plex, show_key, season: Optional[int]) -> list:
     return []
 
 
+def _listed(parts) -> set[tuple[str, int]]:
+    """(file name, size) of each Plex part that reports a size. A part with
+    no size is left out: it cannot be told from the deleted file's part, which
+    Plex keeps listing under the same name until it rescans."""
+    return {(split_path(f)[1], size)
+            for f, size in parts if size}
+
+
 async def plex_lists_new_files(plex, fix, radarr, sonarr) -> bool:
-    """True when Plex lists a file named like the new file for every tracked
+    """True when Plex lists a file with the new file's name and size for every tracked
     item: the movie, or each tracked episode. False while the download system
     has no name for a file or Plex lists none that matches. Raises when Plex
     or the download system cannot be read, so the caller keeps waiting."""
@@ -88,25 +96,25 @@ async def plex_lists_new_files(plex, fix, radarr, sonarr) -> bool:
     if fix.media_type == "movie":
         if radarr is None or not fix.radarr_movie_id:
             return False
-        name = await radarr.movie_new_file(fix.radarr_movie_id)
-        if not name:
+        new = await radarr.movie_new_file(fix.radarr_movie_id)
+        if not new:
             return False
         item = await plex.get_item(fix.plex_rating_key)
-        return item is not None and name in {split_path(f)[1] for f in item.files}
+        return item is not None and new in _listed(item.parts)
     if sonarr is None:
         return False
-    wanted: dict[Optional[int], set[str]] = {}
+    wanted: dict[Optional[int], set[tuple[str, Optional[int]]]] = {}
     for episode_id in fix.tracked_episode_ids():
-        season, name = await sonarr.episode_new_file(episode_id)
-        if not name:
+        season, new = await sonarr.episode_new_file(episode_id)
+        if not new:
             return False
-        wanted.setdefault(season, set()).add(name)
+        wanted.setdefault(season, set()).add(new)
     if not wanted:
         return False
     for season, names in wanted.items():
-        listed = {split_path(f)[1]
-                  for e in await _season_episodes(plex, fix.plex_rating_key, season)
-                  for f in e.files}
+        listed = set()
+        for e in await _season_episodes(plex, fix.plex_rating_key, season):
+            listed |= _listed(e.parts)
         if not names <= listed:
             return False
     return True

@@ -7,7 +7,7 @@ from typing import Optional
 
 import httpx
 
-from fix_result import (FixResult, file_name_of, ReleaseFingerprint, build_fingerprint,
+from fix_result import (FixResult, file_name_of, file_size_of, ReleaseFingerprint, build_fingerprint,
                         find_grab_for_import, parse_queue_records)
 from http_util import (APIError, execute, json_or_raise,
                        user_friendly_message)
@@ -109,14 +109,16 @@ class RadarrClient:
                           service=_SERVICE)
         return bool(json_or_raise(r, service=_SERVICE, what="movie detail").get("hasFile"))
 
-    async def movie_new_file(self, movie_id: int) -> Optional[str]:
-        """The file name of the movie's file now on disk, None when it has
-        none (the last part of its path, which is how Plex lists it too)."""
+    async def movie_new_file(
+            self, movie_id: int) -> "Optional[tuple[str, Optional[int]]]":
+        """The (file name, size) of the movie's file now on disk, None when
+        it has none (the last part of its path, which is how Plex lists it too)."""
         r = await execute(self._client, "GET", f"/movie/{movie_id}",
                           service=_SERVICE)
         movie = json_or_raise(r, service=_SERVICE, what="movie detail")
         mf = movie.get("movieFile")
-        return file_name_of(mf) if isinstance(mf, dict) else None
+        name = file_name_of(mf)
+        return (name, file_size_of(mf)) if name else None
 
     async def _file_is_gone(self, exc: APIError, has_file) -> bool:
         """After a failed delete: True when a re-fetch shows the file is
