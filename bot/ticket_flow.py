@@ -835,16 +835,17 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     # movies are. (The bot offers one episode or a whole season, with no
     # all-seasons button; a whole-show Ticket is made in Seerr's own UI.)
     is_whole_season = media.get("type") == "tv" and not episode
+    is_admin = tg_id == ctx.bot_data.get("admin_id")
     eligible = (
         issue_type in AUTOFIX_ELIGIBLE_TYPES
-        and (allow_all or tg_id in allowlist_snapshot)
+        # The Admin is always on the allowlist and skips the daily limit.
+        and (is_admin or allow_all or tg_id in allowlist_snapshot)
         and _has_arr_for_media(ctx)
         and not is_whole_season
     )
     if not eligible:
         return await _submit_ticket(update, ctx, autofix=False)
     # Admin bypasses the daily rate limit
-    is_admin = tg_id == ctx.bot_data.get("admin_id")
     if not is_admin:
         settings_store: SettingsStore = ctx.bot_data["settings_store"]
         s = settings_store.settings
