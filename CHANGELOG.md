@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Plex server connection in the web admin panel**: a new Plex tab takes the Plex server's address and token, with a Test button that shows the server's name and its Libraries, or says the server could not be reached or the token was rejected. Nothing uses the connection yet, and with the fields empty Usher behaves as before.
+
 ## [0.20.4] - 2026-11-16
 
 ### Changed

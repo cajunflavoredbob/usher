@@ -23,7 +23,7 @@ A Telegram bot and web admin panel that sit in front of a Plex server and its [S
 - **Auto-retry of failed Requests**: when a Request fails to download, Usher retries it in Seerr by itself after 1 hour, then 6 hours, then every 24 hours, up to 3 tries by default (1 to 5 in the panel's Telegram tab, where it can also be switched off). Each try first checks the Request in Seerr and stops quietly once it is no longer failed. The Requester's "failed" DM says when the next try is, and after the last try they are told it needs the Admin. The Admin's failed alarm says auto-retry is on and keeps Retry. Waiting retries are kept across restarts.
 - **Notification toggles**: in the web admin panel's Telegram tab, the Admin can turn off seven classes of bot DM for everyone: Request updates to Requesters, new-Request notices to the Admin, the failed-download alarm to the Admin, Ticket DMs, availability notices for Subscriptions, Follow pings, and the Digest.
 - **Webhook-driven updates**: Seerr posts to Usher at `/webhook/seerr`, so new comments on a Ticket, resolutions and Request status changes are delivered in Telegram and the close flow stays in sync.
-- **Admin web panel** at `/admin`: first-run setup wizard, settings tabs for Telegram, Seerr, Auto-fix, SABnzbd, Tautulli, Webhook and Account, connection **Test** buttons, encrypted backups, and restore.
+- **Admin web panel** at `/admin`: first-run setup wizard, settings tabs for Telegram, Seerr, Auto-fix, SABnzbd, Tautulli, Plex, Webhook and Account, connection **Test** buttons, encrypted backups, and restore.
 - Works in DMs or any Telegram group the bot is added to with per-user conversation state (a command ends only the flows of the chat it is sent in; an /issue or /request started in one chat replaces the one left open in another, which then says so instead of acting; /invite runs in the Admin's DM only, so it is never replaced); in a group, only the person a menu was sent to can use its buttons. The Admin Hub is DM-only, and so are the Admin's wider views: in a group the Admin sees the same view a User sees (own Tickets and Requests only, no playback details, no Request for someone, and `/help` without the connection status) but still acts with the Admin's own powers there.
 - The Admin also gets a startup health DM.
 
@@ -213,7 +213,7 @@ Because users sign in with Plex, Usher authenticates to Seerr **as the user** (v
 - `bot/`: the Telegram application package (entry point `python -m bot`): app wiring, Hubs, Request/Ticket/Link flows, Ticket management, webhook handlers, auto-fix poller.
 - `webui.py`: aiohttp web admin panel (`/admin`): setup, settings tabs, connection tests, backup/restore.
 - `webhook.py`: Seerr webhook receiver (`/webhook/seerr`).
-- `seerr.py`, `radarr.py`, `sonarr.py`, `sabnzbd.py`, `tautulli.py`, `plex.py`: API clients.
+- `seerr.py`, `radarr.py`, `sonarr.py`, `sabnzbd.py`, `tautulli.py`, `plex.py` (plex.tv), `plex_server.py` (the Plex server): API clients.
 - `store.py`: SQLite store (encrypted Plex tokens, Links, Subscriptions, auto-fix audit).
 - `settings.py`, `const.py`: settings model/persistence and named constants.
 - `http_util.py`, `fix_result.py`: API error contracts and retry, auto-fix result types.
@@ -249,7 +249,7 @@ NODE_PATH=/tmp/resvg/node_modules node scripts/render_assets.cjs
 - The Telegram side uses long-polling, so no public URL is required.
 - Seerr reaches Usher over your LAN for webhooks; nothing needs to be exposed publicly.
 - Plex tokens are encrypted at rest (Fernet) in the local SQLite DB.
-- Usher talks only to the Telegram API, your Seerr, your *arr stack, SABnzbd and Tautulli if you connect them, and plex.tv (Plex sign-in, the Plex server's Shares, invites and online status). Nothing else.
+- Usher talks only to the Telegram API, your Seerr, your *arr stack, SABnzbd, Tautulli and the Plex server itself if you connect them, and plex.tv (Plex sign-in, the Plex server's Shares, invites and online status). Nothing else.
 
 ## Securing the admin UI
 

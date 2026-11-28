@@ -23,6 +23,7 @@ VALUES = {
     "sonarr_api_key": "STORED-sonarr-key",
     "sabnzbd_api_key": "STORED-sab-key",
     "tautulli_api_key": "STORED-tautulli-key",
+    "plex_server_token": "STORED-plex-token",
     "webhook_secret": "STORED-webhook-secret",
 }
 
@@ -41,6 +42,7 @@ async def client(tmp_path, monkeypatch):
     st.sonarr_url = "http://192.0.2.10:8989"
     st.sabnzbd_url = "http://192.0.2.10:8080"
     st.tautulli_url = "http://192.0.2.10:8181"
+    st.plex_server_url = "http://192.0.2.10:32400"
     for k, v in VALUES.items():
         setattr(st, k, v)
     store.save()
@@ -92,6 +94,8 @@ async def test_save_response_page_renders_no_stored_secret(client):
      "sabnzbd_api_key"),
     ("/admin/tautulli", {"tautulli_url": "http://192.0.2.10:8181",
                          "inactive_share_days": "60"}, "tautulli_api_key"),
+    ("/admin/plex", {"plex_server_url": "http://192.0.2.10:32400"},
+     "plex_server_token"),
     ("/admin/webhook", {}, "webhook_secret"),
 ])
 async def test_blank_secret_post_keeps_stored_value(client, path, extra, field):
@@ -216,6 +220,8 @@ async def test_whitespace_only_key_in_autofix_test_uses_stored_key(
      "sabnzbd_api_key"),
     ("/admin/tautulli", {"tautulli_url": "http://192.0.2.10:8181",
                          "inactive_share_days": "60"}, "tautulli_api_key"),
+    ("/admin/plex", {"plex_server_url": "http://192.0.2.10:32400"},
+     "plex_server_token"),
 ])
 async def test_ticked_remove_box_clears_optional_key_even_if_typed(
         client, path, extra, field):
@@ -229,7 +235,7 @@ async def test_remove_box_shown_only_for_optional_keys_with_a_stored_value(
         client):
     html = await (await client.get("/admin", cookies=_cookies())).text()
     for field in ("radarr_api_key", "sonarr_api_key", "sabnzbd_api_key",
-                  "tautulli_api_key"):
+                  "tautulli_api_key", "plex_server_token"):
         assert f'name="clear_{field}"' in html
     for field in ("telegram_bot_token", "seerr_api_key", "webhook_secret"):
         assert f"clear_{field}" not in html

@@ -6,9 +6,9 @@ Routes (auth middleware covers everything except setup/login):
   POST     /admin/logout
   GET      /admin            -- settings page
   POST     /admin/telegram | /admin/seerr | /admin/autofix | /admin/sabnzbd
-           | /admin/tautulli | /admin/webhook
+           | /admin/tautulli | /admin/plex | /admin/webhook
                              -- save one settings tab each
-  POST     /admin/test/{telegram|seerr|autofix|sabnzbd|tautulli|webhook}
+  POST     /admin/test/{telegram|seerr|autofix|sabnzbd|tautulli|plex|webhook}
                              -- connection tests (JSON)
   GET      /admin/seerr/newplex-warning          -- banner state (JSON)
   POST     /admin/seerr/newplex-warning/dismiss
@@ -79,7 +79,7 @@ from settings import (
     validate_public_url,
     verify_password,
 )
-from http_util import user_friendly_message
+from http_util import TransientAPIError, user_friendly_message
 from radarr import RadarrClient
 from seerr import SeerrClient
 from sonarr import SonarrClient
@@ -527,6 +527,7 @@ code { background: var(--code-bg); padding: 2px 6px; border-radius: 3px; font-si
 #tab-autofix:checked  ~ .tab-labels label[for="tab-autofix"],
 #tab-sabnzbd:checked  ~ .tab-labels label[for="tab-sabnzbd"],
 #tab-tautulli:checked ~ .tab-labels label[for="tab-tautulli"],
+#tab-plex:checked     ~ .tab-labels label[for="tab-plex"],
 #tab-webhook:checked  ~ .tab-labels label[for="tab-webhook"],
 #tab-account:checked  ~ .tab-labels label[for="tab-account"] {
   background: var(--surface); color: var(--fg); border-color: var(--border);
@@ -538,6 +539,7 @@ code { background: var(--code-bg); padding: 2px 6px; border-radius: 3px; font-si
 #tab-autofix:checked  ~ .tab-contents .tab-c-autofix,
 #tab-sabnzbd:checked  ~ .tab-contents .tab-c-sabnzbd,
 #tab-tautulli:checked ~ .tab-contents .tab-c-tautulli,
+#tab-plex:checked     ~ .tab-contents .tab-c-plex,
 #tab-webhook:checked  ~ .tab-contents .tab-c-webhook,
 #tab-account:checked  ~ .tab-contents .tab-c-account { display: block; }
 /* The first card in a pane attaches to the tab strip: squared top corners
@@ -778,8 +780,8 @@ def _flash(message: str = "", error: str = "") -> str:
     return out
 
 
-TAB_KEYS = ("telegram", "seerr", "autofix", "sabnzbd", "tautulli", "webhook",
-            "account")
+TAB_KEYS = ("telegram", "seerr", "autofix", "sabnzbd", "tautulli", "plex",
+            "webhook", "account")
 
 
 # Set by bot/app.py when Telegram rejected the bot token at startup: the
@@ -1022,6 +1024,24 @@ def _settings_page(
 </form>
 """
 
+    plex_form = f"""
+<form id="plex-form" method="POST" action="/admin/plex">
+  {csrf}
+  <h2>Plex server</h2>
+  <p class="intro">Optional. Connects Usher to your Plex server itself, so it can look up a title's files and ask Plex to scan. Leave both fields empty and Usher works as before.</p>
+  <label>Plex server address <span class="note">optional</span></label>
+  <input type="text" name="plex_server_url" value="{_esc(s.plex_server_url)}" placeholder="http://192.0.2.10:32400">
+  <label>Plex token</label>
+  {_secret_field("plex_server_token", s.plex_server_token, clearable=True)}
+  <div class="note">Your Plex account's X-Plex-Token. Plex's support article "Finding an authentication token" shows where to read it.</div>
+  <div class="btn-row divided">
+    <button type="button" class="test-btn" data-test="plex" data-form="plex-form">Test</button>
+    <button type="submit">Save</button>{marker("plex")}
+    <span class="test-detail" data-detail="plex"></span>
+  </div>
+</form>
+"""
+
     webhook_form = f"""
 <form id="webhook-form" method="POST" action="/admin/webhook">
   {csrf}
@@ -1097,6 +1117,7 @@ def _settings_page(
   <input type="radio" name="tab" id="tab-autofix"{chk('autofix')}>
   <input type="radio" name="tab" id="tab-sabnzbd"{chk('sabnzbd')}>
   <input type="radio" name="tab" id="tab-tautulli"{chk('tautulli')}>
+  <input type="radio" name="tab" id="tab-plex"{chk('plex')}>
   <input type="radio" name="tab" id="tab-webhook"{chk('webhook')}>
   <input type="radio" name="tab" id="tab-account"{chk('account')}>
   <div class="tab-labels">
@@ -1105,6 +1126,7 @@ def _settings_page(
     <label for="tab-autofix">Auto-fix</label>
     <label for="tab-sabnzbd">SABnzbd</label>
     <label for="tab-tautulli">Tautulli</label>
+    <label for="tab-plex">Plex</label>
     <label for="tab-webhook">Webhook</label>
     <label for="tab-account">Account</label>
   </div>
@@ -1114,6 +1136,7 @@ def _settings_page(
     <div class="tab-content tab-c-autofix">{autofix_form}</div>
     <div class="tab-content tab-c-sabnzbd">{sabnzbd_form}</div>
     <div class="tab-content tab-c-tautulli">{tautulli_form}</div>
+    <div class="tab-content tab-c-plex">{plex_form}</div>
     <div class="tab-content tab-c-webhook">{webhook_form}</div>
     <div class="tab-content tab-c-account">{account_section}</div>
   </div>
@@ -1797,6 +1820,28 @@ async def tautulli_post(request: web.Request) -> web.Response:
     return await _save_and_render(request, active_tab="tautulli")
 
 
+async def plex_post(request: web.Request) -> web.Response:
+    store: SettingsStore = request.app["settings_store"]
+    form = await request.post()
+    csrf_resp = _csrf_check_or_403(request, form)
+    if csrf_resp is not None:
+        return csrf_resp
+    s = store.settings
+    value = (form.get("plex_server_url") or "").strip()
+    url_err = validate_public_url(value) if value else None
+    if url_err:
+        return web.Response(
+            text=_settings_page(s, error=f"Plex server address: {url_err}",
+                                active_tab="plex",
+                                webhook_url=_webhook_url_from_request(request),
+                                csrf_token=csrf_for_request(request)),
+            content_type="text/html", status=400)
+    s.plex_server_url = value
+    s.plex_server_token = _form_secret(
+        form, "plex_server_token", s.plex_server_token, clearable=True)
+    return await _save_and_render(request, active_tab="plex")
+
+
 async def sabnzbd_post(request: web.Request) -> web.Response:
     store: SettingsStore = request.app["settings_store"]
     form = await request.post()
@@ -2423,6 +2468,56 @@ async def test_tautulli(request: web.Request) -> web.Response:
         await client.close()
 
 
+async def test_plex(request: web.Request) -> web.Response:
+    """Reach the Plex server with the typed (unsaved) address + token and
+    list its name and Libraries."""
+    form = await request.post()
+    guard = await _test_csrf_guard(request, form)
+    if guard is not None:
+        return guard
+    url = (form.get("plex_server_url") or "").strip()
+    saved = request.app["settings_store"].settings
+    if _reuses_stored_key_for_new_url(form, "plex_server_token",
+                                      saved.plex_server_token, url,
+                                      saved.plex_server_url):
+        return _test_json(False, _key_retype_message("Plex"))
+    token = _form_secret(form, "plex_server_token", saved.plex_server_token)
+    if not url or not token:
+        return _test_json(False, "Plex server address and token are required.")
+    if (url_err := validate_public_url(url)):
+        return _test_json(False, url_err)
+    from plex_server import PlexServerClient
+    client = PlexServerClient(url, token)
+    try:
+        name = await client.get_server_name(retries=1)
+        libraries = await client.get_libraries(retries=1)
+        titles = ", ".join(str(d.get("title", "")) for d in libraries
+                           if d.get("title")) or "none"
+        return _test_json(
+            True, f"Connected to {name or 'the Plex server'}. "
+                  f"Libraries: {titles}")
+    except Exception as exc:
+        return _test_json(False, _plex_test_failure(exc))
+    finally:
+        await client.close()
+
+
+def _plex_test_failure(exc: BaseException) -> str:
+    """A plain reason a Plex server Test failed."""
+    status = getattr(exc, "status_code", None)
+    if status in (401, 403):
+        return "The Plex server rejected the token."
+    if status == 404:
+        return ("The Plex server answered, but not at that address. Check "
+                "the address and port.")
+    reached = (isinstance(exc, TransientAPIError) and status is None
+               ) or isinstance(exc, httpx.TransportError)
+    if reached:
+        return ("Could not reach the Plex server at that address. Check the "
+                "address and that the server is running.")
+    return user_friendly_message(exc, admin=True)
+
+
 async def test_sabnzbd(request: web.Request) -> web.Response:
     """Ping SABnzbd with the typed (unsaved) URL + API key."""
     form = await request.post()
@@ -2667,12 +2762,14 @@ def attach_webui(
     app.router.add_post("/admin/autofix", autofix_post)
     app.router.add_post("/admin/sabnzbd", sabnzbd_post)
     app.router.add_post("/admin/tautulli", tautulli_post)
+    app.router.add_post("/admin/plex", plex_post)
     app.router.add_post("/admin/webhook", webhook_post)
     app.router.add_post("/admin/test/telegram", test_telegram)
     app.router.add_post("/admin/test/seerr", test_seerr)
     app.router.add_post("/admin/test/autofix", test_autofix)
     app.router.add_post("/admin/test/sabnzbd", test_sabnzbd)
     app.router.add_post("/admin/test/tautulli", test_tautulli)
+    app.router.add_post("/admin/test/plex", test_plex)
     app.router.add_post("/admin/test/webhook", test_webhook)
     app.router.add_get("/admin/seerr/newplex-warning", newplex_warning_check)
     app.router.add_post("/admin/seerr/newplex-warning/dismiss", newplex_warning_dismiss)

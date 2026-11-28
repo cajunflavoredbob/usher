@@ -93,6 +93,10 @@ class Settings:
     tautulli_url: str = ""
     tautulli_api_key: str = ""
     inactive_share_days: int = DEFAULT_INACTIVE_SHARE_DAYS
+    # The Plex server itself (optional): its address and token. Both set
+    # means Usher can read items and ask for a scan.
+    plex_server_url: str = ""
+    plex_server_token: str = ""
     # Bot DM classes, all on by default. Admin-level switches: turning one
     # off silences that class for everyone.
     tg_notify_requester: bool = True      # approved/declined/available/failed to requesters
@@ -187,6 +191,8 @@ class Settings:
             tautulli_url=data.get("tautulli_url", "") or "",
             tautulli_api_key=data.get("tautulli_api_key", "") or "",
             inactive_share_days=inactive_days,
+            plex_server_url=data.get("plex_server_url", "") or "",
+            plex_server_token=data.get("plex_server_token", "") or "",
             alarm_health=bool(data.get("alarm_health", True)),
             alarm_disk=bool(data.get("alarm_disk", True)),
             alarm_plex=bool(data.get("alarm_plex", True)),
