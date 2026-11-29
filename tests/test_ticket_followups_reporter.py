@@ -398,3 +398,33 @@ def test_the_followup_prefix_is_registered_with_the_gate_and_the_app():
     import inspect
     assert "followup_answer" in inspect.getsource(bot_app._build_app)
     assert FOLLOWUP_ASKED == "asked"
+
+
+# --- the no-reply note ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("auto_closed, announced", [(True, False), (False, True)])
+async def test_the_no_reply_note_is_not_announced_to_the_reporter(
+        fresh_store, auto_closed, announced):
+    from store import AUTO_CLOSE_NOTE_PREFIX
+    from bot.webhook_handlers import handle_seerr_comment
+    await fresh_store.add_ticket_followup(
+        ticket_id=7, user_id=REPORTER, chat_id=REPORTER, label="Movie (2026)",
+        filed_at="2030-06-01 12:00:00", autofix_ran=True, pending_id=3)
+    if auto_closed:
+        await fresh_store.claim_ticket_followup_step(7, "auto_closed", "x")
+    ctx = make_ctx(admin_id=ADMIN)
+    store = ctx.bot_data["store"]
+    store.get_ticket_followup = fresh_store.get_ticket_followup
+    store.get = AsyncMock(return_value=make_link(
+        telegram_id=ADMIN, plex_username="adminplex"))
+    store.find_by_plex_username = AsyncMock(
+        return_value=make_link(telegram_id=REPORTER))
+    await handle_seerr_comment(ctx.application, {
+        "issue": {"issue_id": 7, "reportedBy_username": "user1plex"},
+        "comment": {"commentedBy_username": "adminplex",
+                    "comment_message": f"{AUTO_CLOSE_NOTE_PREFIX} from the "
+                                       "reporter after 7 days."},
+        "media": {}})
+    chats = [c.kwargs["chat_id"] for c in ctx.bot.send_message.await_args_list]
+    assert (REPORTER in chats) is announced

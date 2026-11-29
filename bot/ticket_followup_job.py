@@ -30,7 +30,7 @@ from telegram.ext import ContextTypes
 from const import db_time, parse_db_time
 from http_util import NotFoundAPIError
 from seerr import ISSUE_STATUS_RESOLVED
-from store import (FOLLOWUP_ADMIN_CLOSE, FOLLOWUP_ADMIN_DELAY, FOLLOWUP_ASKED,
+from store import (AUTO_CLOSE_NOTE_PREFIX, FOLLOWUP_ADMIN_CLOSE, FOLLOWUP_ADMIN_DELAY, FOLLOWUP_ASKED,
                    FOLLOWUP_AUTO_CLOSED, TicketFollowup, UserStore)
 
 from bot.callback_prefixes import FOLLOWUP_ANSWER, RESOLVE, TK_FIX, TK_OPEN
@@ -152,7 +152,7 @@ async def _auto_close(app, store: UserStore, row: TicketFollowup,
         try:
             await seerr.add_issue_comment(
                 row.ticket_id,
-                f"Closed by Usher: no reply from the reporter after {days} "
+                f"{AUTO_CLOSE_NOTE_PREFIX} from the reporter after {days} "
                 f"days.", as_plex_token=None)
         except Exception:
             logger.exception("ticket #%d: couldn't add the no-reply note",

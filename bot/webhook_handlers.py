@@ -10,7 +10,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application
 
 from seerr import SeerrClient
-from store import UserStore
+from store import AUTO_CLOSE_NOTE_PREFIX, UserStore
 
 from bot.auto_retry import enqueue_failed_request, wait_words
 from bot.callback_prefixes import TK_OPEN, TK_REPLY
@@ -97,6 +97,17 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
     reporter_username = (ticket.get("reportedBy_username") or "").strip()
     commenter_username = (comment.get("commentedBy_username") or "").strip()
     comment_text = (comment.get("comment_message") or "").strip()
+
+    # The follow-up job's no-reply note: the Reporter gets its own closing
+    # message, so this comment is not announced as well.
+    if comment_text.startswith(AUTO_CLOSE_NOTE_PREFIX):
+        try:
+            record = await app.bot_data["store"].get_ticket_followup(ticket_id)
+        except Exception:
+            logger.exception("couldn't read ticket #%d's follow-up record", ticket_id)
+            record = None
+        if record is not None and record.auto_closed_at is not None:
+            return
 
     reporter_sid, commenter_sid = await _issue_party_ids(app, ticket_id)
     if not reporter_username and reporter_sid is None:

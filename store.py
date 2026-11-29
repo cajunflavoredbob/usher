@@ -74,6 +74,9 @@ FOLLOWUP_ASKED = "asked"                    # the Reporter asked (Auto-fix ran)
 FOLLOWUP_ADMIN_DELAY = "admin_delay"        # the Admin reminded at the delay
 FOLLOWUP_ADMIN_CLOSE = "admin_close_age"    # the Admin reminded at the close age
 FOLLOWUP_AUTO_CLOSED = "auto_closed"        # the Ticket closed by Usher
+# Start of the note the follow-up job leaves on a Ticket it closes for want of
+# a reply; the comment webhook drops it so the Reporter is told only once.
+AUTO_CLOSE_NOTE_PREFIX = "Closed by Usher: no reply"
 _FOLLOWUP_STEP_COLS = {
     FOLLOWUP_ASKED: "asked_at",
     FOLLOWUP_ADMIN_DELAY: "admin_delay_at",

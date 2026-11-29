@@ -262,3 +262,28 @@ async def test_healthz(client):
     r = await client.get("/healthz")
     assert r.status == 200
     assert await r.text() == "ok"
+
+
+async def test_reopened_dispatches_to_the_reopened_handler_only():
+    seen = []
+
+    async def on_reopened(payload: dict) -> None:
+        seen.append(payload)
+
+    app = web.Application()
+    calls = {"other": []}
+
+    async def other(payload: dict) -> None:
+        calls["other"].append(payload)
+
+    attach_webhook(app, on_comment=other, on_resolved=other, on_reported=other,
+                   on_media=other, on_reopened=on_reopened,
+                   secret_provider=lambda: SECRET)
+    async with TestClient(TestServer(app)) as c:
+        r = await c.post("/webhook/seerr",
+                         json={"notification_type": "ISSUE_REOPENED",
+                               "issue": {"issue_id": 8}},
+                         headers={"Authorization": SECRET})
+        assert r.status == 200
+    assert seen == [{"notification_type": "ISSUE_REOPENED", "issue": {"issue_id": 8}}]
+    assert calls["other"] == []
