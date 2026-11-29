@@ -222,6 +222,8 @@ def make_ctx(*, admin_id: int = 999, user_data: Optional[dict] = None,
         list_share_expiries=AsyncMock(return_value=[]),
         set_share_expiry=AsyncMock(),
         clear_share_expiry=AsyncMock(return_value=False),
+        mark_ticket_followup_answered=AsyncMock(),
+        mark_ticket_followup_closed=AsyncMock(),
     )
     bot_data: dict = {
         "admin_id": admin_id,

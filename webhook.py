@@ -14,7 +14,7 @@ import json
 import logging
 import time
 from collections import OrderedDict
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Optional
 
 from aiohttp import web
 
@@ -26,6 +26,7 @@ CommentHandler = Callable[[dict], Awaitable[None]]
 ResolvedHandler = Callable[[dict], Awaitable[None]]
 ReportedHandler = Callable[[dict], Awaitable[None]]
 MediaHandler = Callable[[dict], Awaitable[None]]
+ReopenedHandler = Callable[[dict], Awaitable[None]]
 SecretProvider = Callable[[], str]
 
 # Request-lifecycle notification types, all routed to one handler that
@@ -59,6 +60,7 @@ def attach_webhook(
     on_reported: ReportedHandler,
     on_media: MediaHandler,
     secret_provider: SecretProvider,
+    on_reopened: Optional[ReopenedHandler] = None,
 ) -> None:
     """Register POST /webhook/seerr and GET /healthz on the given app.
 
@@ -205,9 +207,14 @@ def attach_webhook(
             except Exception:
                 logger.exception("on_media handler failed (returning 200 to suppress Seerr retry)")
             return web.Response(status=200, text="ok")
-        # ISSUE_REOPENED lands here too: deliberately unhandled for now
-        # (notifying the reporter on reopen is a product decision, not an
-        # oversight).
+        # ISSUE_REOPENED only re-opens the Ticket's follow-up record (no DM:
+        # notifying anyone on reopen is a product decision, not an oversight).
+        if nt == "ISSUE_REOPENED" and on_reopened is not None:
+            try:
+                await on_reopened(payload)
+            except Exception:
+                logger.exception("on_reopened handler failed (returning 200 to suppress Seerr retry)")
+            return web.Response(status=200, text="ok")
         logger.info("Webhook received notification_type=%s (unhandled)", nt)
         return web.Response(status=200, text="ok")
 

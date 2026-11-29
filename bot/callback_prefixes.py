@@ -118,6 +118,9 @@ SHARE_MATCHES: Final = "shq"          # shq:<page> Prev/Next of typed /uninvite
 
 # Post-autofix resolve follow-up
 RESOLVE: Final = "resolve"            # resolve:<ticket_id>:yes|no|skip
+FOLLOWUP_ANSWER: Final = "tkfu"       # tkfu:<ticket_id>:yes|no the Reporter's
+                                      # answer to "Is it working now?" (global
+                                      # handler, gate-exempt)
 ASK_ADMIN: Final = "askadm"           # askadm:<ticket_id> "Ask the Admin to try a
                                       # different release" (global handler)
 

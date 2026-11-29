@@ -3,6 +3,7 @@ optionally add a comment, optionally close the ticket."""
 from __future__ import annotations
 
 import logging
+from typing import Optional
 
 from telegram import InlineKeyboardMarkup, Update
 from telegram.ext import (
@@ -27,6 +28,7 @@ from bot.shared import (
     AWAIT_COMMENT,
     RELINK_RESUME_EXECUTORS,
     end_action,
+    mark_followup,
     record_btn,
     prompt_plex_relink,
     token_for,
@@ -119,6 +121,55 @@ def _resolve_conversation() -> ConversationHandler:
     )
 
 
+async def reporter_identity(q, ctx, user_id: int):
+    """(is_admin, token) for a Reporter acting on a Ticket, or None after
+    telling them (on `q`'s message) why they cannot. Same identity gate as
+    tickets.py: an unlinked (or decrypt-failed) non-admin must never fall
+    through to the admin API key. For admin, token stays None on purpose
+    (admin-key attribution)."""
+    is_admin, token, decrypt_failed = await token_for(ctx, user_id)
+    if not is_admin and decrypt_failed:
+        await q.edit_message_text(DECRYPT_FAILED_MSG)
+        return None
+    if not is_admin and token is None:
+        await q.edit_message_text("DM me /link first so I can act on tickets as you.")
+        return None
+    return is_admin, token
+
+
+async def close_as_reporter(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
+                            ticket_id: int, token: Optional[str]) -> None:
+    """Close the Ticket on behalf of the Reporter who tapped "Yes, close it"
+    (the completion message's button, or the follow-up's) and mark its
+    follow-up record answered and closed."""
+    q = update.callback_query
+    # Double-tap guard + immediate working state, mirroring
+    # tk_close_direct: with concurrent_updates a second tap raced the
+    # first (the keyboard stayed live until the post-call edit) and
+    # could re-resolve an already-resolved Ticket.
+    if not try_begin_action(ctx, f"close:{ticket_id}"):
+        # q was already answered by the caller; just drop the duplicate tap.
+        return
+    try:
+        await q.edit_message_text(f"⏳ Closing ticket #{ticket_id}...")
+        seerr: SeerrClient = ctx.bot_data["seerr"]
+        try:
+            await seerr.resolve_issue(ticket_id, as_plex_token=token)
+        except PlexTokenInvalidError:
+            await prompt_plex_relink(update, ctx, resume_kind="resolve_close",
+                                     resume_payload={"ticket_id": ticket_id})
+            return
+        except Exception as exc:
+            logger.exception("resolve_issue failed")
+            await q.edit_message_text(f"Couldn't close ticket #{ticket_id}. {user_friendly_message(exc)}")
+            return
+        await mark_followup(ctx.bot_data, ticket_id)
+        await mark_followup(ctx.bot_data, ticket_id, closed=True)
+        await q.edit_message_text(f"✅ Ticket #{ticket_id} closed. Thanks!")
+    finally:
+        end_action(ctx, f"close:{ticket_id}")
+
+
 async def resolve_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     q = update.callback_query
     await q.answer()
@@ -130,46 +181,16 @@ async def resolve_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
             "Couldn't parse selection. Manage the ticket with /tickets.")
         return ConversationHandler.END
     if choice == "skip":
+        await mark_followup(ctx.bot_data, ticket_id)
         await q.edit_message_text("OK, leaving the ticket open.")
         return ConversationHandler.END
-    # Same identity gate as tickets.py: an unlinked (or decrypt-failed)
-    # non-admin must never fall through to the admin API key. For admin,
-    # token stays None on purpose (admin-key attribution).
-    is_admin, token, decrypt_failed = await token_for(ctx, update.effective_user.id)
-    if not is_admin and decrypt_failed:
-        await q.edit_message_text(
-            DECRYPT_FAILED_MSG
-        )
+    identity = await reporter_identity(q, ctx, update.effective_user.id)
+    if identity is None:
         return ConversationHandler.END
-    if not is_admin and token is None:
-        await q.edit_message_text("DM me /link first so I can act on tickets as you.")
-        return ConversationHandler.END
+    is_admin, token = identity
     if choice == "yes":
-        # Double-tap guard + immediate working state, mirroring
-        # tk_close_direct: with concurrent_updates a second tap raced the
-        # first (the keyboard stayed live until the post-call edit) and
-        # could re-resolve an already-resolved Ticket.
-        if not try_begin_action(ctx, f"close:{ticket_id}"):
-            # q was already answered at the top of resolve_start, so a second
-            # answer() would be a no-op; just drop the duplicate tap.
-            return ConversationHandler.END
-        try:
-            await q.edit_message_text(f"⏳ Closing ticket #{ticket_id}...")
-            seerr: SeerrClient = ctx.bot_data["seerr"]
-            try:
-                await seerr.resolve_issue(ticket_id, as_plex_token=token)
-            except PlexTokenInvalidError:
-                await prompt_plex_relink(update, ctx, resume_kind="resolve_close",
-                                         resume_payload={"ticket_id": ticket_id})
-                return ConversationHandler.END
-            except Exception as exc:
-                logger.exception("resolve_issue failed")
-                await q.edit_message_text(f"Couldn't close ticket #{ticket_id}. {user_friendly_message(exc)}")
-                return ConversationHandler.END
-            await q.edit_message_text(f"✅ Ticket #{ticket_id} closed. Thanks!")
-            return ConversationHandler.END
-        finally:
-            end_action(ctx, f"close:{ticket_id}")
+        await close_as_reporter(update, ctx, ticket_id, token)
+        return ConversationHandler.END
     # "no" -> ask for comment. Refuse while another text-awaiting flow is
     # active: both conversations would await the next message
     # and the new-Ticket flow, registered first, would swallow this comment as
@@ -190,6 +211,7 @@ async def resolve_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     replaced.discard(update.effective_chat.id)
     ctx.user_data["awaiting_comment_for"] = ticket_id
     ctx.user_data[_COMMENT_CHAT_KEY] = update.effective_chat.id
+    await mark_followup(ctx.bot_data, ticket_id)
     if is_admin:
         await q.edit_message_text(
             "Sorry it's still broken. What's still wrong? "
@@ -282,6 +304,8 @@ async def _resume_resolve_close(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         await update.effective_message.reply_text(
             f"Couldn't close ticket #{ticket_id}. {user_friendly_message(exc)}")
         return
+    await mark_followup(ctx.bot_data, ticket_id)
+    await mark_followup(ctx.bot_data, ticket_id, closed=True)
     await update.effective_message.reply_text(f"✅ Ticket #{ticket_id} closed. Thanks!")
 
 

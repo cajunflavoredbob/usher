@@ -105,7 +105,7 @@ MEDIA_STATUS_BLOCKLISTED = 6
 MEDIA_STATUS_DELETED = 7
 
 # Webhook notification-type bits the bot handles, with the label Seerr's UI
-# shows for each checkbox. Excludes ISSUE_REOPENED (unhandled) and
+# shows for each checkbox. Excludes ISSUE_REOPENED (optional: it only reopens the follow-up record) and
 # MEDIA_AUTO_REQUESTED (silent). The /status webhook check uses it to flag
 # a misconfigured agent instead of silently dropping DMs.
 REQUIRED_WEBHOOK_TYPES: dict = {

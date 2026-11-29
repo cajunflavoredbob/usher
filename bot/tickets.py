@@ -63,6 +63,7 @@ from bot.hub import (back_button, came_from_hub, end_markup,
                      keyboard_callbacks, send_hub, try_again_button)
 from bot.tickets_hub import TICKETS_HUB, list_back_button
 from bot.shared import (
+    mark_followup,
     REPLACED_PROMPT_TEXT,
     REPLY_CHAT_KEY,
     REPLY_MARKER_KEYS,
@@ -951,6 +952,7 @@ async def tk_close_direct(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
                 q, ctx, f"Couldn't close #{ticket_id}. {user_friendly_message(exc)}",
                 _result_markup(from_list, q.data))
             return
+        await mark_followup(ctx.bot_data, ticket_id, closed=True)
         await _edit_result(q, ctx, f"✅ Closed ticket #{ticket_id}.",
                            _result_markup(from_list))
     finally:
@@ -1193,6 +1195,7 @@ async def tk_reply_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
                 _result_markup(from_list, f"{TK_CLOSE_DIRECT}:{ticket_id}"))
             _clear_reply_state(ctx, update)
             return ConversationHandler.END
+        await mark_followup(ctx.bot_data, ticket_id, closed=True)
         await _reply_result(update, ctx,
                             f"💬 Replied and ✅ closed ticket #{ticket_id}.",
                             _result_markup(from_list))

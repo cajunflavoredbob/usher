@@ -1483,6 +1483,27 @@ class UserStore:
                           "WHERE ticket_id = ?", (ticket_id,))
         await self._run(_do)
 
+    async def reopen_ticket_followup(self, ticket_id: int) -> None:
+        """The Ticket was reopened in Seerr: clear the closed flag so the job
+        walks it again. Steps already sent stay sent."""
+        def _do() -> None:
+            with self._conn() as c:
+                c.execute("UPDATE ticket_followups SET closed = 0 "
+                          "WHERE ticket_id = ?", (ticket_id,))
+        await self._run(_do)
+
+    async def release_ticket_followup_step(self, ticket_id: int,
+                                           step: str) -> None:
+        """Clear a step's sent time so the next run tries it again (for a
+        step whose action failed, such as the close)."""
+        col = _FOLLOWUP_STEP_COLS[step]
+
+        def _do() -> None:
+            with self._conn() as c:
+                c.execute(f"UPDATE ticket_followups SET {col} = NULL "
+                          "WHERE ticket_id = ?", (ticket_id,))
+        await self._run(_do)
+
     async def claim_ticket_followup_step(self, ticket_id: int, step: str,
                                          at: str) -> bool:
         """Stamp a step's sent time if it has none; True when this call set

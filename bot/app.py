@@ -107,6 +107,7 @@ from bot.callback_prefixes import (
     TK_CLOSE,
     TK_CLOSE_DIRECT,
     TK_FIX,
+    FOLLOWUP_ANSWER,
     ASK_ADMIN,
     TK_FIX_MARK_FAILED,
     TK_FIX_REDOWNLOAD,
@@ -140,7 +141,7 @@ from bot.invite_flow import (_INV_KEYS, _invite_conversation,
                              uninvite_go)
 from bot.ticket_followup_job import (TICKET_FOLLOWUP_FIRST_DELAY_S,
                                      TICKET_FOLLOWUP_INTERVAL_S,
-                                     ticket_followup_job)
+                                     followup_answer, ticket_followup_job)
 from bot.share_expiry_job import (SHARE_EXPIRY_FIRST_DELAY_S,
                                   SHARE_EXPIRY_INTERVAL_S,
                                   share_expiry_action, share_expiry_job)
@@ -197,6 +198,7 @@ from bot.webhook_handlers import (
     handle_seerr_comment,
     handle_seerr_media,
     handle_seerr_reported,
+    handle_seerr_reopened,
     handle_seerr_resolved,
 )
 from const import (
@@ -652,6 +654,8 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(CallbackQueryHandler(tk_fix_redownload, pattern=fr"^{TK_FIX_REDOWNLOAD}:\d+$"))
     app.add_handler(CallbackQueryHandler(tk_fix_mark_failed, pattern=fr"^{TK_FIX_MARK_FAILED}:\d+$"))
     app.add_handler(CallbackQueryHandler(ask_admin, pattern=fr"^{ASK_ADMIN}:\d+$"))
+    app.add_handler(CallbackQueryHandler(
+        followup_answer, pattern=fr"^{FOLLOWUP_ANSWER}:\d+:(yes|no)$"))
     app.add_handler(CallbackQueryHandler(tk_back, pattern=fr"^({TK_BACK}|{TK_BACK_LIST}|{TK_BACK_DM}):\d+$"))
     app.add_handler(ticket_conv)
     app.add_handler(CallbackQueryHandler(cmd_link_didnt_work, pattern=fr"^{LINK_HELP}$"))
@@ -919,6 +923,9 @@ async def _post_init(app: Application) -> None:
     async def _on_resolved(payload: dict) -> None:
         await handle_seerr_resolved(app, payload)
 
+    async def _on_reopened(payload: dict) -> None:
+        await handle_seerr_reopened(app, payload)
+
     async def _on_reported(payload: dict) -> None:
         await handle_seerr_reported(app, payload)
 
@@ -950,6 +957,7 @@ async def _post_init(app: Application) -> None:
         on_resolved=_on_resolved,
         on_reported=_on_reported,
         on_media=_on_media,
+        on_reopened=_on_reopened,
         secret_provider=_secret_provider,
     )
     attach_webui(

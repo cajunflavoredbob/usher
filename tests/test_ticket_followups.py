@@ -44,7 +44,8 @@ async def _setup(store, *, user_id=REPORTER, autofix=False, issue=None,
     settings = Settings()
     settings.ticket_followups_enabled = enabled
     seerr = SimpleNamespace(
-        get_issue=AsyncMock(return_value=issue or _issue()))
+        get_issue=AsyncMock(return_value=issue or _issue()),
+        resolve_issue=AsyncMock(), add_issue_comment=AsyncMock())
     app = SimpleNamespace(
         bot=AsyncMock(),
         bot_data={"store": store, "seerr": seerr, "admin_id": ADMIN,
@@ -132,7 +133,7 @@ async def test_reminders_at_day_3_and_day_7_once_each_and_never_a_close(
     assert len(_sent(app)) == 2
     await run_ticket_followups(app, _day(30))
     assert len(_sent(app)) == 2
-    assert not hasattr(seerr, "resolve_issue")   # nothing it could close with
+    seerr.resolve_issue.assert_not_awaited()   # never closed
     row = await fresh_store.get_ticket_followup(7)
     assert row.closed is False and row.auto_closed_at is None
 
@@ -226,15 +227,6 @@ async def test_a_ticket_deleted_in_seerr_is_marked_closed(fresh_store):
     seerr.get_issue.side_effect = NotFoundAPIError("gone", service="Seerr")
     await run_ticket_followups(app, _day(3))
     assert (await fresh_store.get_ticket_followup(7)).closed is True
-
-
-async def test_the_autofix_branch_is_left_alone_for_now(fresh_store):
-    app, seerr = await _setup(fresh_store, autofix=True)
-    await run_ticket_followups(app, _day(8))
-    assert _sent(app) == []
-    seerr.get_issue.assert_not_awaited()
-    row = await fresh_store.get_ticket_followup(7)
-    assert row.asked_at is None and row.auto_closed_at is None
 
 
 async def test_the_reminder_is_recorded_with_the_button_gate(fresh_store):

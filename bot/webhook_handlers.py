@@ -214,9 +214,14 @@ async def handle_seerr_resolved(app: Application, payload: dict) -> None:
         if app.bot_data["settings_store"].settings.tg_notify_issues:
             logger.warning("Webhook resolved: missing/invalid ticket_id; dropping")
         return
-    # Whatever the DM setting, a closed Ticket gets no follow-up.
+    # Whatever the DM setting, a closed Ticket gets no follow-up. A Ticket
+    # the follow-up job closed for want of a reply already told the Reporter.
+    auto_closed = False
     try:
-        await app.bot_data["store"].mark_ticket_followup_closed(ticket_id)
+        store = app.bot_data["store"]
+        await store.mark_ticket_followup_closed(ticket_id)
+        record = await store.get_ticket_followup(ticket_id)
+        auto_closed = record is not None and record.auto_closed_at is not None
     except Exception:
         logger.exception("couldn't mark ticket #%d's follow-up closed", ticket_id)
     if not app.bot_data["settings_store"].settings.tg_notify_issues:
@@ -252,7 +257,7 @@ async def handle_seerr_resolved(app: Application, payload: dict) -> None:
     admin_id = app.bot_data.get("admin_id")
 
     # DM the reporter (if they're linked)
-    if link is not None:
+    if link is not None and not auto_closed:
         reporter_lines = [f"✅ Your ticket #{ticket_id} was resolved."]
         if safe_title:
             reporter_lines.append(safe_title)
@@ -292,6 +297,18 @@ async def handle_seerr_resolved(app: Application, payload: dict) -> None:
                         ticket_id, reporter_username)
         except Exception as exc:
             logger.exception("Failed to DM admin about resolved ticket #%d", ticket_id, exc_info=exc)
+
+
+async def handle_seerr_reopened(app: Application, payload: dict) -> None:
+    """Process an ISSUE_REOPENED webhook: the Ticket's follow-up record is
+    open again. Nobody is told."""
+    ticket = payload.get("issue") or {}
+    try:
+        ticket_id = int(ticket.get("issue_id"))
+    except (TypeError, ValueError):
+        logger.warning("Webhook reopened: missing/invalid ticket_id; dropping")
+        return
+    await app.bot_data["store"].reopen_ticket_followup(ticket_id)
 
 
 async def handle_seerr_reported(app: Application, payload: dict) -> None:

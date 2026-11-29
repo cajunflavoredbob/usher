@@ -30,6 +30,7 @@ from bot.callback_prefixes import (
     ACCESS_APPROVE,
     ASK_ADMIN,
     ACCESS_IGNORE,
+    FOLLOWUP_ANSWER,
     DIGEST_INFO,
     RELINK,
     SHARE_EXTEND,
@@ -639,6 +640,22 @@ def media_action_key(media: dict) -> str:
     return f"{media.get('type')}:{media.get('tmdb_id')}"
 
 
+async def mark_followup(bot_data, ticket_id: int, *, closed: bool = False) -> None:
+    """Record on the Ticket's follow-up record that the Reporter answered, or
+    (closed=True) that the Ticket is closed. Never raises: the answer or the
+    close already happened, and a Ticket with no record (one Usher did not
+    file) has nothing to update."""
+    try:
+        store = bot_data["store"]
+        if closed:
+            await store.mark_ticket_followup_closed(ticket_id)
+        else:
+            await store.mark_ticket_followup_answered(ticket_id)
+    except Exception:
+        logger.exception("couldn't update ticket #%d's follow-up record",
+                         ticket_id)
+
+
 def try_begin_action(ctx: ContextTypes.DEFAULT_TYPE, key: str) -> bool:
     """Claim the in-flight slot for key; False if already claimed. Safe under
     concurrent_updates: one event loop, and no await between check and add."""
@@ -782,7 +799,7 @@ _GATE_EXEMPT_PREFIXES: Final = frozenset({
     RQ_INFO_DISMISS, DV_SIMILAR, PLEX_WATCHLIST_ADD, SUBSCRIPTION_ADD,
     FOLLOW_ADD, FOLLOW_DEL, DIGEST_INFO,
     RQ_REMAINING, RQ_ADMIN_APPROVE, RQ_ADMIN_DECLINE, RQ_ADMIN_RETRY,
-    ACCESS_APPROVE, ACCESS_IGNORE, ASK_ADMIN,
+    ACCESS_APPROVE, ACCESS_IGNORE, ASK_ADMIN, FOLLOWUP_ANSWER,
     SHARE_EXTEND, SHARE_LET_END, SHARE_REMOVE_NOW, SHARE_RETRY,
     SHARE_REMOVE_YES, SHARE_KEEP, SHARE_REMOVE_RETRY,
     TK_OPEN, TK_REPLY, TK_FIX, TK_CLOSE,

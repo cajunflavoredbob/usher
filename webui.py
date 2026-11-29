@@ -979,7 +979,7 @@ def _settings_page(
     <input type="checkbox" id="ticket-followups" name="ticket_followups_enabled"{followups_chk}>
     Follow up on open Tickets
   </label>
-  <div class="note">Applies to Tickets filed through Usher. When no Auto-fix ran, you get a reminder once at the Follow-up delay and once at the Auto-close age; Usher never closes those Tickets.</div>
+  <div class="note">Applies to Tickets filed through Usher. When no Auto-fix ran, you get a reminder once at the Follow-up delay and once at the Auto-close age; Usher never closes those Tickets. When an Auto-fix ran, the Reporter is asked once at the Follow-up delay (after the fix ends), and Usher closes the Ticket if there is no reply by the Auto-close age.</div>
 
   <label>Follow-up delay (days)</label>
   <input type="text" name="followup_delay_days" value="{int(s.followup_delay_days)}" inputmode="numeric" pattern="[0-9]+" required>
