@@ -213,7 +213,7 @@ Because users sign in with Plex, Usher authenticates to Seerr **as the user** (v
 - `bot/`: the Telegram application package (entry point `python -m bot`): app wiring, Hubs, Request/Ticket/Link flows, Ticket management, webhook handlers, auto-fix poller.
 - `webui.py`: aiohttp web admin panel (`/admin`): setup, settings tabs, connection tests, backup/restore.
 - `webhook.py`: Seerr webhook receiver (`/webhook/seerr`).
-- `seerr.py`, `radarr.py`, `sonarr.py`, `sabnzbd.py`, `tautulli.py`, `plex.py` (plex.tv), `plex_server.py` (the Plex server): API clients.
+- `seerr.py`, `radarr.py`, `sonarr.py`, `sabnzbd.py`, `tautulli.py`, `plex.py` for plex.tv, `plex_server.py` for the Plex server: API clients.
 - `store.py`: SQLite store (encrypted Plex tokens, Links, Subscriptions, auto-fix audit).
 - `settings.py`, `const.py`: settings model/persistence and named constants.
 - `http_util.py`, `fix_result.py`: API error contracts and retry, auto-fix result types.
@@ -249,7 +249,7 @@ NODE_PATH=/tmp/resvg/node_modules node scripts/render_assets.cjs
 - The Telegram side uses long-polling, so no public URL is required.
 - Seerr reaches Usher over your LAN for webhooks; nothing needs to be exposed publicly.
 - Plex tokens are encrypted at rest (Fernet) in the local SQLite DB.
-- Usher talks only to the Telegram API, your Seerr, your *arr stack, SABnzbd, Tautulli and the Plex server itself if you connect them, and plex.tv (Plex sign-in, the Plex server's Shares, invites and online status). Nothing else.
+- Usher talks only to the Telegram API, your Seerr, your *arr stack, SABnzbd, Tautulli and the Plex server itself if you connect them, and plex.tv for Plex sign-in, the Plex server's Shares, invites and online status. Nothing else.
 
 ## Securing the admin UI
 

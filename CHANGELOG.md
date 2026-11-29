@@ -5,11 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.21.0] - 2026-11-28
 
 ### Added
 
-- **Plex server connection in the web admin panel**: a new Plex tab takes the Plex server's address and token, with a Test button that shows the server's name and its Libraries, or says the server could not be reached or the token was rejected. Nothing uses the connection yet, and with the fields empty Usher behaves as before.
+- **Plex server connection in the web admin panel**: a new Plex tab takes the Plex server's address and token, with a Test button that shows the server's name and its Libraries, or says the server could not be reached or the token was rejected. With the fields empty Usher behaves as before.
+- **Fixes wait for Plex**: with the Plex server connected, an Auto-fix, Redownload or Mark Failed completes only once Plex lists the new file with the same name and size. Once the download lands, Usher asks Plex to scan for it and shows "Downloaded, waiting for Plex to add it" until then. A Fix that times out at this step says the file downloaded but Plex has not added it yet.
+- **Ticket follow-ups**: for a Ticket with no Auto-fix, the Admin gets a reminder once at the Follow-up delay and once at the Auto-close age, 3 and 7 days by default. Usher never closes those Tickets. After an Auto-fix, the Reporter is asked once whether the title is working now: Yes closes the Ticket, Still broken tells the Admin and offers to add a comment. With no answer by the Auto-close age, Usher closes the Ticket with a note and tells the Reporter once. A Ticket reopened on the web is followed up again. The web admin panel's Ticket follow-ups section turns this on or off and sets both ages.
+
+### Changed
+
+- **Auto-fix offer for the Admin**: when the Admin files an episode or movie Ticket of the Video, Audio or Subtitles type, Usher now offers Auto-fix right away, with no daily-limit line.
 
 ## [0.20.4] - 2026-11-16
 
