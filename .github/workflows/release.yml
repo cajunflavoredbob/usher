@@ -69,10 +69,4 @@ jobs:
       # No push: /publish builds, scans, smoke-tests and pushes each release
       # image itself, so CI only proves the multi-arch build still works.
       - name: Build (no push)
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: false
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+        run: docker buildx build --platform linux/amd64,linux/arm64 .
