@@ -1,0 +1,332 @@
+"""Stuck downloads: a download a Fix started that the app flagged as needing
+manual help, told to the Admin once, and again once it clears.
+
+The 5 minute alarm job calls `check_stuck`. It reads the queue (with status
+fields) for the series and movies of the active Fix rows only, keeps the
+records that belong to a Fix (its movie, or its series and one of its
+expected episodes), and flags those whose tracked download status is warning
+or error and whose state is importPending or importBlocked. Only these
+structured fields are used, never message text, and failedPending and failed
+are left to the failed-download handling. A flagged download is Stuck once it
+has been seen flagged for 15 minutes; the first-seen time is stored so a
+restart keeps the clock. One DM per (app, downloadId) however many queue
+records a season pack spreads across, and a "cleared" DM when it goes away.
+A queue read that fails changes nothing for what it would have covered, so
+an outage never reads as "cleared".
+
+The DM names Sonarr or Radarr: it goes to the Admin only."""
+from __future__ import annotations
+
+import html
+import logging
+from datetime import datetime, timezone
+from typing import Collection, Mapping, Optional
+
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
+
+from bot.htmlcap import cap_html, clip
+
+logger = logging.getLogger("usher")
+
+STUCK_AFTER_S = 15 * 60
+TS_FORMAT = "%Y-%m-%d %H:%M:%S"
+FLAGGED_STATUSES = ("warning", "error")
+FLAGGED_STATES = ("importpending", "importblocked")
+APP_LABELS = {"radarr": "Radarr", "sonarr": "Sonarr"}
+MAX_STATUS_LINES = 8
+
+Key = tuple[str, str]   # (app, downloadId)
+
+
+# --- The rules (pure) --------------------------------------------------------
+
+def is_flagged(rec) -> bool:
+    """A queue record the app marked as needing manual help: tracked status
+    warning or error AND state importPending or importBlocked. Anything else
+    (ok, failedPending, failed, missing fields) is not."""
+    if not isinstance(rec, dict):
+        return False
+    status = str(rec.get("trackedDownloadStatus") or "").lower()
+    state = str(rec.get("trackedDownloadState") or "").lower()
+    return status in FLAGGED_STATUSES and state in FLAGGED_STATES
+
+
+def belongs_to_fix(app: str, rec, fix) -> bool:
+    """A queue record counts for a Fix row only when it is for the row's
+    movie, or for the row's series and one of its expected episodes."""
+    if not isinstance(rec, dict):
+        return False
+    if app == "radarr":
+        return (fix.media_type == "movie" and bool(fix.radarr_movie_id)
+                and rec.get("movieId") == fix.radarr_movie_id)
+    if app == "sonarr":
+        if (fix.media_type != "tv" or not fix.sonarr_series_id
+                or rec.get("seriesId") != fix.sonarr_series_id):
+            return False
+        wanted = set(fix.tracked_episode_ids())
+        if rec.get("episodeId") in wanted:
+            return True
+        return any(isinstance(e, dict) and e.get("id") in wanted
+                   for e in rec.get("episodes") or [])
+    return False
+
+
+def detect_stuck(flagged: Collection[Key], first_seen: Mapping[Key, datetime],
+                 now: datetime, after_s: int = STUCK_AFTER_S
+                 ) -> tuple[dict[Key, datetime], set[Key]]:
+    """(first-seen times to keep, the Stuck ones). `flagged` is what this
+    check found flagged; a download not in it loses its first-seen time, so
+    the 15 minutes must run on consecutive checks. A new one starts at `now`;
+    one already seen keeps its stored time (so a restart does not reset it)."""
+    kept = {k: first_seen.get(k, now) for k in flagged}
+    stuck = {k for k, t in kept.items()
+             if (now - t).total_seconds() >= after_s}
+    return kept, stuck
+
+
+# --- Time --------------------------------------------------------------------
+
+def _fmt(t: datetime) -> str:
+    return t.astimezone(timezone.utc).strftime(TS_FORMAT)
+
+
+def _parse(s: str) -> Optional[datetime]:
+    try:
+        return datetime.strptime(s, TS_FORMAT).replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+# --- DM text -----------------------------------------------------------------
+
+def _status_lines(records: list[dict]) -> list[str]:
+    seen: list[str] = []
+    for rec in records:
+        for sm in rec.get("statusMessages") or []:
+            if not isinstance(sm, dict):
+                continue
+            title = str(sm.get("title") or "").strip()
+            msgs = [str(m).strip() for m in sm.get("messages") or [] if str(m).strip()]
+            for line in ([f"{title}: {m}" if title else m for m in msgs]
+                         or ([title] if title else [])):
+                if line not in seen:
+                    seen.append(line)
+    return seen
+
+
+def stuck_text(app: str, label: str, who: str, release: str,
+               records: list[dict]) -> str:
+    lines = _status_lines(records)
+    out = [f"⚠️ <b>Stuck download</b> ({APP_LABELS.get(app, app)})",
+           f"<b>{html.escape(clip(label))}</b>, for {html.escape(clip(who))}"]
+    if release:
+        out.append(html.escape(clip(release)))
+    for line in lines[:MAX_STATUS_LINES]:
+        out.append("• " + html.escape(clip(line)))
+    if len(lines) > MAX_STATUS_LINES:
+        out.append(f"(+{len(lines) - MAX_STATUS_LINES} more)")
+    return "\n".join(out)
+
+
+def cleared_text(row, ended: bool) -> str:
+    what = f"<b>{html.escape(clip(row.label))}</b>"
+    if row.release:
+        what += f" ({html.escape(clip(row.release))})"
+    if ended:
+        return (f"✅ Cleared: stuck download {what} "
+                "(no longer watched, its Fix ended)")
+    return f"✅ Cleared: stuck download {what}"
+
+
+def _page_url(ctx, app: str, records: list[dict]) -> str:
+    """The item's page in the app, or the app's own address when the records
+    do not say; "" when the app has no address."""
+    cfg = ctx.bot_data["settings_store"].settings
+    base = str(getattr(cfg, f"{app}_url", "") or "").rstrip("/")
+    if not base:
+        return ""
+    for rec in records:
+        if app == "sonarr":
+            slug = (rec.get("series") or {}).get("titleSlug")
+            if slug:
+                return f"{base}/series/{slug}"
+        elif app == "radarr":
+            tmdb = (rec.get("movie") or {}).get("tmdbId")
+            if tmdb:
+                return f"{base}/movie/{tmdb}"
+    return base
+
+
+# --- Sending -----------------------------------------------------------------
+
+async def _send(ctx, text: str, url: str = "", reply_to: Optional[int] = None):
+    """DM the Admin; the Message, or None when the send failed (the next
+    check retries). A button the send rejects is dropped and sent again."""
+    bd = ctx.bot_data
+    kwargs = dict(chat_id=bd["admin_id"], text=cap_html(text), parse_mode="HTML",
+                  disable_web_page_preview=True)
+    if reply_to:
+        kwargs["reply_parameters"] = ReplyParameters(
+            message_id=reply_to, allow_sending_without_reply=True)
+    attempts = []
+    if url:
+        attempts.append(InlineKeyboardMarkup(
+            [[InlineKeyboardButton("Open in the app", url=url)]]))
+    attempts.append(None)
+    for markup in attempts:
+        try:
+            if markup is not None:
+                return await ctx.bot.send_message(reply_markup=markup, **kwargs)
+            return await ctx.bot.send_message(**kwargs)
+        except Exception:
+            logger.exception("Stuck download DM failed")
+    return None
+
+
+async def _who(ctx, fix) -> str:
+    bd = ctx.bot_data
+    if fix.user_id == bd.get("admin_id"):
+        return "you"
+    try:
+        link = await bd["store"].get(fix.user_id)
+    except Exception:
+        link = None
+    name = (getattr(link, "seerr_display", "") or getattr(link, "plex_username", "")
+            or "") if link else ""
+    return str(name) or f"user {fix.user_id}"
+
+
+# --- The job -----------------------------------------------------------------
+
+def _scope(fix) -> Optional[tuple[str, int]]:
+    if fix.media_type == "movie" and fix.radarr_movie_id:
+        return ("radarr", fix.radarr_movie_id)
+    if fix.media_type == "tv" and fix.sonarr_series_id:
+        return ("sonarr", fix.sonarr_series_id)
+    return None
+
+
+async def _read_queues(ctx, fixes) -> tuple[dict, set]:
+    """(records by scope, scopes whose read failed). Only the series and
+    movies of the given Fix rows are asked about."""
+    records: dict[tuple[str, int], list] = {}
+    failed: set[tuple[str, int]] = set()
+    for fix in fixes:
+        scope = _scope(fix)
+        if scope is None or scope in records or scope in failed:
+            continue
+        client = ctx.bot_data.get(scope[0])
+        if client is None:
+            failed.add(scope)
+            continue
+        try:
+            records[scope] = list(await client.get_queue_records(scope[1]))
+        except Exception as exc:
+            logger.warning("Stuck download check: queue read failed: %s", exc)
+            failed.add(scope)
+    return records, failed
+
+
+async def drop_stuck(ctx) -> None:
+    """Forget every tracked Stuck download without a DM (the switch is off),
+    so turning it back on starts afresh."""
+    store = ctx.bot_data["store"]
+    for row in await store.list_stuck_downloads():
+        await store.delete_stuck_download(row.app, row.download_id)
+
+
+async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
+    store = ctx.bot_data["store"]
+    now = now or datetime.now(timezone.utc)
+    fixes = list(await store.list_pending_autofixes())
+    rows = await store.list_stuck_downloads()
+    by_key = {(r.app, r.download_id): r for r in rows}
+    queues, failed = await _read_queues(ctx, fixes)
+
+    # What is flagged right now, per (app, downloadId), first Fix wins.
+    flagged: dict[Key, dict] = {}
+    for fix in fixes:
+        scope = _scope(fix)
+        if scope is None or scope not in queues:
+            continue
+        app = scope[0]
+        for rec in queues[scope]:
+            did = rec.get("downloadId") if isinstance(rec, dict) else None
+            if not (isinstance(did, str) and did):
+                continue
+            if not (is_flagged(rec) and belongs_to_fix(app, rec, fix)):
+                continue
+            entry = flagged.setdefault((app, did), {
+                "fix": fix, "item": scope[1], "records": []})
+            if entry["fix"].id == fix.id:
+                entry["records"].append(rec)
+
+    # Rows that are over: no longer flagged on a check that could read their
+    # queue, or their Fix ended. Rows whose queue could not be read stay.
+    # A row whose cleared DM never went out but that is flagged again starts
+    # over as a new one.
+    for key in [k for k, r in by_key.items() if r.cleared and k in flagged]:
+        await store.delete_stuck_download(*key)
+        del by_key[key]
+    live_scopes = {_scope(f) for f in fixes}
+    for key, row in by_key.items():
+        if key in flagged:
+            continue
+        scope = (row.app, row.arr_item_id)
+        if scope in failed:
+            continue
+        ended = scope not in live_scopes
+        if not (row.cleared or row.admin_msg_id):
+            await store.delete_stuck_download(*key)   # never told: silent
+            continue
+        await store.mark_stuck_cleared(*key)
+        sent = await _send(ctx, cleared_text(row, ended=ended),
+                           reply_to=row.admin_msg_id)
+        if sent is not None:
+            await store.delete_stuck_download(*key)
+
+    # Flagged now: start or keep the clock, and tell once when it is up.
+    first_seen = {k: t for k, r in by_key.items() if k in flagged
+                  and (t := _parse(r.first_seen)) is not None}
+    kept, stuck = detect_stuck(list(flagged), first_seen, now)
+    for key, entry in flagged.items():
+        fix = entry["fix"]
+        row = by_key.get(key)
+        if row is None:
+            label = fix.label
+            who = await _who(ctx, fix)
+            release = str((entry["records"][0].get("title") or "")) \
+                if entry["records"] else ""
+            await store.add_stuck_download(
+                key[0], key[1], arr_item_id=entry["item"], fix_id=fix.id,
+                first_seen=_fmt(kept[key]), label=label, who=who,
+                release=release)
+            row = next((r for r in await store.list_stuck_downloads()
+                        if (r.app, r.download_id) == key), None)
+            if row is None:
+                continue
+        if key not in stuck:
+            continue
+        if not row.stuck_since:
+            await store.set_stuck_since(key[0], key[1], _fmt(now))
+        if row.admin_msg_id:
+            continue
+        text = stuck_text(key[0], row.label, row.who, row.release,
+                          entry["records"])
+        sent = await _send(ctx, text, url=_page_url(ctx, key[0], entry["records"]))
+        if sent is not None:
+            mid = getattr(sent, "message_id", None)
+            await store.set_stuck_admin_msg(
+                key[0], key[1], mid if isinstance(mid, int) and mid else -1)
+
+
+# --- /status -----------------------------------------------------------------
+
+async def status_lines(ctx) -> list[str]:
+    """One line per current Stuck download (flagged for 15 minutes)."""
+    rows = [r for r in await ctx.bot_data["store"].list_stuck_downloads()
+            if r.stuck_since and not r.cleared]
+    return [f"  • <b>{html.escape(clip(r.label))}</b> "
+            f"({APP_LABELS.get(r.app, r.app)}, for {html.escape(clip(r.who))})"
+            + (f": {html.escape(clip(r.release))}" if r.release else "")
+            for r in rows]

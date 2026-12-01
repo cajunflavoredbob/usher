@@ -845,6 +845,7 @@ def _settings_page(
     alarm_health_chk = " checked" if s.alarm_health else ""
     alarm_disk_chk = " checked" if s.alarm_disk else ""
     alarm_plex_chk = " checked" if s.alarm_plex else ""
+    alarm_stuck_chk = " checked" if s.alarm_stuck else ""
     iss_chk = " checked" if s.tg_notify_issues else ""
     subscriptions_chk = " checked" if s.tg_notify_subscriptions else ""
     follows_chk = " checked" if s.tg_notify_follows else ""
@@ -896,6 +897,7 @@ def _settings_page(
   <label class="inline-check"><input type="checkbox" name="alarm_health"{alarm_health_chk}> Radarr and Sonarr health warnings and errors</label>
   <label class="inline-check"><input type="checkbox" name="alarm_disk"{alarm_disk_chk}> Low disk space</label>
   <label class="inline-check"><input type="checkbox" name="alarm_plex"{alarm_plex_chk}> Plex server offline (after two failed checks in a row)</label>
+  <label class="inline-check"><input type="checkbox" name="alarm_stuck"{alarm_stuck_chk}> Downloads from a Fix that need your help to finish (stuck for 15 minutes)</label>
   <label>Alarm when a disk has less free space than <span class="note">percent, whichever is hit first</span></label>
   <input type="text" name="low_disk_percent" value="{int(s.low_disk_percent)}" inputmode="numeric" pattern="[0-9]+" required>
   <label>or less than <span class="note">GB, 0 turns the GB limit off</span></label>
@@ -1699,7 +1701,7 @@ async def telegram_post(request: web.Request) -> web.Response:
     s.digest_enabled = form.get("digest_enabled") is not None
     s.auto_retry_tries = thresholds["auto_retry_tries"]
     s.auto_retry_failed = form.get("auto_retry_failed") is not None
-    for flag in ("alarm_health", "alarm_disk", "alarm_plex"):
+    for flag in ("alarm_health", "alarm_disk", "alarm_plex", "alarm_stuck"):
         setattr(s, flag, form.get(flag) is not None)
     for flag in ("tg_notify_requester", "tg_notify_admin_requests",
                  "tg_notify_admin_failed", "tg_notify_issues",

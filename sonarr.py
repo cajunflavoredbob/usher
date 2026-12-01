@@ -367,6 +367,15 @@ class SonarrClient:
         await execute(self._client, "POST", "/command", service=_SERVICE,
                       json={"name": "RefreshMonitoredDownloads"})
 
+    async def get_queue_records(self, series_id: int) -> list:
+        """The series' raw queue records, with the series attached and the
+        tracked download status and state fields the app reports."""
+        r = await execute(self._client, "GET", "/queue/details",
+                          service=_SERVICE,
+                          params={"seriesId": series_id, "includeSeries": "true"})
+        return json_or_raise(r, service=_SERVICE, what="queue details",
+                             expect=list) or []
+
     async def get_queue_progress(self, series_id: int,
                                  episode_ids: "list[int] | None" = None):
         """Download progress for a series' queue records (optionally only

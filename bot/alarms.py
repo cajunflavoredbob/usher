@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 from bot.htmlcap import cap_html, clip
+from bot.stuck_downloads import (check_stuck, drop_stuck,
+                                 status_lines as stuck_status_lines)
 from http_util import user_friendly_message
 from settings import DEFAULT_LOW_DISK_GB, DEFAULT_LOW_DISK_PERCENT
 
@@ -277,7 +279,15 @@ async def check_alarms(ctx) -> None:
     want_health = bool(getattr(cfg, "alarm_health", True))
     want_disk = bool(getattr(cfg, "alarm_disk", True))
     want_plex = bool(getattr(cfg, "alarm_plex", True))
+    want_stuck = bool(getattr(cfg, "alarm_stuck", True))
     try:
+        try:
+            if want_stuck:
+                await check_stuck(ctx)
+            else:
+                await drop_stuck(ctx)
+        except Exception:
+            logger.exception("Stuck download check failed")
         if not want_health:
             await drop_kind(ctx, KIND_HEALTH)
         if not want_disk:
@@ -327,6 +337,7 @@ async def status_section(ctx) -> str:
     space per disk, then the Plex server line. "" when neither app and no
     Plex client is configured."""
     plex_line = await _plex_status_line(ctx)
+    stuck = await _stuck_status_block(ctx)
     if not any(ctx.bot_data.get(k) for k, _ in _APPS):
         return "\n\n" + plex_line if plex_line else ""
     checks = await gather_checks(ctx.bot_data)
@@ -360,9 +371,23 @@ async def status_section(ctx) -> str:
     for s in failed:
         lines.append(f"  • <b>{s}</b>: couldn't ask. "
                      f"{html.escape(user_friendly_message(checks.disks[s], admin=True))}")
+    if stuck:
+        lines.append(stuck)
     if plex_line:
         lines.append("\n" + plex_line)
     return "\n".join(lines)
+
+
+async def _stuck_status_block(ctx) -> str:
+    cfg = ctx.bot_data["settings_store"].settings
+    if not bool(getattr(cfg, "alarm_stuck", True)):
+        return ""
+    try:
+        found = await stuck_status_lines(ctx)
+    except Exception:
+        logger.exception("Stuck downloads line for /status failed")
+        return ""
+    return "\n<b>Stuck downloads:</b>\n" + "\n".join(found) if found else ""
 
 
 async def _plex_status_line(ctx) -> str:

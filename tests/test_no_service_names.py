@@ -58,6 +58,9 @@ ADMIN_ONLY = {
     # Health alarms DM the Admin only.
     ("bot/alarms.py", "Radarr"): "Admin health alarm label",
     ("bot/alarms.py", "Sonarr"): "Admin health alarm label",
+    # Stuck download DMs and the /status line go to the Admin only.
+    ("bot/stuck_downloads.py", "Radarr"): "Admin Stuck download DM and /status label",
+    ("bot/stuck_downloads.py", "Sonarr"): "Admin Stuck download DM and /status label",
     # Downloads is an Admin Hub screen (refuse_outside_admin_dm).
     ("bot/downloads.py", "SABnzbd has no maximum speed set, so it ignores a "
                          "percent limit. Set the maximum bandwidth in SABnzbd first."):

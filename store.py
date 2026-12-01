@@ -206,6 +206,22 @@ class FailedRetry:
 
 
 @dataclass
+class StuckDownload:
+    """A download a Fix started that the app flagged as needing manual help."""
+    app: str                    # "radarr" or "sonarr"
+    download_id: str
+    arr_item_id: int            # the movie or series id in the app
+    fix_id: int                 # the pending_autofixes row it belongs to
+    first_seen: str             # UTC "YYYY-MM-DD HH:MM:SS" of the first flagged check
+    stuck_since: str            # same format, set once 15 minutes have passed ("" = not yet)
+    admin_msg_id: Optional[int]  # the Admin DM ("" / None = not sent)
+    cleared: bool               # the cleared DM is still to be sent
+    label: str                  # Usher's label for the title
+    who: str                    # who it is for
+    release: str                # the file or release name
+
+
+@dataclass
 class PendingAutofix:
     id: int
     chat_id: int
@@ -485,6 +501,29 @@ class UserStore:
                     text TEXT NOT NULL DEFAULT '',
                     started_at TEXT NOT NULL DEFAULT (datetime('now')),
                     notified INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+            # Stuck downloads: one row per (app, downloadId) a Fix's queue
+            # record was flagged for. first_seen survives a restart so the
+            # 15 minute clock does; stuck_since is set once the wait is up;
+            # admin_msg_id is the Admin DM; cleared = 1 means the cleared DM
+            # is still to be sent (the row goes once it has been).
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS stuck_downloads (
+                    app TEXT NOT NULL,
+                    download_id TEXT NOT NULL,
+                    arr_item_id INTEGER NOT NULL DEFAULT 0,
+                    fix_id INTEGER NOT NULL DEFAULT 0,
+                    first_seen TEXT NOT NULL,
+                    stuck_since TEXT NOT NULL DEFAULT '',
+                    admin_msg_id INTEGER,
+                    cleared INTEGER NOT NULL DEFAULT 0,
+                    label TEXT NOT NULL DEFAULT '',
+                    who TEXT NOT NULL DEFAULT '',
+                    release TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (app, download_id)
                 )
                 """
             )
@@ -2116,6 +2155,70 @@ class UserStore:
         def _do():
             with self._conn() as c:
                 c.execute("DELETE FROM alarm_state WHERE key = ?", (key,))
+        await self._run(_do)
+
+    # Stuck downloads
+
+    async def list_stuck_downloads(self) -> list["StuckDownload"]:
+        def _do():
+            with self._conn() as c:
+                return c.execute(
+                    """SELECT app, download_id, arr_item_id, fix_id, first_seen,
+                              stuck_since, admin_msg_id, cleared, label, who,
+                              release
+                       FROM stuck_downloads ORDER BY first_seen, app, download_id"""
+                ).fetchall()
+        return [StuckDownload(
+            app=r[0], download_id=r[1], arr_item_id=r[2], fix_id=r[3],
+            first_seen=r[4], stuck_since=r[5], admin_msg_id=r[6],
+            cleared=bool(r[7]), label=r[8], who=r[9], release=r[10])
+            for r in await self._run(_do)]
+
+    async def add_stuck_download(self, app: str, download_id: str, *,
+                                 arr_item_id: int, fix_id: int, first_seen: str,
+                                 label: str, who: str, release: str) -> None:
+        """Start the clock on a flagged download. One already tracked keeps
+        its first_seen."""
+        def _do():
+            with self._conn() as c:
+                c.execute(
+                    """INSERT OR IGNORE INTO stuck_downloads
+                       (app, download_id, arr_item_id, fix_id, first_seen,
+                        label, who, release) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (app, download_id, arr_item_id, fix_id, first_seen,
+                     label, who, release))
+        await self._run(_do)
+
+    async def set_stuck_since(self, app: str, download_id: str,
+                              since: str) -> None:
+        def _do():
+            with self._conn() as c:
+                c.execute("UPDATE stuck_downloads SET stuck_since = ? "
+                          "WHERE app = ? AND download_id = ? AND stuck_since = ''",
+                          (since, app, download_id))
+        await self._run(_do)
+
+    async def set_stuck_admin_msg(self, app: str, download_id: str,
+                                  message_id: Optional[int]) -> None:
+        def _do():
+            with self._conn() as c:
+                c.execute("UPDATE stuck_downloads SET admin_msg_id = ? "
+                          "WHERE app = ? AND download_id = ?",
+                          (message_id, app, download_id))
+        await self._run(_do)
+
+    async def mark_stuck_cleared(self, app: str, download_id: str) -> None:
+        def _do():
+            with self._conn() as c:
+                c.execute("UPDATE stuck_downloads SET cleared = 1 "
+                          "WHERE app = ? AND download_id = ?", (app, download_id))
+        await self._run(_do)
+
+    async def delete_stuck_download(self, app: str, download_id: str) -> None:
+        def _do():
+            with self._conn() as c:
+                c.execute("DELETE FROM stuck_downloads "
+                          "WHERE app = ? AND download_id = ?", (app, download_id))
         await self._run(_do)
 
     # Access asks

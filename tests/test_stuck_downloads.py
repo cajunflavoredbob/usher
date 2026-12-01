@@ -1,0 +1,350 @@
+"""Stuck downloads from a Fix: the pure rule, and the alarm job with fake app
+clients and a real temporary store."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from bot.alarms import check_alarms, status_section
+from bot.stuck_downloads import check_stuck, detect_stuck, is_flagged
+from radarr import RadarrClient
+from sonarr import SonarrClient
+
+from tests._handler_harness import make_ctx
+
+ADMIN = 999
+NOW = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+MIN = timedelta(minutes=1)
+
+
+def _rec(status="warning", state="importBlocked", did="D1", **kw):
+    rec = {"trackedDownloadStatus": status, "trackedDownloadState": state,
+           "downloadId": did, "title": "Show.S01.1080p-GRP",
+           "statusMessages": [{"title": "Show.S01E01.mkv",
+                               "messages": ["Found <matching> series via grab"]}]}
+    rec.update(kw)
+    return rec
+
+
+# --- the rule ----------------------------------------------------------------
+
+@pytest.mark.parametrize("status,state,want", [
+    ("warning", "importBlocked", True),
+    ("error", "importPending", True),
+    ("Warning", "ImportBlocked", True),
+    ("ok", "importPending", False),
+    ("warning", "failedPending", False),
+    ("error", "failed", False),
+    ("warning", "downloading", False),
+    ("", "", False),
+    (None, None, False),
+])
+def test_flag_needs_warning_or_error_and_an_import_state(status, state, want):
+    assert is_flagged(_rec(status=status, state=state)) is want
+
+
+def test_non_dict_record_is_not_flagged():
+    assert is_flagged("x") is False
+
+
+KEY = ("sonarr", "D1")
+
+
+@pytest.mark.parametrize("seen_ago,stuck", [
+    (None, False),          # first check: clock starts now
+    (14 * MIN, False),
+    (15 * MIN, True),
+    (400 * MIN, True),      # stored time from before a restart still counts
+])
+def test_stuck_after_fifteen_minutes_from_first_seen(seen_ago, stuck):
+    first = {} if seen_ago is None else {KEY: NOW - seen_ago}
+    kept, got = detect_stuck([KEY], first, NOW)
+    assert (KEY in got) is stuck
+    assert kept[KEY] == (NOW if seen_ago is None else NOW - seen_ago)
+
+
+def test_a_download_not_flagged_this_check_loses_its_clock():
+    kept, got = detect_stuck([], {KEY: NOW - 60 * MIN}, NOW)
+    assert kept == {} and got == set()
+
+
+# --- clients -----------------------------------------------------------------
+
+@pytest.mark.parametrize("cls,url,param,extra", [
+    (SonarrClient, "http://sonarr.test", "seriesId", "includeSeries"),
+    (RadarrClient, "http://radarr.test", "movieId", "includeMovie")])
+async def test_clients_read_raw_queue_records(cls, url, param, extra):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json=[{"downloadId": "x"}])
+
+    c = cls(url, "k")
+    c._client = httpx.AsyncClient(base_url=f"{url}/api/v3",
+                                  transport=httpx.MockTransport(handler))
+    assert await c.get_queue_records(5) == [{"downloadId": "x"}]
+    assert seen[0].url.path == "/api/v3/queue/details"
+    assert seen[0].url.params[param] == "5" and seen[0].url.params[extra] == "true"
+    await c.close()
+
+
+# --- the job -----------------------------------------------------------------
+
+def _ctx(store, sonarr=None, radarr=None, **settings):
+    sonarr = sonarr or SimpleNamespace(get_queue_records=AsyncMock(return_value=[]))
+    radarr = radarr or SimpleNamespace(get_queue_records=AsyncMock(return_value=[]))
+    ctx = make_ctx(admin_id=ADMIN, bot_data_overrides={
+        "store": store, "sonarr": sonarr, "radarr": radarr, "plex": None})
+    cfg = ctx.bot_data["settings_store"].settings
+    cfg.alarm_health = False
+    cfg.alarm_disk = False
+    cfg.alarm_plex = False
+    cfg.alarm_stuck = settings.get("alarm_stuck", True)
+    cfg.sonarr_url = "http://sonarr.test/"
+    cfg.radarr_url = "http://radarr.test"
+    ctx.bot.send_message = AsyncMock(
+        side_effect=lambda **kw: SimpleNamespace(message_id=500))
+    return ctx
+
+
+def _sent(ctx):
+    return ctx.bot.send_message.await_args_list
+
+
+async def _tv_fix(store, series=10, episode=101, expected=None, user=42):
+    return await store.add_pending_autofix(
+        chat_id=user, user_id=user, media_type="tv", label="Show S01E01",
+        ticket_id=1, ticket_url="http://seerr/issue/1", sonarr_series_id=series,
+        sonarr_episode_id=episode, expected_episode_ids=expected or [])
+
+
+async def _movie_fix(store, movie=7):
+    return await store.add_pending_autofix(
+        chat_id=42, user_id=42, media_type="movie", label="Film (2020)",
+        ticket_id=2, ticket_url="http://seerr/issue/2", radarr_movie_id=movie)
+
+
+def _sonarr_rec(episode=101, **kw):
+    return _rec(seriesId=10, episodeId=episode,
+                series={"titleSlug": "show-slug"}, **kw)
+
+
+def _sonarr(records):
+    return SimpleNamespace(get_queue_records=AsyncMock(return_value=records))
+
+
+async def _age(store, minutes):
+    """Move every stored first-seen back, as if the checks started earlier."""
+    old = (NOW - timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
+    with store._conn() as c:
+        c.execute("UPDATE stuck_downloads SET first_seen = ?", (old,))
+
+
+async def test_dm_after_fifteen_minutes_with_details_and_page_button(fresh_store):
+    await _tv_fix(fresh_store)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_sonarr_rec()]))
+    await check_stuck(ctx, NOW)
+    assert _sent(ctx) == []                     # clock just started
+    await _age(fresh_store, 16)
+    await check_stuck(ctx, NOW)
+    (call,) = _sent(ctx)
+    text = call.kwargs["text"]
+    assert call.kwargs["chat_id"] == ADMIN
+    assert "Show S01E01" in text and "Show.S01.1080p-GRP" in text
+    assert "Show.S01E01.mkv" in text
+    assert "&lt;matching&gt;" in text and "<matching>" not in text
+    button = call.kwargs["reply_markup"].inline_keyboard[0][0]
+    assert button.url == "http://sonarr.test/series/show-slug"
+
+
+async def test_under_fifteen_minutes_sends_nothing(fresh_store):
+    await _tv_fix(fresh_store)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_sonarr_rec()]))
+    await check_stuck(ctx, NOW)
+    await _age(fresh_store, 10)
+    await check_stuck(ctx, NOW)
+    assert _sent(ctx) == []
+
+
+async def test_first_seen_survives_a_restart(fresh_store):
+    await _tv_fix(fresh_store)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_sonarr_rec()]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    # a new job run (a restart) reads the stored time
+    await check_stuck(_ctx(fresh_store, sonarr=_sonarr([_sonarr_rec()])), NOW)
+    rows = await fresh_store.list_stuck_downloads()
+    assert rows[0].first_seen == (NOW - 20 * MIN).strftime("%Y-%m-%d %H:%M:%S")
+    assert rows[0].admin_msg_id == 500
+
+
+async def test_season_pack_across_records_and_ticks_gives_one_dm(fresh_store):
+    await _tv_fix(fresh_store, expected=[102, 103])
+    recs = [_sonarr_rec(episode=e) for e in (101, 102, 103)]
+    ctx = _ctx(fresh_store, sonarr=_sonarr(recs))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    await check_stuck(ctx, NOW + 5 * MIN)
+    assert len(_sent(ctx)) == 1
+
+
+async def test_records_for_other_episodes_or_titles_are_ignored(fresh_store):
+    await _tv_fix(fresh_store)
+    recs = [_sonarr_rec(episode=999),
+            _rec(seriesId=77, episodeId=101, did="D2")]
+    ctx = _ctx(fresh_store, sonarr=_sonarr(recs))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    assert _sent(ctx) == [] and await fresh_store.list_stuck_downloads() == []
+
+
+async def test_record_listing_the_expected_episode_in_episodes_counts(fresh_store):
+    await _tv_fix(fresh_store)
+    rec = _rec(seriesId=10, episodeId=None, episodes=[{"id": 101}])
+    ctx = _ctx(fresh_store, sonarr=_sonarr([rec]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    assert len(_sent(ctx)) == 1
+
+
+async def test_ok_and_failed_pending_records_never_alarm(fresh_store):
+    await _tv_fix(fresh_store)
+    recs = [_sonarr_rec(status="ok", did="A"),
+            _sonarr_rec(state="failedPending", did="B")]
+    ctx = _ctx(fresh_store, sonarr=_sonarr(recs))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    assert _sent(ctx) == []
+
+
+async def test_movie_fix_uses_radarr_and_links_the_movie_page(fresh_store):
+    await _movie_fix(fresh_store)
+    rec = _rec(movieId=7, did="M1", movie={"tmdbId": 555})
+    radarr = SimpleNamespace(get_queue_records=AsyncMock(return_value=[rec]))
+    ctx = _ctx(fresh_store, radarr=radarr)
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    (call,) = _sent(ctx)
+    assert "Radarr" in call.kwargs["text"]
+    assert call.kwargs["reply_markup"].inline_keyboard[0][0].url == \
+        "http://radarr.test/movie/555"
+    radarr.get_queue_records.assert_awaited_with(7)
+
+
+async def test_only_active_fixes_are_asked_about(fresh_store):
+    sonarr = _sonarr([])
+    ctx = _ctx(fresh_store, sonarr=sonarr)
+    await check_stuck(ctx, NOW)
+    sonarr.get_queue_records.assert_not_awaited()
+
+
+async def test_cleared_dm_when_the_record_goes_and_row_removed(fresh_store):
+    await _tv_fix(fresh_store)
+    sonarr = _sonarr([_sonarr_rec()])
+    ctx = _ctx(fresh_store, sonarr=sonarr)
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    sonarr.get_queue_records.return_value = []
+    await check_stuck(ctx, NOW + 5 * MIN)
+    assert len(_sent(ctx)) == 2
+    assert "Cleared" in _sent(ctx)[1].kwargs["text"]
+    assert await fresh_store.list_stuck_downloads() == []
+    await check_stuck(ctx, NOW + 10 * MIN)
+    assert len(_sent(ctx)) == 2
+
+
+async def test_flag_dropping_before_fifteen_minutes_resets_silently(fresh_store):
+    await _tv_fix(fresh_store)
+    sonarr = _sonarr([_sonarr_rec()])
+    ctx = _ctx(fresh_store, sonarr=sonarr)
+    await check_stuck(ctx, NOW - 10 * MIN)
+    sonarr.get_queue_records.return_value = [_sonarr_rec(status="ok")]
+    await check_stuck(ctx, NOW - 5 * MIN)
+    assert await fresh_store.list_stuck_downloads() == []
+    sonarr.get_queue_records.return_value = [_sonarr_rec()]
+    await check_stuck(ctx, NOW)                  # clock restarted
+    assert _sent(ctx) == []
+
+
+async def test_failed_queue_read_changes_nothing(fresh_store):
+    await _tv_fix(fresh_store)
+    sonarr = _sonarr([_sonarr_rec()])
+    ctx = _ctx(fresh_store, sonarr=sonarr)
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    before = await fresh_store.list_stuck_downloads()
+    sonarr.get_queue_records.side_effect = httpx.ConnectError("down")
+    await check_stuck(ctx, NOW + 5 * MIN)
+    assert len(_sent(ctx)) == 1                  # no cleared DM
+    assert await fresh_store.list_stuck_downloads() == before
+
+
+async def test_failed_dm_is_retried_next_check(fresh_store):
+    await _tv_fix(fresh_store)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_sonarr_rec()]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    ctx.bot.send_message = AsyncMock(side_effect=RuntimeError("tg down"))
+    await check_stuck(ctx, NOW)
+    assert (await fresh_store.list_stuck_downloads())[0].admin_msg_id is None
+    ctx.bot.send_message = AsyncMock(
+        side_effect=lambda **kw: SimpleNamespace(message_id=9))
+    await check_stuck(ctx, NOW + 5 * MIN)
+    assert len(_sent(ctx)) == 1
+
+
+async def test_ended_fix_stops_the_watch_with_a_note(fresh_store):
+    fid = await _tv_fix(fresh_store)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_sonarr_rec()]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    await fresh_store.mark_autofix_status(fid, "timeout")
+    await check_stuck(ctx, NOW + 5 * MIN)
+    assert "its Fix ended" in _sent(ctx)[1].kwargs["text"]
+    assert await fresh_store.list_stuck_downloads() == []
+
+
+# --- the switch and /status --------------------------------------------------
+
+async def test_alarm_job_runs_the_check_and_status_lists_it(fresh_store):
+    await _tv_fix(fresh_store)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_sonarr_rec()]))
+    ctx.bot_data["sonarr"].get_health = AsyncMock(return_value=[])
+    ctx.bot_data["sonarr"].get_disk_space = AsyncMock(return_value=[])
+    ctx.bot_data["radarr"].get_health = AsyncMock(return_value=[])
+    ctx.bot_data["radarr"].get_disk_space = AsyncMock(return_value=[])
+    await check_stuck(ctx, datetime.now(timezone.utc) - 20 * MIN)
+    await check_alarms(ctx)                      # the job uses the real clock
+    assert any("Stuck download" in c.kwargs["text"] for c in _sent(ctx))
+    out = await status_section(ctx)
+    assert "Stuck downloads" in out and "Show S01E01" in out
+
+
+async def test_switch_off_means_no_checks_no_dms_and_no_status_line(fresh_store):
+    await _tv_fix(fresh_store)
+    sonarr = _sonarr([_sonarr_rec()])
+    ctx = _ctx(fresh_store, sonarr=sonarr, alarm_stuck=False)
+    await check_alarms(ctx)
+    sonarr.get_queue_records.assert_not_awaited()
+    assert _sent(ctx) == []
+
+
+async def test_a_cleared_row_whose_dm_failed_alarms_again_when_flagged_again(fresh_store):
+    await _tv_fix(fresh_store)
+    sonarr = _sonarr([_sonarr_rec()])
+    ctx = _ctx(fresh_store, sonarr=sonarr)
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    sonarr.get_queue_records.return_value = []
+    ctx.bot.send_message = AsyncMock(side_effect=RuntimeError("tg down"))
+    await check_stuck(ctx, NOW + 5 * MIN)          # cleared DM fails, row kept
+    ctx.bot.send_message = AsyncMock(
+        side_effect=lambda **kw: SimpleNamespace(message_id=7))
+    sonarr.get_queue_records.return_value = [_sonarr_rec()]
+    await check_stuck(ctx, NOW + 10 * MIN)
+    await _age(fresh_store, 30)
+    await check_stuck(ctx, NOW + 40 * MIN)
+    assert any("Stuck download" in c.kwargs["text"] for c in _sent(ctx))

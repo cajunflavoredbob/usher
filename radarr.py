@@ -95,6 +95,15 @@ class RadarrClient:
         await execute(self._client, "POST", "/command", service=_SERVICE,
                       json={"name": "RefreshMonitoredDownloads"})
 
+    async def get_queue_records(self, movie_id: int) -> list:
+        """The movie's raw queue records, with the movie attached and the
+        tracked download status and state fields the app reports."""
+        r = await execute(self._client, "GET", "/queue/details",
+                          service=_SERVICE,
+                          params={"movieId": movie_id, "includeMovie": "true"})
+        return json_or_raise(r, service=_SERVICE, what="queue details",
+                             expect=list) or []
+
     async def get_queue_progress(self, movie_id: int):
         """Download progress for a movie's queue records, or None when the
         queue holds nothing for it."""

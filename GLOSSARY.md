@@ -86,6 +86,10 @@ _Avoid_: self-fix, re-search
 **Repeat**:
 An Auto-fix or Redownload whose replacement looks like the same release as the file it replaced. The bot compares release name, or else group, quality and size; it is a hint, not proof.
 
+**Stuck download**:
+A download Usher started, for a Request or a Ticket's Fix, that has finished but that the server will not add to the library without the Admin. The Reporter or Requester is told it waits on the Admin; the Admin can import it, or remove it, block that release and search again. Downloads the server starts on its own (upgrades, new episodes) never count.
+_Avoid_: manual interaction, stuck file, stuck import
+
 **Ask the Admin**:
 A Reporter's one-tap request, after a Repeat or a comment, that the Admin try a different release. The bot sends the Admin a DM with Mark Failed first, once per Ticket.
 
