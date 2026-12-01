@@ -44,7 +44,7 @@ def test_a_plain_network_error_still_raises():
 
 
 def test_digest_hour_zero_renders_as_zero():
-    page = webui._settings_page(Settings(digest_hour=0),
+    page = webui._topic_page("telegram", Settings(digest_hour=0),
                                 webhook_url="http://x/webhook/seerr",
                                 csrf_token="t")
     assert 'name="digest_hour" value="0"' in page

@@ -64,9 +64,21 @@ async def _post(c, path, fields):
     return await c.post(path, data=data, cookies=_cookies())
 
 
+PAGES = ("seerr", "plex", "tautulli", "sabnzbd", "telegram", "autofix")
+
+
+async def _all_pages(client) -> str:
+    """Every settings page's HTML, joined."""
+    out = []
+    for page in PAGES:
+        r = await client.get(f"/admin/{page}", cookies=_cookies())
+        assert r.status == 200, page
+        out.append(await r.text())
+    return "\n".join(out)
+
+
 async def test_admin_page_renders_no_stored_secret(client):
-    r = await client.get("/admin", cookies=_cookies())
-    html = await r.text()
+    html = await _all_pages(client)
     for v in VALUES.values():
         assert v not in html
     assert html.count(HINT) >= len(VALUES)
@@ -96,7 +108,8 @@ async def test_save_response_page_renders_no_stored_secret(client):
                          "inactive_share_days": "60"}, "tautulli_api_key"),
     ("/admin/plex", {"plex_server_url": "http://192.0.2.10:32400"},
      "plex_server_token"),
-    ("/admin/webhook", {}, "webhook_secret"),
+    ("/admin/seerr", {"seerr_url": "http://192.0.2.10:5056"},
+     "webhook_secret"),
 ])
 async def test_blank_secret_post_keeps_stored_value(client, path, extra, field):
     r = await _post(client, path, {**extra, field: ""})
@@ -112,8 +125,11 @@ async def test_typed_secret_post_replaces_stored_value(client):
 
 async def test_blank_webhook_secret_with_none_stored_is_refused(client):
     client.store.settings.webhook_secret = ""
-    r = await _post(client, "/admin/webhook", {"webhook_secret": ""})
+    r = await _post(client, "/admin/seerr",
+                    {"seerr_url": "http://192.0.2.10:5056",
+                     "webhook_secret": ""})
     assert r.status == 400
+    assert "Webhook secret cannot be empty." in await r.text()
 
 
 async def test_blank_bot_token_with_none_stored_is_refused(client):
@@ -194,7 +210,9 @@ async def test_blank_field_telegram_test_uses_stored_token(client, monkeypatch):
 async def test_typed_telegram_and_webhook_secrets_replace_stored(client):
     await _post(client, "/admin/telegram",
                 {"telegram_bot_token": "222:new", "admin_telegram_id": "4242"})
-    await _post(client, "/admin/webhook", {"webhook_secret": "new-secret"})
+    await _post(client, "/admin/seerr",
+                {"seerr_url": "http://192.0.2.10:5056",
+                 "webhook_secret": "new-secret"})
     assert client.store.settings.telegram_bot_token == "222:new"
     assert client.store.settings.webhook_secret == "new-secret"
 
@@ -233,14 +251,14 @@ async def test_ticked_remove_box_clears_optional_key_even_if_typed(
 
 async def test_remove_box_shown_only_for_optional_keys_with_a_stored_value(
         client):
-    html = await (await client.get("/admin", cookies=_cookies())).text()
+    html = await _all_pages(client)
     for field in ("radarr_api_key", "sonarr_api_key", "sabnzbd_api_key",
                   "tautulli_api_key", "plex_server_token"):
         assert f'name="clear_{field}"' in html
     for field in ("telegram_bot_token", "seerr_api_key", "webhook_secret"):
         assert f"clear_{field}" not in html
     client.store.settings.radarr_api_key = ""
-    html = await (await client.get("/admin", cookies=_cookies())).text()
+    html = await _all_pages(client)
     assert 'name="clear_radarr_api_key"' not in html
 
 
@@ -420,10 +438,12 @@ async def test_telegram_save_stores_the_stuck_alarm_switch(client):
 
 async def test_the_stuck_alarm_checkbox_renders_checked_or_not(client):
     client.store.settings.alarm_stuck = True
-    html = await (await client.get("/admin", cookies=_cookies())).text()
+    html = await (await client.get("/admin/telegram",
+                                   cookies=_cookies())).text()
     assert 'name="alarm_stuck" checked' in html
     client.store.settings.alarm_stuck = False
-    html = await (await client.get("/admin", cookies=_cookies())).text()
+    html = await (await client.get("/admin/telegram",
+                                   cookies=_cookies())).text()
     assert 'name="alarm_stuck"' in html and 'name="alarm_stuck" checked' not in html
 
 

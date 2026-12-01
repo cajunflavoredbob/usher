@@ -249,7 +249,8 @@ def test_wait_words():
 def test_panel_shows_both_settings():
     from settings import Settings as S
     import webui
-    page = webui._settings_page(S(auto_retry_failed=True, auto_retry_tries=4),
+    page = webui._topic_page("telegram",
+                             S(auto_retry_failed=True, auto_retry_tries=4),
                                 webhook_url="http://x/webhook/seerr",
                                 csrf_token="t")
     assert 'name="auto_retry_failed" checked' in page

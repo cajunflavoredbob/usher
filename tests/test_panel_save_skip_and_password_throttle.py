@@ -57,8 +57,9 @@ async def test_a_tab_save_skipped_by_the_restore_freeze_is_not_called_saved(env)
     # A restore froze saves (write_restored) but the restart is not yet marked.
     store.write_restored(store.path.read_bytes())
     resp = await client.post(
-        "/admin/webhook",
-        data={"csrf_token": CSRF, "webhook_secret": "changed-secret"},
+        "/admin/seerr",
+        data={"csrf_token": CSRF, "seerr_url": "http://192.0.2.10:5056",
+              "webhook_secret": "changed-secret"},
         cookies=_cookies())
     text = await resp.text()
     assert resp.status == 503
@@ -69,8 +70,9 @@ async def test_a_tab_save_skipped_by_the_restore_freeze_is_not_called_saved(env)
 async def test_a_normal_tab_save_still_saves_and_reloads(env):
     client, store, reloads = env
     resp = await client.post(
-        "/admin/webhook",
-        data={"csrf_token": CSRF, "webhook_secret": "changed-secret"},
+        "/admin/seerr",
+        data={"csrf_token": CSRF, "seerr_url": "http://192.0.2.10:5056",
+              "webhook_secret": "changed-secret"},
         cookies=_cookies())
     assert resp.status == 200
     assert "Saved." in await resp.text()
@@ -167,7 +169,8 @@ async def test_a_right_current_password_clears_the_count(env):
 
 async def test_the_dismiss_script_shows_a_failed_save_and_keeps_the_banner(env):
     client, _, _ = env
-    page = await (await client.get("/admin", cookies=_cookies())).text()
+    page = await (await client.get("/admin/seerr",
+                                   cookies=_cookies())).text()
     # The 503 reason is shown in the banner and the banner stays visible.
     assert 'id="newplex-dismiss-error"' in page
     assert "if (!r.ok)" in page

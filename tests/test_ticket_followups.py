@@ -291,7 +291,7 @@ async def _post(c, **fields):
 
 
 async def test_panel_shows_the_defaults(client):
-    r = await client.get("/admin", cookies={webui.SESSION_COOKIE: _SESSION})
+    r = await client.get("/admin/autofix", cookies={webui.SESSION_COOKIE: _SESSION})
     html = await r.text()
     assert 'name="followup_delay_days" value="3"' in html
     assert 'name="autoclose_days" value="7"' in html

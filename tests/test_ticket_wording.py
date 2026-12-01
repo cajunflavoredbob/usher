@@ -12,7 +12,7 @@ EM_DASH = chr(0x2014)
 
 
 def test_panel_toggle_reads_ticket_dms_and_keeps_its_settings_key():
-    html = webui._settings_page(Settings())
+    html = webui._topic_page("telegram", Settings())
     assert "Ticket DMs</label>" in html
     assert "Issue DMs" not in html
     assert 'name="tg_notify_issues"' in html

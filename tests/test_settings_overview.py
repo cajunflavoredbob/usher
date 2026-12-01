@@ -1,0 +1,398 @@
+"""The panel's Settings overview and its topic pages: three lists of rows, one
+page per topic with its own save route, old tab links that redirect, and no
+em dash in any page. Driven through the HTTP routes, as the other panel tests
+are."""
+from __future__ import annotations
+
+import re
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+import procutil
+import webui
+
+SECRET = b"0123456789abcdef0123456789abcdef"
+_SESSION = webui._make_session_cookie(SECRET, "admin")
+CSRF = webui.generate_csrf_token(SECRET, _SESSION.rsplit(".", 1)[-1])
+EM_DASH = chr(0x2014)
+
+TOPIC_PAGES = ("seerr", "plex", "tautulli", "sabnzbd", "telegram", "autofix",
+               "password", "backup")
+# One save route per page that has a form to save (Password and Backup post
+# their own actions).
+SAVE_ROUTES = {
+    "seerr": {"seerr_url": "http://192.0.2.10:5056"},
+    "plex": {"plex_server_url": "http://192.0.2.10:32400"},
+    "tautulli": {"tautulli_url": "http://192.0.2.10:8181",
+                 "inactive_share_days": "60"},
+    "sabnzbd": {"sabnzbd_url": "http://192.0.2.10:8080"},
+    "telegram": {"telegram_bot_token": "123:abc",
+                 "admin_telegram_id": "4242"},
+    "autofix": {"daily_autofix_limit": "5"},
+}
+
+
+@pytest.fixture(autouse=True)
+def _reset_flag():
+    procutil.reset_restart_pending()
+    yield
+    procutil.reset_restart_pending()
+
+
+@pytest.fixture
+async def client(tmp_path, monkeypatch):
+    monkeypatch.delenv("USHER_WEBHOOK_SECRET", raising=False)
+    settings_path = tmp_path / "settings.json"
+    store = webui.SettingsStore(settings_path)
+    s = store.settings
+    s.admin.username = "admin"
+    s.admin.password_hash = "x"
+    s.telegram_bot_token = "111:stored"
+    s.admin_telegram_id = 4242
+    s.seerr_url = "http://192.0.2.10:5056"
+    s.seerr_api_key = "seerr-key"
+    store.save()
+    app = web.Application()
+    webui.attach_webui(
+        app, settings_store=store, session_secret=SECRET, data_dir=tmp_path,
+        settings_path=settings_path, db_path=tmp_path / "mappings.sqlite")
+    async with TestClient(TestServer(app)) as c:
+        c.store = store  # type: ignore[attr-defined]
+        yield c
+
+
+def _cookies():
+    return {webui.SESSION_COOKIE: _SESSION, "usher_csrf": CSRF}
+
+
+async def _get(client, path):
+    return await client.get(path, cookies=_cookies(), allow_redirects=False)
+
+
+async def _post(client, path, fields, csrf=CSRF):
+    return await client.post(path, data={"csrf_token": csrf, **fields},
+                             cookies=_cookies(), allow_redirects=False)
+
+
+# The overview
+
+async def test_the_overview_lists_every_topic_in_three_lists(client):
+    r = await _get(client, "/admin")
+    html = await r.text()
+    assert r.status == 200
+    assert "<h1>Settings</h1>" in html
+    labels = re.findall(r'class="group-label">([^<]+)<', html)
+    assert labels == ["Connections", "What Usher does", "Account"]
+    for page in TOPIC_PAGES:
+        assert f'<a class="row" href="/admin/{page}">' in html
+    # No tab strip remains.
+    assert "tab-labels" not in html and 'type="radio"' not in html
+
+
+async def test_the_overview_rows_follow_their_lists(client):
+    html = await (await _get(client, "/admin")).text()
+    lists = re.findall(r'<div class="list">(.*?)</div></section>', html, re.S)
+    hrefs = [re.findall(r'href="/admin/(\w+)"', chunk) for chunk in lists]
+    assert hrefs == [["seerr", "plex", "tautulli", "sabnzbd"],
+                     ["telegram", "autofix"],
+                     ["password", "backup"]]
+
+
+async def test_connection_rows_say_set_up_or_not_and_seerr_is_required(client):
+    s = client.store.settings
+    s.plex_server_url, s.plex_server_token = "http://192.0.2.10:32400", "t"
+    html = await (await _get(client, "/admin")).text()
+    row = {k: re.search(rf'<a class="row" href="/admin/{k}">(.*?)</a>',
+                        html, re.S).group(1) for k in TOPIC_PAGES}
+    assert "Required" in row["seerr"] and "Set up" in row["seerr"]
+    assert "Required" not in row["plex"] and "Set up" in row["plex"]
+    assert "Not set up" in row["tautulli"]
+    assert "Not set up" in row["sabnzbd"]
+    # Status is a word as well as a colour.
+    assert 'class="dot"' in row["plex"]
+
+
+async def test_a_seerr_row_without_a_key_reads_not_set_up(client):
+    client.store.settings.seerr_api_key = ""
+    html = await (await _get(client, "/admin")).text()
+    seerr = re.search(r'<a class="row" href="/admin/seerr">(.*?)</a>',
+                      html, re.S).group(1)
+    assert "Not set up" in seerr and "Required" in seerr
+
+
+async def test_feature_rows_show_a_short_summary(client):
+    s = client.store.settings
+    s.radarr_url, s.radarr_api_key = "http://192.0.2.10:7878", "k"
+    html = await (await _get(client, "/admin")).text()
+    tg = re.search(r'<a class="row" href="/admin/telegram">(.*?)</a>',
+                   html, re.S).group(1)
+    af = re.search(r'<a class="row" href="/admin/autofix">(.*?)</a>',
+                   html, re.S).group(1)
+    assert "7 of 7 notifications on" in tg
+    assert "Movies only" in af
+    s.tg_notify_requester = False
+    s.sonarr_url, s.sonarr_api_key = "http://192.0.2.10:8989", "k"
+    html = await (await _get(client, "/admin")).text()
+    assert "6 of 7 notifications on" in html
+    assert "Movies and episodes" in html
+
+
+async def test_rows_are_large_keyboard_targets_with_a_visible_focus_ring(client):
+    html = await (await _get(client, "/admin")).text()
+    # Each row is one link, so it takes a tap and the keyboard.
+    assert len(re.findall(r'<a class="row"', html)) == len(TOPIC_PAGES)
+    css = webui.CSS
+    assert re.search(r"\.row \{[^}]*min-height: 6\d?px", css)
+    assert re.search(r"\.row:focus-visible[^{]*\{[^}]*outline: 3px", css)
+    # On phones the description hides and the status stays.
+    assert re.search(r"@media \(max-width: 640px\)[^@]*\.row-desc \{ display: none",
+                     css, re.S)
+
+
+# Old tab links
+
+@pytest.mark.parametrize("tab,page", [
+    ("telegram", "telegram"), ("seerr", "seerr"), ("webhook", "seerr"),
+    ("autofix", "autofix"), ("sabnzbd", "sabnzbd"), ("tautulli", "tautulli"),
+    ("plex", "plex"), ("account", "password"),
+])
+async def test_old_tab_links_redirect_to_the_new_page(client, tab, page):
+    r = await _get(client, f"/admin?tab={tab}")
+    assert r.status == 302
+    assert r.headers["Location"] == f"/admin/{page}"
+
+
+async def test_an_unknown_tab_opens_the_overview(client):
+    r = await _get(client, "/admin?tab=nonsense")
+    assert r.status == 200 and "<h1>Settings</h1>" in await r.text()
+
+
+# Topic pages
+
+@pytest.mark.parametrize("page", TOPIC_PAGES)
+async def test_each_page_has_a_back_link_and_its_heading(client, page):
+    r = await _get(client, f"/admin/{page}")
+    html = await r.text()
+    assert r.status == 200
+    assert '<a class="back" href="/admin">' in html
+    assert "Back to Settings" in html
+    assert webui.TOPIC_BY_KEY[page].title in re.search(
+        r"<h1>(.*?)</h1>", html).group(1)
+
+
+@pytest.mark.parametrize("page", TOPIC_PAGES)
+async def test_pages_need_a_sign_in(client, page):
+    r = await client.get(f"/admin/{page}", allow_redirects=False)
+    assert r.status == 302 and r.headers["Location"] == "/admin/login"
+
+
+@pytest.mark.parametrize("page", SAVE_ROUTES)
+async def test_save_routes_need_a_sign_in_and_a_csrf_token(client, page):
+    r = await client.post(f"/admin/{page}", data=SAVE_ROUTES[page],
+                          allow_redirects=False)
+    assert r.status == 302 and r.headers["Location"] == "/admin/login"
+    bad = await _post(client, f"/admin/{page}", SAVE_ROUTES[page],
+                      csrf="forged")
+    assert bad.status == 403
+
+
+async def test_the_seerr_page_holds_the_webhook_and_both_tests(client):
+    html = await (await _get(client, "/admin/seerr")).text()
+    assert 'name="seerr_url"' in html and 'name="seerr_api_key"' in html
+    assert 'name="webhook_secret"' in html
+    assert "/webhook/seerr" in html
+    for helper in ("wh-show", "wh-generate", "wh-copy"):
+        assert f'id="{helper}"' in html
+    assert 'data-test="seerr"' in html and 'data-test="webhook"' in html
+    assert 'id="newplex-banner"' in html
+    assert html.count(">Save</button>") == 1
+
+
+async def test_the_old_webhook_save_route_is_gone(client):
+    r = await _post(client, "/admin/webhook", {"webhook_secret": "x"})
+    assert r.status == 404
+
+
+async def test_the_telegram_and_autofix_pages_still_hold_today_fields(client):
+    tg = await (await _get(client, "/admin/telegram")).text()
+    for name in ("telegram_bot_token", "tg_notify_issues", "digest_hour",
+                 "auto_retry_tries", "alarm_disk", "low_disk_gb"):
+        assert f'name="{name}"' in tg
+    af = await (await _get(client, "/admin/autofix")).text()
+    for name in ("radarr_url", "sonarr_api_key", "autofix_allow_all",
+                 "daily_autofix_limit", "ticket_followups_enabled",
+                 "autoclose_days"):
+        assert f'name="{name}"' in af
+
+
+async def test_the_backup_page_holds_the_download_and_restore_forms(client):
+    html = await (await _get(client, "/admin/backup")).text()
+    assert 'action="/admin/backup"' in html
+    assert 'action="/admin/restore"' in html
+    pw = await (await _get(client, "/admin/password")).text()
+    assert 'action="/admin/password"' in pw
+
+
+# Saving
+
+@pytest.mark.parametrize("page", SAVE_ROUTES)
+async def test_a_save_shows_the_saved_marker_on_its_own_page(client, page):
+    r = await _post(client, f"/admin/{page}", SAVE_ROUTES[page])
+    html = await r.text()
+    assert r.status == 200
+    assert '<span class="saved-marker ok">' in html
+    assert '<a class="back" href="/admin">' in html
+    assert webui.TOPIC_BY_KEY[page].title in re.search(
+        r"<h1>(.*?)</h1>", html).group(1)
+
+
+def _snapshot(s):
+    d = s.to_dict()
+    return {k: v for k, v in d.items() if k != "admin"}
+
+
+@pytest.mark.parametrize("page", SAVE_ROUTES)
+async def test_saving_one_page_never_changes_another_pages_fields(client, page):
+    own = {
+        "seerr": {"seerr_url", "seerr_api_key", "seerr_public_url",
+                  "webhook_secret"},
+        "plex": {"plex_server_url", "plex_server_token"},
+        "tautulli": {"tautulli_url", "tautulli_api_key",
+                     "inactive_share_days"},
+        "sabnzbd": {"sabnzbd_url", "sabnzbd_api_key", "sabnzbd_boost"},
+        "telegram": {
+            "telegram_bot_token", "admin_telegram_id", "usher_public_url",
+            "low_disk_percent", "low_disk_gb", "digest_hour",
+            "digest_enabled", "auto_retry_tries", "auto_retry_failed",
+            "alarm_health", "alarm_disk", "alarm_plex", "alarm_stuck",
+            *webui._NOTIFY_FLAGS},
+        "autofix": {
+            "radarr_url", "radarr_api_key", "sonarr_url", "sonarr_api_key",
+            "allowed_autofix_telegram_ids", "autofix_allow_all",
+            "daily_autofix_limit", "daily_autofix_unlimited",
+            "autofix_blocklist_on_repeat", "ticket_followups_enabled",
+            "followup_delay_days", "autoclose_days"},
+    }[page]
+    s = client.store.settings
+    # Give every other page's fields distinctive saved values.
+    s.plex_server_token, s.tautulli_api_key = "plex-tok", "taut-key"
+    s.sabnzbd_boost, s.inactive_share_days = "force", 33
+    s.radarr_url, s.radarr_api_key = "http://192.0.2.10:7878", "rk"
+    s.low_disk_percent, s.digest_hour, s.followup_delay_days = 7, 5, 2
+    s.autoclose_days, s.alarm_plex = 9, False
+    before = _snapshot(s)
+    r = await _post(client, f"/admin/{page}", SAVE_ROUTES[page])
+    assert r.status == 200
+    after = _snapshot(client.store.settings)
+    changed = {k for k in after if after[k] != before[k]}
+    assert changed <= own, changed - own
+
+
+async def test_a_bad_save_keeps_what_the_admin_typed_and_says_what_is_wrong(client):
+    r = await _post(client, "/admin/telegram", {
+        "telegram_bot_token": "", "admin_telegram_id": "4242",
+        "usher_public_url": "https://usher.example.com",
+        "digest_hour": "99", "low_disk_percent": "12", "low_disk_gb": "40",
+        "auto_retry_tries": "2", "tg_notify_issues": "on",
+        "alarm_disk": "on"})
+    html = await r.text()
+    assert r.status == 400
+    assert "Digest hour must be a whole number from 0 to 23." in html
+    assert 'name="digest_hour" value="99"' in html
+    assert 'name="low_disk_percent" value="12"' in html
+    assert 'value="https://usher.example.com"' in html
+    assert 'name="tg_notify_issues" checked' in html
+    assert 'name="tg_notify_follows" checked' not in html
+    # Nothing was saved.
+    assert client.store.settings.digest_hour != 99
+
+
+async def test_a_bad_seerr_save_keeps_typed_urls_but_never_echoes_secrets(client):
+    r = await _post(client, "/admin/seerr", {
+        "seerr_url": "ftp://typed.example", "seerr_api_key": "typed-secret",
+        "seerr_public_url": "https://seerr.example.com"})
+    html = await r.text()
+    assert r.status == 400
+    assert "Seerr URL:" in html
+    assert 'value="ftp://typed.example"' in html
+    assert 'value="https://seerr.example.com"' in html
+    assert "typed-secret" not in html
+    assert client.store.settings.seerr_url == "http://192.0.2.10:5056"
+
+
+async def test_a_bad_autofix_save_keeps_the_typed_checkboxes_and_limit(client):
+    r = await _post(client, "/admin/autofix", {
+        "daily_autofix_limit": "abc", "autofix_blocklist_on_repeat": "on",
+        "radarr_url": "http://192.0.2.10:7878"})
+    html = await r.text()
+    assert r.status == 400
+    assert "Per-user daily limit must be a positive integer." in html
+    assert 'name="daily_autofix_limit" value="abc"' in html
+    assert re.search(r'name="autofix_blocklist_on_repeat"[^>]*checked', html)
+    assert 'value="http://192.0.2.10:7878"' in html
+    assert client.store.settings.radarr_url == ""
+
+
+async def test_the_webhook_secret_saves_with_the_seerr_page(client):
+    r = await _post(client, "/admin/seerr", {
+        "seerr_url": "http://192.0.2.10:5056", "webhook_secret": "fresh-one"})
+    assert r.status == 200
+    assert client.store.settings.webhook_secret == "fresh-one"
+
+
+async def test_a_password_error_and_a_restore_error_land_on_their_own_pages(client):
+    r = await _post(client, "/admin/password",
+                    {"current": "nope", "new": "x" * 20, "confirm": "x" * 20})
+    html = await r.text()
+    assert r.status == 400
+    assert "Current password is incorrect." in html
+    assert 'action="/admin/password"' in html and "<h1>Password</h1>" in html
+    r = await _post(client, "/admin/backup", {})
+    html = await r.text()
+    assert r.status == 400
+    assert "<h1>Backup and restore</h1>" in html
+    assert re.search(r'saved-marker err">[^<]*passphrase', html)
+
+
+async def test_topic_pages_are_refused_while_a_restart_is_pending(client):
+    procutil.mark_restart_pending()
+    for path in ("/admin", "/admin/seerr", "/admin/telegram"):
+        r = await _get(client, path)
+        text = await r.text()
+        assert r.status == 503, path
+        assert "Usher is restarting" in text and "<form" not in text
+
+
+# No em dash anywhere in a panel page
+
+async def test_no_panel_page_contains_an_em_dash(client):
+    pages = {"overview": await (await _get(client, "/admin")).text()}
+    for page in TOPIC_PAGES:
+        pages[page] = await (await _get(client, f"/admin/{page}")).text()
+    pages["login"] = await (await client.get("/admin/login")).text()
+    pages["restarting"] = webui._restarting_response().text
+    admin = client.store.settings.admin
+    saved = (admin.username, admin.password_hash)
+    admin.username = admin.password_hash = ""
+    pages["setup"] = await (await client.get("/admin/setup")).text()
+    admin.username, admin.password_hash = saved
+    for name, html in pages.items():
+        assert EM_DASH not in html, name
+
+
+@pytest.mark.parametrize("page,fields,typed", [
+    ("tautulli", {"tautulli_url": "ftp://x.example", "inactive_share_days": "12"},
+     'name="inactive_share_days" value="12"'),
+    ("plex", {"plex_server_url": "ftp://x.example"},
+     'name="plex_server_url" value="ftp://x.example"'),
+    ("sabnzbd", {"sabnzbd_url": "ftp://x.example", "sabnzbd_boost": "force"},
+     '<option value="force" selected>'),
+])
+async def test_a_bad_connection_save_keeps_what_the_admin_typed(
+        client, page, fields, typed):
+    r = await _post(client, f"/admin/{page}", fields)
+    html = await r.text()
+    assert r.status == 400
+    assert typed in html

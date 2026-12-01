@@ -272,7 +272,7 @@ async def test_logout_redirect_carries_no_store_and_clears_session(
 async def test_restore_form_offers_pre_rename_backup_extension(client):
     from former_name import LEGACY_BACKUP_EXT
 
-    resp = await client.get("/admin", cookies=_cookies())
+    resp = await client.get("/admin/backup", cookies=_cookies())
     assert resp.status == 200
     body = await resp.text()
     assert f'accept=".zip,.usher-backup,{LEGACY_BACKUP_EXT}"' in body

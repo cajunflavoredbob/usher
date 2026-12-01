@@ -34,8 +34,8 @@ async def client(tmp_path, monkeypatch):
         yield c
 
 
-async def test_webhook_tab_url_drops_trailing_admin(client):
-    r = await client.get("/admin", cookies=COOKIES)
+async def test_webhook_url_on_the_seerr_page_drops_trailing_admin(client):
+    r = await client.get("/admin/seerr", cookies=COOKIES)
     html = await r.text()
     assert "https://usher.example.com/webhook/seerr" in html
     assert "/admin/webhook/seerr" not in html

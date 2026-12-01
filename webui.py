@@ -4,10 +4,13 @@ Routes (auth middleware covers everything except setup/login):
   GET/POST /admin/setup      -- first-run admin account creation
   GET/POST /admin/login      -- session login
   POST     /admin/logout
-  GET      /admin            -- settings page
+  GET      /admin            -- Settings overview (old ?tab= links redirect)
+  GET      /admin/{seerr|plex|tautulli|sabnzbd|telegram|autofix|password|backup}
+                             -- one page per topic
   POST     /admin/telegram | /admin/seerr | /admin/autofix | /admin/sabnzbd
-           | /admin/tautulli | /admin/plex | /admin/webhook
-                             -- save one settings tab each
+           | /admin/tautulli | /admin/plex
+                             -- save one topic page each (the webhook secret
+                                saves with Seerr)
   POST     /admin/test/{telegram|seerr|autofix|sabnzbd|tautulli|plex|webhook}
                              -- connection tests (JSON)
   GET      /admin/seerr/newplex-warning          -- banner state (JSON)
@@ -34,6 +37,7 @@ import tempfile
 import time
 import uuid
 import zipfile
+from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
@@ -467,6 +471,8 @@ body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
 .container { max-width: 760px; margin: 0 auto; }
 h1, h2 { color: var(--fg); }
 h2 { margin-top: 0; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+form h2 { margin-top: 26px; }
+form input[type="hidden"] + h2 { margin-top: 0; }
 form { background: var(--surface); padding: 20px; border-radius: 8px; margin-bottom: 20px; }
 label { display: block; margin: 12px 0 4px; font-weight: 600; color: var(--label); }
 input[type="text"], input[type="password"], input[type="file"], textarea, select {
@@ -514,7 +520,6 @@ code { background: var(--code-bg); padding: 2px 6px; border-radius: 3px; font-si
   font-size: 13px; margin-top: 0; line-height: 1.5;
 }
 .topbar .theme-toggle:hover { background: var(--btn-2-hover); }
-.intro { color: var(--muted); margin: 0 0 14px 0; font-size: 14px; }
 .saved-marker {
   display: inline-block; margin-left: 12px; font-weight: 600; font-size: 13px;
   vertical-align: middle;
@@ -528,42 +533,41 @@ code { background: var(--code-bg); padding: 2px 6px; border-radius: 3px; font-si
   to { opacity: 0; visibility: hidden; }
 }
 
-/* Tabs (CSS-only via radio inputs) */
-.tabs > input[type="radio"] { position: absolute; left: -9999px; }
-.tab-labels { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 0;
-              border-bottom: 2px solid var(--border); }
-.tab-labels label {
-  display: inline-block; padding: 10px 18px; cursor: pointer;
-  background: var(--surface); color: var(--muted); font-weight: 600;
-  border-radius: 6px 6px 0 0; margin: 0; user-select: none;
-  border: 1px solid transparent; border-bottom: none;
-}
-.tab-labels label:hover { color: var(--fg); }
-#tab-telegram:checked ~ .tab-labels label[for="tab-telegram"],
-#tab-seerr:checked    ~ .tab-labels label[for="tab-seerr"],
-#tab-autofix:checked  ~ .tab-labels label[for="tab-autofix"],
-#tab-sabnzbd:checked  ~ .tab-labels label[for="tab-sabnzbd"],
-#tab-tautulli:checked ~ .tab-labels label[for="tab-tautulli"],
-#tab-plex:checked     ~ .tab-labels label[for="tab-plex"],
-#tab-webhook:checked  ~ .tab-labels label[for="tab-webhook"],
-#tab-account:checked  ~ .tab-labels label[for="tab-account"] {
-  background: var(--surface); color: var(--fg); border-color: var(--border);
-  border-bottom: 2px solid var(--surface); margin-bottom: -2px;
-}
-.tab-content { display: none; }
-#tab-telegram:checked ~ .tab-contents .tab-c-telegram,
-#tab-seerr:checked    ~ .tab-contents .tab-c-seerr,
-#tab-autofix:checked  ~ .tab-contents .tab-c-autofix,
-#tab-sabnzbd:checked  ~ .tab-contents .tab-c-sabnzbd,
-#tab-tautulli:checked ~ .tab-contents .tab-c-tautulli,
-#tab-plex:checked     ~ .tab-contents .tab-c-plex,
-#tab-webhook:checked  ~ .tab-contents .tab-c-webhook,
-#tab-account:checked  ~ .tab-contents .tab-c-account { display: block; }
-/* The first card in a pane attaches to the tab strip: squared top corners
-   so the active tab meets the panel edge instead of a rounded notch. */
-.tab-content > form:first-of-type {
-  border-top-left-radius: 0; border-top-right-radius: 0;
-}
+/* Settings overview: three lists, one full-width link per topic. */
+.lede { color: var(--muted); margin: 0 0 18px 0; font-size: 14px; }
+.group-label { color: var(--label); font-size: 13px; font-weight: 700;
+               text-transform: uppercase; letter-spacing: .06em;
+               border: 0; margin: 22px 0 8px 2px; padding: 0; }
+.list { background: var(--surface); border: 1px solid var(--border);
+        border-radius: 8px; overflow: hidden; }
+.row { display: flex; align-items: center; gap: 14px; min-height: 60px;
+       box-sizing: border-box; padding: 10px 16px; color: var(--fg);
+       text-decoration: none; }
+.row + .row { border-top: 1px solid var(--border); }
+.row:hover { background: var(--surface-2); }
+.row:focus-visible, .back:focus-visible {
+  outline: 3px solid var(--link); outline-offset: -3px; }
+.row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.row-name { font-size: 17px; font-weight: 600; }
+.row-desc { color: var(--muted); font-size: 13px; }
+.req { margin-left: 8px; padding: 1px 7px; border: 1px solid var(--warning);
+       border-radius: 10px; color: var(--warning); font-size: 11px;
+       font-weight: 600; vertical-align: middle; }
+.row-status { display: flex; align-items: center; gap: 7px; font-size: 14px;
+              text-align: right; color: var(--muted); overflow-wrap: anywhere;
+              min-width: 0; }
+.row-status .dot { width: 9px; height: 9px; border-radius: 50%; flex: none;
+                   box-sizing: border-box; background: currentColor; }
+.st-plain .dot { display: none; }
+.st-set { color: var(--fg); }
+.st-notset .dot { background: none; border: 2px solid currentColor; }
+.st-warning { color: var(--warning); }
+.st-ok { color: var(--green); }
+.st-failed { color: var(--red); }
+.chev { width: 8px; height: 8px; flex: none; box-sizing: border-box;
+        border-top: 2px solid var(--muted); border-right: 2px solid var(--muted);
+        transform: rotate(45deg); margin-left: 2px; }
+.back { display: inline-block; padding: 8px 0; margin-bottom: 4px; }
 .url-box {
   background: var(--input-bg); border: 1px solid var(--border); border-radius: 4px;
   padding: 10px 12px; font-family: ui-monospace, Menlo, monospace; font-size: 13px;
@@ -602,16 +606,15 @@ button.secondary:hover { background: var(--btn-2-hover); }
 .inline-check input[type="checkbox"] { width: auto; margin: 0; cursor: pointer; }
 input.locked { opacity: 0.5; background: var(--input-locked-bg); cursor: not-allowed; }
 
-/* Narrow screens: tighten chrome, spread the tabs across the full row, and
-   bump inputs to 16px (below that iOS Safari zooms the page on focus). */
+/* Narrow screens: tighten chrome, hide the row descriptions, and bump inputs to 16px (below that iOS Safari zooms the page on focus). */
 @media (max-width: 640px) {
   body { padding: 10px; }
   form { padding: 16px; }
   .page-head { margin-bottom: 10px; }
   .topbar { gap: 10px; }
-  .tab-labels { gap: 3px; }
-  .tab-labels label { flex: 1 1 auto; text-align: center;
-                      padding: 8px 6px; font-size: 13px; }
+  .row { gap: 10px; padding: 10px 12px; }
+  .row-desc { display: none; }
+  .row-status { font-size: 13px; }
   input[type="text"], input[type="password"], input[type="file"], textarea {
     font-size: 16px; }
   .btn-row { gap: 8px; }
@@ -726,7 +729,7 @@ SCRIPT = """
     }
   });
 
-  // New-Plex-Sign-In warning banner (Seerr tab). Fetched async after page
+  // New-Plex-Sign-In warning banner (Seerr page). Fetched async after page
   // load so a slow or down Seerr never delays panel render; errors keep the
   // banner hidden.
   (async function () {
@@ -805,7 +808,7 @@ _FAVICON = ('<link rel="icon" type="image/svg+xml" '
 
 def _page(title: str, body: str, header_actions: str = "") -> str:
     """Every panel page goes through here, so each gets the logo header.
-    header_actions sits at the right of the header (the settings page's
+    header_actions sits at the right of the header (the Settings pages'
     version, theme toggle and log-out)."""
     brand = LOGO_SVG.replace(
         "<svg ", '<svg class="brand-logo" aria-hidden="true" ', 1)
@@ -830,12 +833,8 @@ def _flash(message: str = "", error: str = "") -> str:
     return out
 
 
-TAB_KEYS = ("telegram", "seerr", "autofix", "sabnzbd", "tautulli", "plex",
-            "webhook", "account")
-
-
 # Set by bot/app.py when Telegram rejected the bot token at startup: the
-# Telegram tab then says so, above the form that fixes it.
+# Telegram bot page then says so, above the form that fixes it.
 _token_rejected = False
 
 
@@ -844,125 +843,173 @@ def set_token_rejected(value: bool) -> None:
     _token_rejected = value
 
 
-def _settings_page(
-    s: Settings,
-    *,
-    message: str = "",
-    error: str = "",
-    active_tab: str = "telegram",
-    webhook_url: str = "",
-    marker_target: str = "",
-    csrf_token: str = "",
-) -> str:
-    if active_tab not in TAB_KEYS:
-        active_tab = "telegram"
-    ids_str = ",".join(str(i) for i in s.allowed_autofix_telegram_ids)
-    admin_tg_val = str(s.admin_telegram_id) if s.admin_telegram_id else ""
-    csrf = _csrf_input(csrf_token)
+# The Settings overview and its pages. One row per topic on the overview, one
+# page per topic at /admin/<key>. blurb is the row's one-line description (it
+# hides on phones); lede is the muted line under the page's heading.
+@dataclass(frozen=True)
+class _Topic:
+    key: str
+    title: str
+    group: str
+    blurb: str
+    lede: str
+    required: bool = False
 
-    # Auto-fix allow-all / unlimited toggles. The checkbox reflects the saved
-    # flag; the paired input is rendered readonly+dimmed when the flag is set
-    # (JS keeps it in sync on toggle). readonly -- not disabled -- so the
-    # retained list/number still posts and survives a later un-check.
-    allow_all_chk = " checked" if s.autofix_allow_all else ""
-    unlimited_chk = " checked" if s.daily_autofix_unlimited else ""
-    blocklist_chk = " checked" if s.autofix_blocklist_on_repeat else ""
-    followups_chk = " checked" if s.ticket_followups_enabled else ""
-    ids_lock = ' readonly class="locked"' if s.autofix_allow_all else ""
-    limit_lock = ' readonly class="locked"' if s.daily_autofix_unlimited else ""
 
-    # Inline marker next to the relevant form's Save button. marker_target
-    # defaults to the active tab so the obvious case Just Works.
-    target = marker_target or active_tab
+GROUPS = (
+    ("connections", "Connections"),
+    ("features", "What Usher does"),
+    ("account", "Account"),
+)
 
-    def chk(key: str) -> str:
-        return ' checked' if active_tab == key else ''
+TOPICS = (
+    _Topic("seerr", "Seerr", "connections",
+           "Takes requests, sends Usher events",
+           "Where Usher sends requests, and where Seerr sends events back to "
+           "Usher.", required=True),
+    _Topic("plex", "Plex server", "connections",
+           "Finds a title's files and asks Plex to scan",
+           "Optional. Connects Usher to your Plex server itself, so it can "
+           "look up a title's files and ask Plex to scan. Leave both fields "
+           "empty and Usher works as before."),
+    _Topic("tautulli", "Tautulli", "connections",
+           "Watch stats and playback details",
+           "Optional. Lets Usher show watch stats and playback details. Every "
+           "Tautulli feature stays hidden until it is linked."),
+    _Topic("sabnzbd", "SABnzbd", "connections",
+           "Moves downloads Usher starts up the queue",
+           "Optional. Bumps downloads this bot triggers up SABnzbd's queue."),
+    _Topic("telegram", "Telegram bot", "features",
+           "Bot token, notifications, Digest, retries and alarms",
+           "The bot's identity, and what it sends to Users and to you."),
+    _Topic("autofix", "Auto-fix", "features",
+           "Radarr and Sonarr, who can use it, Ticket follow-ups",
+           "On a Video, Audio, or Subtitles Ticket, Radarr or Sonarr deletes "
+           "the file and searches for a replacement."),
+    _Topic("password", "Password", "account",
+           "Change the password you sign in with",
+           "Change the password you sign in to this panel with."),
+    _Topic("backup", "Backup and restore", "account",
+           "Download a backup, or restore one",
+           "Download a backup of Usher's settings and data, or restore one."),
+)
+TOPIC_BY_KEY = {t.key: t for t in TOPICS}
 
-    def marker(target_name: str) -> str:
-        if target != target_name:
-            return ""
-        if error:
-            return f'<span class="saved-marker err">✗ {_esc(error)}</span>'
-        if message:
-            return f'<span class="saved-marker ok">✓ {_esc(message)}</span>'
-        return ""
+# Old ?tab= links keep working: each opens the page that now holds its form.
+OLD_TAB_PAGES = {
+    "telegram": "telegram", "seerr": "seerr", "webhook": "seerr",
+    "autofix": "autofix", "sabnzbd": "sabnzbd", "tautulli": "tautulli",
+    "plex": "plex", "account": "password",
+}
 
-    req_chk = " checked" if s.tg_notify_requester else ""
-    adm_chk = " checked" if s.tg_notify_admin_requests else ""
-    fail_chk = " checked" if s.tg_notify_admin_failed else ""
-    alarm_health_chk = " checked" if s.alarm_health else ""
-    alarm_disk_chk = " checked" if s.alarm_disk else ""
-    alarm_plex_chk = " checked" if s.alarm_plex else ""
-    alarm_stuck_chk = " checked" if s.alarm_stuck else ""
-    iss_chk = " checked" if s.tg_notify_issues else ""
-    subscriptions_chk = " checked" if s.tg_notify_subscriptions else ""
-    follows_chk = " checked" if s.tg_notify_follows else ""
-    digest_dm_chk = " checked" if s.tg_notify_digest else ""
-    digest_on_chk = " checked" if s.digest_enabled else ""
-    auto_retry_chk = " checked" if s.auto_retry_failed else ""
-    token_rejected_note = (
-        '<div class="error">Telegram rejected the bot token, so the bot is not running. '
-        'Enter a valid token below and Save; Usher then restarts.</div>'
-        if _token_rejected else "")
-    telegram_form = f"""
-<form id="telegram-form" method="POST" action="/admin/telegram">
-  {csrf}
-  <h2>Telegram</h2>
-  {token_rejected_note}
-  <div class="note">Changing the bot token or admin ID restarts the container.</div>
-  <label>Bot Token <span class="note">from @BotFather</span></label>
-  {_secret_field("telegram_bot_token", s.telegram_bot_token, required=True)}
-  <label>Admin Telegram User ID <span class="note">DM @userinfobot</span></label>
-  <input type="text" name="admin_telegram_id" value="{_esc(admin_tg_val)}" inputmode="numeric" pattern="[0-9]+" required>
-  <label>Usher Admin UI URL <span class="note">optional</span></label>
-  <input type="text" name="usher_public_url" value="{_esc(s.usher_public_url)}" placeholder="http://192.0.2.15:8765 or https://usher.example.com">
-  <div class="note">Linked in the bot's startup DM.</div>
+_NOTIFY_FLAGS = (
+    "tg_notify_requester", "tg_notify_admin_requests",
+    "tg_notify_admin_failed", "tg_notify_issues", "tg_notify_subscriptions",
+    "tg_notify_follows", "tg_notify_digest",
+)
 
-  <h2>Notifications</h2>
-  <div class="note">Off silences that class for everyone. Missed events are not replayed.</div>
-  <label class="inline-check"><input type="checkbox" name="tg_notify_requester"{req_chk}> Request updates to requesters</label>
-  <label class="inline-check"><input type="checkbox" name="tg_notify_admin_requests"{adm_chk}> New-request notices to the admin</label>
-  <label class="inline-check"><input type="checkbox" name="tg_notify_admin_failed"{fail_chk}> Failed-download alarm to the admin</label>
-  <label class="inline-check"><input type="checkbox" name="tg_notify_issues"{iss_chk}> Ticket DMs</label>
-  <label class="inline-check"><input type="checkbox" name="tg_notify_subscriptions"{subscriptions_chk}> Subscription DMs</label>
-  <label class="inline-check"><input type="checkbox" name="tg_notify_follows"{follows_chk}> Follow pings (new episodes)</label>
-  <label class="inline-check"><input type="checkbox" name="tg_notify_digest"{digest_dm_chk}> Digest DMs</label>
 
-  <h2>Digest</h2>
-  <div class="note">A daily DM to each user who opted in (Account, Notices) listing what was added to the server the day before. A day with nothing new sends nothing.</div>
-  <label class="inline-check"><input type="checkbox" name="digest_enabled"{digest_on_chk}> Send the daily Digest</label>
-  <label>Digest hour <span class="note">0 to 23, the server's local time</span></label>
-  <input type="text" name="digest_hour" value="{int(s.digest_hour)}" inputmode="numeric" pattern="[0-9]+" required>
+# Row status. Each topic has one function returning (text, level); levels are
+# "set", "notset", "warning" and "plain" (a summary, no dot), and the later
+# remembered-Test work adds "ok" and "failed". The overview and any later
+# "Relies on" label read the same function, so a fact never reads two ways.
+def _connection_status(url: str, key: str, *, required: bool = False):
+    if url and key:
+        return "Set up", "set"
+    return "Not set up", ("warning" if required else "notset")
 
-  <h2>Failed Requests</h2>
-  <div class="note">When a Request fails to download, Usher retries it in Seerr by itself after 1 hour, then 6 hours, then every 24 hours, and stops as soon as it is no longer failed. The Requester is told when the next try is, and again if every try failed.</div>
-  <label class="inline-check"><input type="checkbox" name="auto_retry_failed"{auto_retry_chk}> Retry failed Requests automatically</label>
-  <label>Number of tries <span class="note">1 to 5</span></label>
-  <input type="text" name="auto_retry_tries" value="{int(s.auto_retry_tries)}" inputmode="numeric" pattern="[0-9]+" required>
 
-  <h2>Alarms</h2>
-  <div class="note">DMs to the admin when something needs attention, checked every 5 minutes, once for each new problem and once when it clears.</div>
-  <label class="inline-check"><input type="checkbox" name="alarm_health"{alarm_health_chk}> Radarr and Sonarr health warnings and errors</label>
-  <label class="inline-check"><input type="checkbox" name="alarm_disk"{alarm_disk_chk}> Low disk space</label>
-  <label class="inline-check"><input type="checkbox" name="alarm_plex"{alarm_plex_chk}> Plex server offline (after two failed checks in a row)</label>
-  <label class="inline-check"><input type="checkbox" name="alarm_stuck"{alarm_stuck_chk}> Downloads from a Fix or a Request that need your help to finish (stuck for 15 minutes)</label>
-  <label>Alarm when a disk has less free space than <span class="note">percent, whichever is hit first</span></label>
-  <input type="text" name="low_disk_percent" value="{int(s.low_disk_percent)}" inputmode="numeric" pattern="[0-9]+" required>
-  <label>or less than <span class="note">GB, 0 turns the GB limit off</span></label>
-  <input type="text" name="low_disk_gb" value="{int(s.low_disk_gb)}" inputmode="numeric" pattern="[0-9]+" required>
+def _status_seerr(s: Settings):
+    return _connection_status(s.seerr_url, s.seerr_api_key, required=True)
 
-  <div class="btn-row divided">
-    <button type="button" class="test-btn" data-test="telegram" data-form="telegram-form">Test</button>
-    <button type="submit">Save</button>{marker("telegram")}
-    <span class="test-detail" data-detail="telegram"></span>
-  </div>
-</form>
-"""
 
-    seerr_form = f"""
+def _status_plex(s: Settings):
+    return _connection_status(s.plex_server_url, s.plex_server_token)
+
+
+def _status_tautulli(s: Settings):
+    return _connection_status(s.tautulli_url, s.tautulli_api_key)
+
+
+def _status_sabnzbd(s: Settings):
+    return _connection_status(s.sabnzbd_url, s.sabnzbd_api_key)
+
+
+def _status_telegram(s: Settings):
+    if not s.telegram_bot_token:
+        return "Bot token needed", "warning"
+    on = sum(1 for flag in _NOTIFY_FLAGS if getattr(s, flag))
+    return f"{on} of {len(_NOTIFY_FLAGS)} notifications on", "plain"
+
+
+def _status_autofix(s: Settings):
+    movies = bool(s.radarr_url and s.radarr_api_key)
+    episodes = bool(s.sonarr_url and s.sonarr_api_key)
+    if movies and episodes:
+        return "Movies and episodes", "plain"
+    if movies:
+        return "Movies only", "plain"
+    if episodes:
+        return "Episodes only", "plain"
+    return "Radarr and Sonarr not set up", "notset"
+
+
+def _status_password(s: Settings):
+    return f"Signed in as {s.admin.username}", "plain"
+
+
+def _status_backup(s: Settings):
+    return "Download or restore", "plain"
+
+
+_STATUS = {
+    "seerr": _status_seerr, "plex": _status_plex,
+    "tautulli": _status_tautulli, "sabnzbd": _status_sabnzbd,
+    "telegram": _status_telegram, "autofix": _status_autofix,
+    "password": _status_password, "backup": _status_backup,
+}
+
+
+def _topic_status(key: str, s: Settings):
+    return _STATUS[key](s)
+
+
+class _Vals:
+    """Field values for a form: the posted ones when a save failed (so a
+    validation error keeps what the Admin typed), otherwise the saved
+    settings. Secret fields never come through here: they are never echoed."""
+
+    def __init__(self, s: Settings, form=None) -> None:
+        self.s = s
+        self.form = form
+
+    def text(self, name: str, saved=None) -> str:
+        if self.form is not None and self.form.get(name) is not None:
+            return str(self.form.get(name))
+        return str(getattr(self.s, name) if saved is None else saved)
+
+    def checked(self, name: str) -> str:
+        if self.form is not None:
+            on = name in self.form
+        else:
+            on = bool(getattr(self.s, name))
+        return " checked" if on else ""
+
+
+@dataclass
+class _Ctx:
+    s: Settings
+    v: _Vals
+    csrf: str
+    marker: Callable[[str], str]
+    webhook_url: str
+
+
+def _form_seerr(c: _Ctx) -> str:
+    s, v = c.s, c.v
+    return f"""
 <form id="seerr-form" method="POST" action="/admin/seerr">
-  {csrf}
-  <h2>Seerr</h2>
+  {c.csrf}
   <div id="newplex-banner" class="banner-warn" hidden>
     <b>⚠️ Seerr's "Enable New Plex Sign-In" is on.</b>
     Anyone with access to your Plex server becomes a Seerr user on first
@@ -972,155 +1019,20 @@ def _settings_page(
     <div id="newplex-dismiss-error" role="alert"></div>
   </div>
   <label>Seerr URL</label>
-  <input type="text" name="seerr_url" value="{_esc(s.seerr_url)}" placeholder="http://192.0.2.10:5056" required>
+  <input type="text" name="seerr_url" value="{_esc(v.text("seerr_url"))}" placeholder="http://192.0.2.10:5056" required>
   <label>Seerr API Key</label>
   {_secret_field("seerr_api_key", s.seerr_api_key, required=True)}
   <label>Seerr Public URL <span class="note">optional; used in user-facing links</span></label>
-  <input type="text" name="seerr_public_url" value="{_esc(s.seerr_public_url)}" placeholder="https://seerr.example.com">
-  <div class="btn-row divided">
-    <button type="button" class="test-btn" data-test="seerr" data-form="seerr-form">Test</button>
-    <button type="submit">Save</button>{marker("seerr")}
-    <span class="test-detail" data-detail="seerr"></span>
-  </div>
-</form>
-"""
+  <input type="text" name="seerr_public_url" value="{_esc(v.text("seerr_public_url"))}" placeholder="https://seerr.example.com">
 
-    autofix_form = f"""
-<form id="autofix-form" method="POST" action="/admin/autofix">
-  {csrf}
-  <h2>Auto-fix</h2>
-  <p class="intro">On a Video, Audio, or Subtitles Ticket, Radarr or Sonarr deletes the file and searches for a replacement.</p>
-
-  <label>Radarr URL <span class="note">optional</span></label>
-  <input type="text" name="radarr_url" value="{_esc(s.radarr_url)}" placeholder="http://192.0.2.10:7878">
-  <label>Radarr API Key</label>
-  {_secret_field("radarr_api_key", s.radarr_api_key, clearable=True)}
-
-  <label>Sonarr URL <span class="note">optional</span></label>
-  <input type="text" name="sonarr_url" value="{_esc(s.sonarr_url)}" placeholder="http://192.0.2.10:8989">
-  <label>Sonarr API Key</label>
-  {_secret_field("sonarr_api_key", s.sonarr_api_key, clearable=True)}
-
-  <label>Allowed Telegram User IDs</label>
-  <label class="inline-check" for="autofix-allow-all">
-    <input type="checkbox" id="autofix-allow-all" name="autofix_allow_all"{allow_all_chk}>
-    Allow all users
-  </label>
-  <input type="text" id="allowed-ids" name="allowed_autofix_telegram_ids" value="{_esc(ids_str)}" placeholder="123456,789012"{ids_lock}>
-  <div class="note">Comma-separated. Empty = admin only.</div>
-
-  <label>Per-user daily limit</label>
-  <label class="inline-check" for="daily-unlimited">
-    <input type="checkbox" id="daily-unlimited" name="daily_autofix_unlimited"{unlimited_chk}>
-    Unlimited
-  </label>
-  <input type="text" id="daily-limit" name="daily_autofix_limit" value="{_esc(s.daily_autofix_limit)}" inputmode="numeric" pattern="[0-9]+" required{limit_lock}>
-  <div class="note">Per non-admin user per 24 hours. Default {DEFAULT_DAILY_AUTOFIX_LIMIT}. Admin is exempt.</div>
-
-  <label>Repeats</label>
-  <label class="inline-check" for="autofix-blocklist-on-repeat">
-    <input type="checkbox" id="autofix-blocklist-on-repeat" name="autofix_blocklist_on_repeat"{blocklist_chk}>
-    Auto-fix blocklists on a repeat
-  </label>
-  <div class="note">When a Reporter's Auto-fix brings back what looks like the same release, Usher runs Mark Failed once by itself: it blocklists that release and searches again. Off by default. Risks: a good release can be blocklisted when the download client was at fault; the only available release can be removed; and the blocklist grows. Admin Fixes never trigger it.</div>
-
-  <h2>Ticket follow-ups</h2>
-  <label class="inline-check" for="ticket-followups">
-    <input type="checkbox" id="ticket-followups" name="ticket_followups_enabled"{followups_chk}>
-    Follow up on open Tickets
-  </label>
-  <div class="note">Applies to Tickets filed through Usher. When no Auto-fix ran, you get a reminder once at the Follow-up delay and once at the Auto-close age; Usher never closes those Tickets. When an Auto-fix ran, the Reporter is asked once at the Follow-up delay (after the fix ends), and Usher closes the Ticket if there is no reply by the Auto-close age.</div>
-
-  <label>Follow-up delay (days)</label>
-  <input type="text" name="followup_delay_days" value="{int(s.followup_delay_days)}" inputmode="numeric" pattern="[0-9]+" required>
-  <div class="note">At least 1. Default {DEFAULT_FOLLOWUP_DELAY_DAYS}.</div>
-
-  <label>Auto-close age (days)</label>
-  <input type="text" name="autoclose_days" value="{int(s.autoclose_days)}" inputmode="numeric" pattern="[0-9]+" required>
-  <div class="note">Must be greater than the Follow-up delay. Default {DEFAULT_AUTOCLOSE_DAYS}.</div>
-
-  <div class="btn-row divided">
-    <button type="button" class="test-btn" data-test="autofix" data-form="autofix-form">Test</button>
-    <button type="submit">Save</button>{marker("autofix")}
-    <span class="test-detail" data-detail="autofix"></span>
-  </div>
-</form>
-"""
-
-    boost_options = "".join(
-        f'<option value="{val}"{" selected" if s.sabnzbd_boost == val else ""}>{label}</option>'
-        for val, label in (("off", "Off"), ("high", "High priority"),
-                           ("force", "Force")))
-    sabnzbd_form = f"""
-<form id="sabnzbd-form" method="POST" action="/admin/sabnzbd">
-  {csrf}
-  <h2>SABnzbd</h2>
-  <p class="intro">Optional. Bumps downloads this bot triggers up SABnzbd's queue.</p>
-  <label>SABnzbd URL <span class="note">optional</span></label>
-  <input type="text" name="sabnzbd_url" value="{_esc(s.sabnzbd_url)}" placeholder="http://192.0.2.10:8080">
-  <label>SABnzbd API Key</label>
-  {_secret_field("sabnzbd_api_key", s.sabnzbd_api_key, clearable=True)}
-  <label>Auto-bump priority</label>
-  <select name="sabnzbd_boost">{boost_options}</select>
-  <div class="note">Applied once per download. Force starts the job even if the queue is paused.</div>
-  <div class="btn-row divided">
-    <button type="button" class="test-btn" data-test="sabnzbd" data-form="sabnzbd-form">Test</button>
-    <button type="submit">Save</button>{marker("sabnzbd")}
-    <span class="test-detail" data-detail="sabnzbd"></span>
-  </div>
-</form>
-"""
-
-    tautulli_form = f"""
-<form id="tautulli-form" method="POST" action="/admin/tautulli">
-  {csrf}
-  <h2>Tautulli</h2>
-  <p class="intro">Optional. Lets Usher show watch stats and playback details. Every Tautulli feature stays hidden until it is linked.</p>
-  <label>Tautulli URL <span class="note">optional</span></label>
-  <input type="text" name="tautulli_url" value="{_esc(s.tautulli_url)}" placeholder="http://192.0.2.10:8181">
-  <label>Tautulli API Key</label>
-  {_secret_field("tautulli_api_key", s.tautulli_api_key, clearable=True)}
-  <div class="note">In Tautulli: Settings → Web Interface → API Key.</div>
-  <label>Inactive Share after (days)</label>
-  <input type="text" name="inactive_share_days" value="{_esc(s.inactive_share_days)}" inputmode="numeric" pattern="[0-9]+" required>
-  <div class="note">A Share whose person has not watched for this many days, or never, is listed as inactive.</div>
-  <div class="btn-row divided">
-    <button type="button" class="test-btn" data-test="tautulli" data-form="tautulli-form">Test</button>
-    <button type="submit">Save</button>{marker("tautulli")}
-    <span class="test-detail" data-detail="tautulli"></span>
-  </div>
-</form>
-"""
-
-    plex_form = f"""
-<form id="plex-form" method="POST" action="/admin/plex">
-  {csrf}
-  <h2>Plex server</h2>
-  <p class="intro">Optional. Connects Usher to your Plex server itself, so it can look up a title's files and ask Plex to scan. Leave both fields empty and Usher works as before.</p>
-  <label>Plex server address <span class="note">optional</span></label>
-  <input type="text" name="plex_server_url" value="{_esc(s.plex_server_url)}" placeholder="http://192.0.2.10:32400">
-  <label>Plex token</label>
-  {_secret_field("plex_server_token", s.plex_server_token, clearable=True)}
-  <div class="note">Your Plex account's X-Plex-Token. Plex's support article "Finding an authentication token" shows where to read it.</div>
-  <div class="btn-row divided">
-    <button type="button" class="test-btn" data-test="plex" data-form="plex-form">Test</button>
-    <button type="submit">Save</button>{marker("plex")}
-    <span class="test-detail" data-detail="plex"></span>
-  </div>
-</form>
-"""
-
-    webhook_form = f"""
-<form id="webhook-form" method="POST" action="/admin/webhook">
-  {csrf}
   <h2>Webhook</h2>
   <p>Seerr sends events to:</p>
-  <div class="url-box">{_esc(webhook_url)}</div>
+  <div class="url-box">{_esc(c.webhook_url)}</div>
   <div class="note">In Seerr: Settings → Notifications → Webhook. Set this URL and enable every issue and request event.</div>
 
   <label>Webhook Secret</label>
   {_secret_field("webhook_secret", s.webhook_secret, field_id="webhook_secret")}
-  <div class="note">Paste the same value into Seerr's <code>Authorization Header</code> field. The saved secret is never shown again: Generate a new one, Save, then paste it into Seerr. Test uses the saved secret.</div>
+  <div class="note">Paste the same value into Seerr's <code>Authorization Header</code> field. The saved secret is never shown again: Generate a new one, Save, then paste it into Seerr. Test webhook uses the saved secret.</div>
   <div class="btn-row">
     <button type="button" class="secondary" id="wh-show">Show</button>
     <button type="button" class="secondary" id="wh-generate">Generate</button>
@@ -1129,87 +1041,335 @@ def _settings_page(
   </div>
 
   <div class="btn-row divided">
-    <button type="button" class="test-btn" data-test="webhook" data-form="webhook-form">Test</button>
-    <button type="submit">Save</button>{marker("webhook")}
+    <button type="button" class="test-btn" data-test="seerr" data-form="seerr-form">Test Seerr</button>
+    <button type="button" class="test-btn" data-test="webhook" data-form="seerr-form">Test webhook</button>
+    <button type="submit">Save</button>{c.marker("seerr")}
+    <span class="test-detail" data-detail="seerr"></span>
     <span class="test-detail" data-detail="webhook"></span>
   </div>
 </form>
 """
 
-    account_section = f"""
+
+def _form_plex(c: _Ctx) -> str:
+    s, v = c.s, c.v
+    return f"""
+<form id="plex-form" method="POST" action="/admin/plex">
+  {c.csrf}
+  <label>Plex server address <span class="note">optional</span></label>
+  <input type="text" name="plex_server_url" value="{_esc(v.text("plex_server_url"))}" placeholder="http://192.0.2.10:32400">
+  <label>Plex token</label>
+  {_secret_field("plex_server_token", s.plex_server_token, clearable=True)}
+  <div class="note">Your Plex account's X-Plex-Token. Plex's support article "Finding an authentication token" shows where to read it.</div>
+  <div class="btn-row divided">
+    <button type="button" class="test-btn" data-test="plex" data-form="plex-form">Test</button>
+    <button type="submit">Save</button>{c.marker("plex")}
+    <span class="test-detail" data-detail="plex"></span>
+  </div>
+</form>
+"""
+
+
+def _form_tautulli(c: _Ctx) -> str:
+    s, v = c.s, c.v
+    return f"""
+<form id="tautulli-form" method="POST" action="/admin/tautulli">
+  {c.csrf}
+  <label>Tautulli URL <span class="note">optional</span></label>
+  <input type="text" name="tautulli_url" value="{_esc(v.text("tautulli_url"))}" placeholder="http://192.0.2.10:8181">
+  <label>Tautulli API Key</label>
+  {_secret_field("tautulli_api_key", s.tautulli_api_key, clearable=True)}
+  <div class="note">In Tautulli: Settings → Web Interface → API Key.</div>
+  <label>Inactive Share after (days)</label>
+  <input type="text" name="inactive_share_days" value="{_esc(v.text("inactive_share_days"))}" inputmode="numeric" pattern="[0-9]+" required>
+  <div class="note">A Share whose person has not watched for this many days, or never, is listed as inactive.</div>
+  <div class="btn-row divided">
+    <button type="button" class="test-btn" data-test="tautulli" data-form="tautulli-form">Test</button>
+    <button type="submit">Save</button>{c.marker("tautulli")}
+    <span class="test-detail" data-detail="tautulli"></span>
+  </div>
+</form>
+"""
+
+
+def _form_sabnzbd(c: _Ctx) -> str:
+    s, v = c.s, c.v
+    boost = v.text("sabnzbd_boost")
+    boost_options = "".join(
+        f'<option value="{val}"{" selected" if boost == val else ""}>{label}</option>'
+        for val, label in (("off", "Off"), ("high", "High priority"),
+                           ("force", "Force")))
+    return f"""
+<form id="sabnzbd-form" method="POST" action="/admin/sabnzbd">
+  {c.csrf}
+  <label>SABnzbd URL <span class="note">optional</span></label>
+  <input type="text" name="sabnzbd_url" value="{_esc(v.text("sabnzbd_url"))}" placeholder="http://192.0.2.10:8080">
+  <label>SABnzbd API Key</label>
+  {_secret_field("sabnzbd_api_key", s.sabnzbd_api_key, clearable=True)}
+  <label>Auto-bump priority</label>
+  <select name="sabnzbd_boost">{boost_options}</select>
+  <div class="note">Applied once per download. Force starts the job even if the queue is paused.</div>
+  <div class="btn-row divided">
+    <button type="button" class="test-btn" data-test="sabnzbd" data-form="sabnzbd-form">Test</button>
+    <button type="submit">Save</button>{c.marker("sabnzbd")}
+    <span class="test-detail" data-detail="sabnzbd"></span>
+  </div>
+</form>
+"""
+
+
+def _form_telegram(c: _Ctx) -> str:
+    s, v = c.s, c.v
+    admin_tg_val = str(s.admin_telegram_id) if s.admin_telegram_id else ""
+    token_rejected_note = (
+        '<div class="error">Telegram rejected the bot token, so the bot is not running. '
+        'Enter a valid token below and Save; Usher then restarts.</div>'
+        if _token_rejected else "")
+    return f"""
+<form id="telegram-form" method="POST" action="/admin/telegram">
+  {c.csrf}
+  {token_rejected_note}
+  <div class="note">Changing the bot token or admin ID restarts the container.</div>
+  <label>Bot Token <span class="note">from @BotFather</span></label>
+  {_secret_field("telegram_bot_token", s.telegram_bot_token, required=True)}
+  <label>Admin Telegram User ID <span class="note">DM @userinfobot</span></label>
+  <input type="text" name="admin_telegram_id" value="{_esc(v.text("admin_telegram_id", admin_tg_val))}" inputmode="numeric" pattern="[0-9]+" required>
+  <label>Usher Admin UI URL <span class="note">optional</span></label>
+  <input type="text" name="usher_public_url" value="{_esc(v.text("usher_public_url"))}" placeholder="http://192.0.2.15:8765 or https://usher.example.com">
+  <div class="note">Linked in the bot's startup DM.</div>
+
+  <h2>Notifications</h2>
+  <div class="note">Off silences that class for everyone. Missed events are not replayed.</div>
+  <label class="inline-check"><input type="checkbox" name="tg_notify_requester"{v.checked("tg_notify_requester")}> Request updates to requesters</label>
+  <label class="inline-check"><input type="checkbox" name="tg_notify_admin_requests"{v.checked("tg_notify_admin_requests")}> New-request notices to the admin</label>
+  <label class="inline-check"><input type="checkbox" name="tg_notify_admin_failed"{v.checked("tg_notify_admin_failed")}> Failed-download alarm to the admin</label>
+  <label class="inline-check"><input type="checkbox" name="tg_notify_issues"{v.checked("tg_notify_issues")}> Ticket DMs</label>
+  <label class="inline-check"><input type="checkbox" name="tg_notify_subscriptions"{v.checked("tg_notify_subscriptions")}> Subscription DMs</label>
+  <label class="inline-check"><input type="checkbox" name="tg_notify_follows"{v.checked("tg_notify_follows")}> Follow pings (new episodes)</label>
+  <label class="inline-check"><input type="checkbox" name="tg_notify_digest"{v.checked("tg_notify_digest")}> Digest DMs</label>
+
+  <h2>Digest</h2>
+  <div class="note">A daily DM to each user who opted in (Account, Notices) listing what was added to the server the day before. A day with nothing new sends nothing.</div>
+  <label class="inline-check"><input type="checkbox" name="digest_enabled"{v.checked("digest_enabled")}> Send the daily Digest</label>
+  <label>Digest hour <span class="note">0 to 23, the server's local time</span></label>
+  <input type="text" name="digest_hour" value="{_esc(v.text("digest_hour"))}" inputmode="numeric" pattern="[0-9]+" required>
+
+  <h2>Failed Requests</h2>
+  <div class="note">When a Request fails to download, Usher retries it in Seerr by itself after 1 hour, then 6 hours, then every 24 hours, and stops as soon as it is no longer failed. The Requester is told when the next try is, and again if every try failed.</div>
+  <label class="inline-check"><input type="checkbox" name="auto_retry_failed"{v.checked("auto_retry_failed")}> Retry failed Requests automatically</label>
+  <label>Number of tries <span class="note">1 to 5</span></label>
+  <input type="text" name="auto_retry_tries" value="{_esc(v.text("auto_retry_tries"))}" inputmode="numeric" pattern="[0-9]+" required>
+
+  <h2>Alarms</h2>
+  <div class="note">DMs to the admin when something needs attention, checked every 5 minutes, once for each new problem and once when it clears.</div>
+  <label class="inline-check"><input type="checkbox" name="alarm_health"{v.checked("alarm_health")}> Radarr and Sonarr health warnings and errors</label>
+  <label class="inline-check"><input type="checkbox" name="alarm_disk"{v.checked("alarm_disk")}> Low disk space</label>
+  <label class="inline-check"><input type="checkbox" name="alarm_plex"{v.checked("alarm_plex")}> Plex server offline (after two failed checks in a row)</label>
+  <label class="inline-check"><input type="checkbox" name="alarm_stuck"{v.checked("alarm_stuck")}> Downloads from a Fix or a Request that need your help to finish (stuck for 15 minutes)</label>
+  <label>Alarm when a disk has less free space than <span class="note">percent, whichever is hit first</span></label>
+  <input type="text" name="low_disk_percent" value="{_esc(v.text("low_disk_percent"))}" inputmode="numeric" pattern="[0-9]+" required>
+  <label>or less than <span class="note">GB, 0 turns the GB limit off</span></label>
+  <input type="text" name="low_disk_gb" value="{_esc(v.text("low_disk_gb"))}" inputmode="numeric" pattern="[0-9]+" required>
+
+  <div class="btn-row divided">
+    <button type="button" class="test-btn" data-test="telegram" data-form="telegram-form">Test</button>
+    <button type="submit">Save</button>{c.marker("telegram")}
+    <span class="test-detail" data-detail="telegram"></span>
+  </div>
+</form>
+"""
+
+
+def _form_autofix(c: _Ctx) -> str:
+    s, v = c.s, c.v
+    allow_all = v.checked("autofix_allow_all")
+    unlimited = v.checked("daily_autofix_unlimited")
+    ids_str = ",".join(str(i) for i in s.allowed_autofix_telegram_ids)
+    # The checkbox reflects the flag; the paired input is rendered
+    # readonly+dimmed while it is set (JS keeps it in sync on toggle).
+    # readonly, not disabled, so the retained list/number still posts and
+    # survives a later un-check.
+    ids_lock = ' readonly class="locked"' if allow_all else ""
+    limit_lock = ' readonly class="locked"' if unlimited else ""
+    return f"""
+<form id="autofix-form" method="POST" action="/admin/autofix">
+  {c.csrf}
+  <label>Radarr URL <span class="note">optional</span></label>
+  <input type="text" name="radarr_url" value="{_esc(v.text("radarr_url"))}" placeholder="http://192.0.2.10:7878">
+  <label>Radarr API Key</label>
+  {_secret_field("radarr_api_key", s.radarr_api_key, clearable=True)}
+
+  <label>Sonarr URL <span class="note">optional</span></label>
+  <input type="text" name="sonarr_url" value="{_esc(v.text("sonarr_url"))}" placeholder="http://192.0.2.10:8989">
+  <label>Sonarr API Key</label>
+  {_secret_field("sonarr_api_key", s.sonarr_api_key, clearable=True)}
+
+  <label>Allowed Telegram User IDs</label>
+  <label class="inline-check" for="autofix-allow-all">
+    <input type="checkbox" id="autofix-allow-all" name="autofix_allow_all"{allow_all}>
+    Allow all users
+  </label>
+  <input type="text" id="allowed-ids" name="allowed_autofix_telegram_ids" value="{_esc(v.text("allowed_autofix_telegram_ids", ids_str))}" placeholder="123456,789012"{ids_lock}>
+  <div class="note">Comma-separated. Empty = admin only.</div>
+
+  <label>Per-user daily limit</label>
+  <label class="inline-check" for="daily-unlimited">
+    <input type="checkbox" id="daily-unlimited" name="daily_autofix_unlimited"{unlimited}>
+    Unlimited
+  </label>
+  <input type="text" id="daily-limit" name="daily_autofix_limit" value="{_esc(v.text("daily_autofix_limit"))}" inputmode="numeric" pattern="[0-9]+" required{limit_lock}>
+  <div class="note">Per non-admin user per 24 hours. Default {DEFAULT_DAILY_AUTOFIX_LIMIT}. Admin is exempt.</div>
+
+  <label>Repeats</label>
+  <label class="inline-check" for="autofix-blocklist-on-repeat">
+    <input type="checkbox" id="autofix-blocklist-on-repeat" name="autofix_blocklist_on_repeat"{v.checked("autofix_blocklist_on_repeat")}>
+    Auto-fix blocklists on a repeat
+  </label>
+  <div class="note">When a Reporter's Auto-fix brings back what looks like the same release, Usher runs Mark Failed once by itself: it blocklists that release and searches again. Off by default. Risks: a good release can be blocklisted when the download client was at fault; the only available release can be removed; and the blocklist grows. Admin Fixes never trigger it.</div>
+
+  <h2>Ticket follow-ups</h2>
+  <label class="inline-check" for="ticket-followups">
+    <input type="checkbox" id="ticket-followups" name="ticket_followups_enabled"{v.checked("ticket_followups_enabled")}>
+    Follow up on open Tickets
+  </label>
+  <div class="note">Applies to Tickets filed through Usher. When no Auto-fix ran, you get a reminder once at the Follow-up delay and once at the Auto-close age; Usher never closes those Tickets. When an Auto-fix ran, the Reporter is asked once at the Follow-up delay (after the fix ends), and Usher closes the Ticket if there is no reply by the Auto-close age.</div>
+
+  <label>Follow-up delay (days)</label>
+  <input type="text" name="followup_delay_days" value="{_esc(v.text("followup_delay_days"))}" inputmode="numeric" pattern="[0-9]+" required>
+  <div class="note">At least 1. Default {DEFAULT_FOLLOWUP_DELAY_DAYS}.</div>
+
+  <label>Auto-close age (days)</label>
+  <input type="text" name="autoclose_days" value="{_esc(v.text("autoclose_days"))}" inputmode="numeric" pattern="[0-9]+" required>
+  <div class="note">Must be greater than the Follow-up delay. Default {DEFAULT_AUTOCLOSE_DAYS}.</div>
+
+  <div class="btn-row divided">
+    <button type="button" class="test-btn" data-test="autofix" data-form="autofix-form">Test</button>
+    <button type="submit">Save</button>{c.marker("autofix")}
+    <span class="test-detail" data-detail="autofix"></span>
+  </div>
+</form>
+"""
+
+
+def _form_password(c: _Ctx) -> str:
+    return f"""
 <form method="POST" action="/admin/password">
-  {csrf}
-  <h2>Change Password</h2>
+  {c.csrf}
   <label>Current password</label>
   <input type="password" name="current" required>
   <label>New password</label>
   <input type="password" name="new" required minlength="{ADMIN_PASSWORD_MIN_CHARS}">
   <label>Confirm new password</label>
   <input type="password" name="confirm" required minlength="{ADMIN_PASSWORD_MIN_CHARS}">
-  <button type="submit">Change Password</button>{marker("account")}
+  <button type="submit">Change Password</button>{c.marker("password")}
 </form>
+"""
 
+
+def _form_backup(c: _Ctx) -> str:
+    return f"""
 <form method="POST" action="/admin/backup">
-  {csrf}
+  {c.csrf}
   <h2>Download Backup</h2>
   <div class="note">ZIP of settings, the database, and the encryption key.</div>
   <div class="note">⚠️ Unencrypted backups contain every key and token in plain text.</div>
   <label>Passphrase <span class="note">recommended</span></label>
   <input type="password" name="passphrase" placeholder="Encrypts the backup">
   <label><input type="checkbox" name="unencrypted_ok" value="1"> Download unencrypted anyway</label>
-  <button type="submit" class="secondary">Download Backup</button>{marker("backup")}
+  <button type="submit" class="secondary">Download Backup</button>{c.marker("backup")}
 </form>
 
 <form method="POST" action="/admin/restore" enctype="multipart/form-data">
-  {csrf}
+  {c.csrf}
   <h2>Restore from Backup</h2>
   <input type="file" name="backup" accept=".zip,.usher-backup,{LEGACY_BACKUP_EXT}" required>
   <label>Passphrase <span class="note">if encrypted</span></label>
   <input type="password" name="passphrase" placeholder="Leave blank for plain ZIP">
   <div class="note">Overwrites settings, the database, and the encryption key. A snapshot is saved first.</div>
-  <button type="submit" class="danger">Restore</button>{marker("restore")}
+  <button type="submit" class="danger">Restore</button>{c.marker("restore")}
 </form>
 """
 
-    topbar = f"""<div class="topbar">
+
+_FORMS = {
+    "seerr": _form_seerr, "plex": _form_plex, "tautulli": _form_tautulli,
+    "sabnzbd": _form_sabnzbd, "telegram": _form_telegram,
+    "autofix": _form_autofix, "password": _form_password,
+    "backup": _form_backup,
+}
+
+
+def _topbar(csrf: str) -> str:
+    return f"""<div class="topbar">
   <span class="version">Usher v{_esc(USHER_VERSION)}</span>
   <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch theme"></button>
   <form method="POST" action="/admin/logout" class="logout-form">{csrf}
     <button type="submit" class="logout">Log out</button>
   </form>
 </div>"""
-    return _page("Admin", f"""
-<div class="tabs">
-  <input type="radio" name="tab" id="tab-telegram"{chk('telegram')}>
-  <input type="radio" name="tab" id="tab-seerr"{chk('seerr')}>
-  <input type="radio" name="tab" id="tab-autofix"{chk('autofix')}>
-  <input type="radio" name="tab" id="tab-sabnzbd"{chk('sabnzbd')}>
-  <input type="radio" name="tab" id="tab-tautulli"{chk('tautulli')}>
-  <input type="radio" name="tab" id="tab-plex"{chk('plex')}>
-  <input type="radio" name="tab" id="tab-webhook"{chk('webhook')}>
-  <input type="radio" name="tab" id="tab-account"{chk('account')}>
-  <div class="tab-labels">
-    <label for="tab-telegram">Telegram</label>
-    <label for="tab-seerr">Seerr</label>
-    <label for="tab-autofix">Auto-fix</label>
-    <label for="tab-sabnzbd">SABnzbd</label>
-    <label for="tab-tautulli">Tautulli</label>
-    <label for="tab-plex">Plex</label>
-    <label for="tab-webhook">Webhook</label>
-    <label for="tab-account">Account</label>
-  </div>
-  <div class="tab-contents">
-    <div class="tab-content tab-c-telegram">{telegram_form}</div>
-    <div class="tab-content tab-c-seerr">{seerr_form}</div>
-    <div class="tab-content tab-c-autofix">{autofix_form}</div>
-    <div class="tab-content tab-c-sabnzbd">{sabnzbd_form}</div>
-    <div class="tab-content tab-c-tautulli">{tautulli_form}</div>
-    <div class="tab-content tab-c-plex">{plex_form}</div>
-    <div class="tab-content tab-c-webhook">{webhook_form}</div>
-    <div class="tab-content tab-c-account">{account_section}</div>
-  </div>
-</div>
-""", header_actions=topbar)
+
+
+def _overview_page(s: Settings, *, csrf_token: str = "") -> str:
+    """The panel's home: three lists, one row per topic, each row a link."""
+    sections = []
+    for group, label in GROUPS:
+        rows = []
+        for t in TOPICS:
+            if t.group != group:
+                continue
+            text, level = _topic_status(t.key, s)
+            req = '<span class="req">Required</span>' if t.required else ""
+            rows.append(
+                f'<a class="row" href="/admin/{t.key}">'
+                f'<span class="row-main"><span class="row-name">{_esc(t.title)}'
+                f'{req}</span><span class="row-desc">{_esc(t.blurb)}</span></span>'
+                f'<span class="row-status st-{level}"><span class="dot" '
+                f'aria-hidden="true"></span>{_esc(text)}</span>'
+                f'<span class="chev" aria-hidden="true"></span></a>')
+        sections.append(
+            f'<section><h2 class="group-label">{_esc(label)}</h2>'
+            f'<div class="list">{"".join(rows)}</div></section>')
+    return _page("Settings", f"""
+<h1>Settings</h1>
+<p class="lede">Choose anything to change it. Each page has its own Test and Save.</p>
+{"".join(sections)}
+""", header_actions=_topbar(_csrf_input(csrf_token)))
+
+
+def _topic_page(
+    topic: str,
+    s: Settings,
+    *,
+    message: str = "",
+    error: str = "",
+    webhook_url: str = "",
+    marker_target: str = "",
+    csrf_token: str = "",
+    form=None,
+) -> str:
+    """One topic's page: a Back link, the heading, a lede and the form card.
+    The saved or error marker sits beside the Save button of marker_target
+    (the topic itself unless a page holds two forms)."""
+    t = TOPIC_BY_KEY[topic]
+    target = marker_target or topic
+    csrf = _csrf_input(csrf_token)
+
+    def marker(name: str) -> str:
+        if target != name:
+            return ""
+        if error:
+            return f'<span class="saved-marker err">✗ {_esc(error)}</span>'
+        if message:
+            return f'<span class="saved-marker ok">✓ {_esc(message)}</span>'
+        return ""
+
+    card = _FORMS[topic](_Ctx(s, _Vals(s, form), csrf, marker, webhook_url))
+    return _page(t.title, f"""
+<a class="back" href="/admin">&larr; Back to Settings</a>
+<h1>{_esc(t.title)}</h1>
+<p class="lede">{_esc(t.lede)}</p>
+{card}
+""", header_actions=_topbar(csrf))
 
 
 def _webhook_url_from_request(request: web.Request) -> str:
@@ -1598,32 +1758,68 @@ async def logout(request: web.Request) -> web.Response:
     raise resp
 
 
+def _topic_response(
+    request: web.Request,
+    topic: str,
+    *,
+    message: str = "",
+    error: str = "",
+    status: int = 200,
+    form=None,
+    marker_target: str = "",
+    csrf_token: Optional[str] = None,
+    headers: Optional[dict] = None,
+) -> web.Response:
+    """Render one topic page. form is the posted form after a failed save, so
+    the page keeps what the Admin typed."""
+    s = request.app["settings_store"].settings
+    return web.Response(
+        text=_topic_page(
+            topic, s, message=message, error=error,
+            webhook_url=_webhook_url_from_request(request),
+            marker_target=marker_target, form=form,
+            csrf_token=csrf_token or csrf_for_request(request)),
+        content_type="text/html", status=status, headers=headers)
+
+
+def _topic_error(request: web.Request, topic: str, error: str, form=None,
+                 status: int = 400, marker_target: str = "") -> web.Response:
+    return _topic_response(request, topic, error=error, form=form,
+                           status=status, marker_target=marker_target)
+
+
 async def admin_get(request: web.Request) -> web.Response:
+    # Old tab links open the page that now holds the tab's form.
+    old_page = OLD_TAB_PAGES.get(request.query.get("tab", ""))
+    if old_page:
+        raise web.HTTPFound(f"/admin/{old_page}")
     store: SettingsStore = request.app["settings_store"]
-    active_tab = request.query.get("tab", "telegram")
     csrf = csrf_for_request(request)
     resp = web.Response(
-        text=_settings_page(
-            store.settings,
-            active_tab=active_tab,
-            webhook_url=_webhook_url_from_request(request),
-            csrf_token=csrf,
-        ),
-        content_type="text/html",
-    )
+        text=_overview_page(store.settings, csrf_token=csrf),
+        content_type="text/html")
     attach_csrf_cookie(resp, csrf, secure=request_is_secure(request))
     return resp
+
+
+def _make_topic_get(topic: str):
+    async def topic_get(request: web.Request) -> web.Response:
+        csrf = csrf_for_request(request)
+        resp = _topic_response(request, topic, csrf_token=csrf)
+        attach_csrf_cookie(resp, csrf, secure=request_is_secure(request))
+        return resp
+    return topic_get
 
 
 async def _save_and_render(
     request: web.Request,
     *,
-    active_tab: str,
+    topic: str,
     success_msg: str = "Saved.",
     error: str = "",
     skip_hot_reload: bool = False,
 ) -> web.Response:
-    """Common epilogue: persist, trigger hot reload, render the current tab."""
+    """Common epilogue: persist, trigger hot reload, render the topic page."""
     store: SettingsStore = request.app["settings_store"]
     if not await store.save_async():
         # A restore froze saves between the restart-pending check and now:
@@ -1641,16 +1837,8 @@ async def _save_and_render(
                 logger.exception("Hot reload failed")
                 err = f"Saved, but hot reload failed: {exc}. Restart the container."
     csrf = csrf_for_request(request)
-    resp = web.Response(
-        text=_settings_page(
-            store.settings,
-            message=msg, error=err,
-            active_tab=active_tab,
-            webhook_url=_webhook_url_from_request(request),
-            csrf_token=csrf,
-        ),
-        content_type="text/html",
-    )
+    resp = _topic_response(request, topic, message=msg, error=err,
+                           csrf_token=csrf)
     attach_csrf_cookie(resp, csrf, secure=request_is_secure(request))
     return resp
 
@@ -1678,43 +1866,22 @@ async def telegram_post(request: web.Request) -> web.Response:
     admin_tg_raw = (form.get("admin_telegram_id") or "").strip()
     token_err = validate_bot_token(token) if token else None
     if token_err:
-        return web.Response(
-            text=_settings_page(s, error=token_err,
-                                active_tab="telegram",
-                                webhook_url=_webhook_url_from_request(request),
-                                csrf_token=csrf_for_request(request)),
-            content_type="text/html", status=400,
-        )
+        return _topic_error(request, "telegram", token_err, form)
     if not token:
-        return web.Response(
-            text=_settings_page(s, error="Bot token is required.",
-                                active_tab="telegram",
-                                webhook_url=_webhook_url_from_request(request),
-                                csrf_token=csrf_for_request(request)),
-            content_type="text/html", status=400,
-        )
+        return _topic_error(request, "telegram", "Bot token is required.", form)
     try:
         admin_tg = int(admin_tg_raw)
         if admin_tg <= 0:
             raise ValueError
     except ValueError:
-        return web.Response(
-            text=_settings_page(s, error="Admin Telegram User ID must be a positive integer.",
-                                active_tab="telegram",
-                                webhook_url=_webhook_url_from_request(request),
-                                csrf_token=csrf_for_request(request)),
-            content_type="text/html", status=400,
-        )
+        return _topic_error(
+            request, "telegram",
+            "Admin Telegram User ID must be a positive integer.", form)
     public_url = (form.get("usher_public_url") or "").strip()
     url_err = validate_public_url(public_url)
     if url_err:
-        return web.Response(
-            text=_settings_page(s, error=f"Usher Admin UI URL: {url_err}",
-                                active_tab="telegram",
-                                webhook_url=_webhook_url_from_request(request),
-                                csrf_token=csrf_for_request(request)),
-            content_type="text/html", status=400,
-        )
+        return _topic_error(request, "telegram",
+                            f"Usher Admin UI URL: {url_err}", form)
     thresholds = {}
     for name, label, top in (("low_disk_percent", "Low disk percent", 100),
                              ("low_disk_gb", "Low disk GB", None),
@@ -1731,14 +1898,9 @@ async def telegram_post(request: web.Request) -> web.Response:
                 raise ValueError
         except ValueError:
             bound = f" from {low} to {top}" if top is not None else ""
-            return web.Response(
-                text=_settings_page(
-                    s, error=f"{label} must be a whole number{bound}.",
-                    active_tab="telegram",
-                    webhook_url=_webhook_url_from_request(request),
-                    csrf_token=csrf_for_request(request)),
-                content_type="text/html", status=400,
-            )
+            return _topic_error(
+                request, "telegram",
+                f"{label} must be a whole number{bound}.", form)
         thresholds[name] = v
     s.telegram_bot_token = token
     s.admin_telegram_id = admin_tg
@@ -1751,20 +1913,18 @@ async def telegram_post(request: web.Request) -> web.Response:
     s.auto_retry_failed = form.get("auto_retry_failed") is not None
     for flag in ("alarm_health", "alarm_disk", "alarm_plex", "alarm_stuck"):
         setattr(s, flag, form.get(flag) is not None)
-    for flag in ("tg_notify_requester", "tg_notify_admin_requests",
-                 "tg_notify_admin_failed", "tg_notify_issues",
-                 "tg_notify_subscriptions", "tg_notify_follows",
-                 "tg_notify_digest"):
+    for flag in _NOTIFY_FLAGS:
         setattr(s, flag, form.get(flag) is not None)
     restart_needed = (token != _orig_token) or (admin_tg != _orig_admin)
     return await _save_and_render(
-        request, active_tab="telegram",
+        request, topic="telegram",
         success_msg=("Saved. Container restarting in ~2s to apply the new Telegram identity."
                      if restart_needed else "Saved."),
     )
 
 
 async def seerr_post(request: web.Request) -> web.Response:
+    """The Seerr page: the connection plus the webhook secret, one Save."""
     store: SettingsStore = request.app["settings_store"]
     form = await request.post()
     csrf_resp = _csrf_check_or_403(request, form)
@@ -1779,17 +1939,16 @@ async def seerr_post(request: web.Request) -> web.Response:
         value = (form.get(field_name) or "").strip()
         url_err = validate_public_url(value) if value else None
         if url_err:
-            return web.Response(
-                text=_settings_page(s, error=f"{label}: {url_err}",
-                                    active_tab="seerr",
-                                    webhook_url=_webhook_url_from_request(request),
-                                    csrf_token=csrf_for_request(request)),
-                content_type="text/html", status=400,
-            )
+            return _topic_error(request, "seerr", f"{label}: {url_err}", form)
+    secret = _form_secret(form, "webhook_secret", s.webhook_secret)
+    if not secret:
+        return _topic_error(request, "seerr",
+                            "Webhook secret cannot be empty.", form)
     s.seerr_url = (form.get("seerr_url") or "").strip()
     s.seerr_api_key = _form_secret(form, "seerr_api_key", s.seerr_api_key)
     s.seerr_public_url = (form.get("seerr_public_url") or "").strip()
-    return await _save_and_render(request, active_tab="seerr")
+    s.webhook_secret = secret
+    return await _save_and_render(request, topic="seerr")
 
 
 async def autofix_post(request: web.Request) -> web.Response:
@@ -1804,13 +1963,7 @@ async def autofix_post(request: web.Request) -> web.Response:
         value = (form.get(field_name) or "").strip()
         url_err = validate_public_url(value) if value else None
         if url_err:
-            return web.Response(
-                text=_settings_page(s, error=f"{label}: {url_err}",
-                                    active_tab="autofix",
-                                    webhook_url=_webhook_url_from_request(request),
-                                    csrf_token=csrf_for_request(request)),
-                content_type="text/html", status=400,
-            )
+            return _topic_error(request, "autofix", f"{label}: {url_err}", form)
     # Follow-up ages: a field not sent keeps the saved value.
     ages: dict[str, int] = {}
     for name, label in (("followup_delay_days", "Follow-up delay"),
@@ -1823,23 +1976,29 @@ async def autofix_post(request: web.Request) -> web.Response:
             if ages[name] < 1:
                 raise ValueError
         except ValueError:
-            return web.Response(
-                text=_settings_page(s, error=f"{label} must be a whole "
-                                    "number of days, at least 1.",
-                                    active_tab="autofix",
-                                    webhook_url=_webhook_url_from_request(request),
-                                    csrf_token=csrf_for_request(request)),
-                content_type="text/html", status=400,
-            )
+            return _topic_error(
+                request, "autofix",
+                f"{label} must be a whole number of days, at least 1.", form)
     if ages["autoclose_days"] <= ages["followup_delay_days"]:
-        return web.Response(
-            text=_settings_page(s, error="Auto-close age must be greater "
-                                "than the Follow-up delay.",
-                                active_tab="autofix",
-                                webhook_url=_webhook_url_from_request(request),
-                                csrf_token=csrf_for_request(request)),
-            content_type="text/html", status=400,
-        )
+        return _topic_error(
+            request, "autofix",
+            "Auto-close age must be greater than the Follow-up delay.", form)
+    unlimited = form.get("daily_autofix_unlimited") is not None
+    limit_raw = (form.get("daily_autofix_limit") or "").strip()
+    try:
+        limit = int(limit_raw)
+        if limit < 1:
+            raise ValueError
+    except ValueError:
+        # When unlimited, the numeric box is readonly and just being retained;
+        # a missing/odd value shouldn't block the save -- keep the prior limit
+        # (or the default) so it's there if unlimited is turned back off.
+        if unlimited:
+            limit = s.daily_autofix_limit or DEFAULT_DAILY_AUTOFIX_LIMIT
+        else:
+            return _topic_error(
+                request, "autofix",
+                "Per-user daily limit must be a positive integer.", form)
     s.followup_delay_days = ages["followup_delay_days"]
     s.autoclose_days = ages["autoclose_days"]
     s.ticket_followups_enabled = form.get("ticket_followups_enabled") is not None
@@ -1859,31 +2018,11 @@ async def autofix_post(request: web.Request) -> web.Response:
     # un-check later restores exactly the IDs that were entered.
     s.allowed_autofix_telegram_ids = parsed_ids
     s.autofix_allow_all = form.get("autofix_allow_all") is not None
-    unlimited = form.get("daily_autofix_unlimited") is not None
     s.daily_autofix_unlimited = unlimited
     s.autofix_blocklist_on_repeat = (
         form.get("autofix_blocklist_on_repeat") is not None)
-    limit_raw = (form.get("daily_autofix_limit") or "").strip()
-    try:
-        limit = int(limit_raw)
-        if limit < 1:
-            raise ValueError
-    except ValueError:
-        # When unlimited, the numeric box is readonly and just being retained;
-        # a missing/odd value shouldn't block the save -- keep the prior limit
-        # (or the default) so it's there if unlimited is turned back off.
-        if unlimited:
-            limit = s.daily_autofix_limit or DEFAULT_DAILY_AUTOFIX_LIMIT
-        else:
-            return web.Response(
-                text=_settings_page(s, error="Per-user daily limit must be a positive integer.",
-                                    active_tab="autofix",
-                                    webhook_url=_webhook_url_from_request(request),
-                                    csrf_token=csrf_for_request(request)),
-                content_type="text/html", status=400,
-            )
     s.daily_autofix_limit = limit
-    return await _save_and_render(request, active_tab="autofix")
+    return await _save_and_render(request, topic="autofix")
 
 
 async def tautulli_post(request: web.Request) -> web.Response:
@@ -1893,31 +2032,24 @@ async def tautulli_post(request: web.Request) -> web.Response:
     if csrf_resp is not None:
         return csrf_resp
     s = store.settings
-
-    def _fail(msg: str) -> web.Response:
-        return web.Response(
-            text=_settings_page(s, error=msg, active_tab="tautulli",
-                                webhook_url=_webhook_url_from_request(request),
-                                csrf_token=csrf_for_request(request)),
-            content_type="text/html", status=400,
-        )
-
     value = (form.get("tautulli_url") or "").strip()
     url_err = validate_public_url(value) if value else None
     if url_err:
-        return _fail(f"Tautulli URL: {url_err}")
+        return _topic_error(request, "tautulli", f"Tautulli URL: {url_err}", form)
     days_raw = (form.get("inactive_share_days") or "").strip()
     try:
         days = int(days_raw)
         if days < 1:
             raise ValueError
     except ValueError:
-        return _fail("Inactive Share days must be a positive integer.")
+        return _topic_error(
+            request, "tautulli",
+            "Inactive Share days must be a positive integer.", form)
     s.tautulli_url = value
     s.tautulli_api_key = _form_secret(
         form, "tautulli_api_key", s.tautulli_api_key, clearable=True)
     s.inactive_share_days = days
-    return await _save_and_render(request, active_tab="tautulli")
+    return await _save_and_render(request, topic="tautulli")
 
 
 async def plex_post(request: web.Request) -> web.Response:
@@ -1930,16 +2062,12 @@ async def plex_post(request: web.Request) -> web.Response:
     value = (form.get("plex_server_url") or "").strip()
     url_err = validate_public_url(value) if value else None
     if url_err:
-        return web.Response(
-            text=_settings_page(s, error=f"Plex server address: {url_err}",
-                                active_tab="plex",
-                                webhook_url=_webhook_url_from_request(request),
-                                csrf_token=csrf_for_request(request)),
-            content_type="text/html", status=400)
+        return _topic_error(request, "plex",
+                            f"Plex server address: {url_err}", form)
     s.plex_server_url = value
     s.plex_server_token = _form_secret(
         form, "plex_server_token", s.plex_server_token, clearable=True)
-    return await _save_and_render(request, active_tab="plex")
+    return await _save_and_render(request, topic="plex")
 
 
 async def sabnzbd_post(request: web.Request) -> web.Response:
@@ -1952,39 +2080,13 @@ async def sabnzbd_post(request: web.Request) -> web.Response:
     value = (form.get("sabnzbd_url") or "").strip()
     url_err = validate_public_url(value) if value else None
     if url_err:
-        return web.Response(
-            text=_settings_page(s, error=f"SABnzbd URL: {url_err}",
-                                active_tab="sabnzbd",
-                                webhook_url=_webhook_url_from_request(request),
-                                csrf_token=csrf_for_request(request)),
-            content_type="text/html", status=400,
-        )
+        return _topic_error(request, "sabnzbd", f"SABnzbd URL: {url_err}", form)
     s.sabnzbd_url = value
     s.sabnzbd_api_key = _form_secret(
         form, "sabnzbd_api_key", s.sabnzbd_api_key, clearable=True)
     boost = (form.get("sabnzbd_boost") or "off").strip()
     s.sabnzbd_boost = boost if boost in ("off", "high", "force") else "off"
-    return await _save_and_render(request, active_tab="sabnzbd")
-
-
-async def webhook_post(request: web.Request) -> web.Response:
-    store: SettingsStore = request.app["settings_store"]
-    form = await request.post()
-    csrf_resp = _csrf_check_or_403(request, form)
-    if csrf_resp is not None:
-        return csrf_resp
-    s = store.settings
-    secret = _form_secret(form, "webhook_secret", s.webhook_secret)
-    if not secret:
-        return web.Response(
-            text=_settings_page(s, error="Webhook secret cannot be empty.",
-                                active_tab="webhook",
-                                webhook_url=_webhook_url_from_request(request),
-                                csrf_token=csrf_for_request(request)),
-            content_type="text/html", status=400,
-        )
-    s.webhook_secret = secret
-    return await _save_and_render(request, active_tab="webhook")
+    return await _save_and_render(request, topic="sabnzbd")
 
 
 async def change_password(request: web.Request) -> web.Response:
@@ -2013,44 +2115,24 @@ async def _change_password_attempt(request: web.Request, form) -> web.Response:
     session_key = (request.cookies.get(SESSION_COOKIE) or "-").rsplit(".", 1)[-1]
     locked = _password_change_throttle.is_locked(session_key)
     if locked is not None:
-        return web.Response(
-            text=_settings_page(
-                store.settings,
-                error=f"Too many wrong current passwords. Try again in {int(locked)}s.",
-                active_tab="account",
-                webhook_url=_webhook_url_from_request(request),
-                csrf_token=csrf_for_request(request)),
-            content_type="text/html", status=429,
-            headers={"Retry-After": str(int(locked))})
+        return _topic_response(
+            request, "password",
+            error=f"Too many wrong current passwords. Try again in {int(locked)}s.",
+            status=429, headers={"Retry-After": str(int(locked))})
     # PBKDF2 off the event loop, as login does: two 600k-iteration runs on
     # the loop would stall the bot and the webhook receiver.
     if not await asyncio.to_thread(verify_password, current, admin.password_hash):
         _password_change_throttle.record_failure(session_key)
         audit("password_change_fail", user=user, ip=client_ip(request))
-        return web.Response(
-            text=_settings_page(store.settings, error="Current password is incorrect.",
-                                active_tab="account",
-                                webhook_url=_webhook_url_from_request(request),
-                                csrf_token=csrf_for_request(request)),
-            content_type="text/html", status=400,
-        )
+        return _topic_error(request, "password", "Current password is incorrect.")
     if not is_utf8_encodable(new):
-        return web.Response(
-            text=_settings_page(store.settings,
-                                error="New password has characters that cannot be stored.",
-                                active_tab="account",
-                                webhook_url=_webhook_url_from_request(request),
-                                csrf_token=csrf_for_request(request)),
-            content_type="text/html", status=400,
-        )
+        return _topic_error(
+            request, "password",
+            "New password has characters that cannot be stored.")
     if len(new) < ADMIN_PASSWORD_MIN_CHARS or new != confirm:
-        return web.Response(
-            text=_settings_page(store.settings, error=f"New password must be >= {ADMIN_PASSWORD_MIN_CHARS} chars and match confirm.",
-                                active_tab="account",
-                                webhook_url=_webhook_url_from_request(request),
-                                csrf_token=csrf_for_request(request)),
-            content_type="text/html", status=400,
-        )
+        return _topic_error(
+            request, "password",
+            f"New password must be >= {ADMIN_PASSWORD_MIN_CHARS} chars and match confirm.")
     _password_change_throttle.record_success(session_key)
     new_hash = await asyncio.to_thread(hash_password, new)
     # A restore can land while the hash runs; saving now would
@@ -2079,14 +2161,10 @@ async def _change_password_attempt(request: web.Request, form) -> web.Response:
                                   admin.username, admin.password_version)
     new_binding = cookie.rsplit(".", 1)[-1]
     new_csrf = generate_csrf_token(request.app["session_secret"], new_binding)
-    resp = web.Response(
-        text=_settings_page(store.settings,
-                            message="Password changed. All other sessions are signed out.",
-                            active_tab="account",
-                            webhook_url=_webhook_url_from_request(request),
-                            csrf_token=new_csrf),
-        content_type="text/html",
-    )
+    resp = _topic_response(
+        request, "password",
+        message="Password changed. All other sessions are signed out.",
+        csrf_token=new_csrf)
     _set_session_cookie(resp, cookie, secure=secure)
     attach_csrf_cookie(resp, new_csrf, secure=secure)
     # The password_version bump also retires this browser's known-device
@@ -2112,14 +2190,7 @@ async def backup_download(request: web.Request) -> web.Response:
     if csrf_resp is not None:
         return csrf_resp
     def _backup_error(message: str, status: int = 400) -> web.Response:
-        return web.Response(
-            text=_settings_page(store.settings, error=message,
-                                active_tab="account",
-                                marker_target="backup",
-                                webhook_url=_webhook_url_from_request(request),
-                                csrf_token=csrf_for_request(request)),
-            content_type="text/html", status=status,
-        )
+        return _topic_error(request, "backup", message, status=status)
 
     passphrase = form.get("passphrase") or ""
     # Server-side gate for the unencrypted download: with an
@@ -2196,15 +2267,8 @@ async def backup_download(request: web.Request) -> web.Response:
 
 
 def _restore_error(request: web.Request, message: str, status: int = 400) -> web.Response:
-    store: SettingsStore = request.app["settings_store"]
-    return web.Response(
-        text=_settings_page(store.settings, error=message,
-                            active_tab="account",
-                            marker_target="restore",
-                            webhook_url=_webhook_url_from_request(request),
-                            csrf_token=csrf_for_request(request)),
-        content_type="text/html", status=status,
-    )
+    return _topic_error(request, "backup", message, status=status,
+                        marker_target="restore")
 
 
 async def restore_upload(request: web.Request) -> web.Response:
@@ -2777,8 +2841,9 @@ def _blocked_by_restart(request: web.Request) -> bool:
     path = request.path
     if path == "/admin/seerr/newplex-warning":
         return True  # GET that auto-saves
-    if request.method == "GET" and path == "/admin":
-        return True  # the settings page itself, with live forms
+    if request.method == "GET" and (
+            path == "/admin" or path.removeprefix("/admin/") in TOPIC_BY_KEY):
+        return True  # the overview and the topic pages, with live forms
     return (request.method == "POST" and path not in _READ_ONLY_POSTS
             and not path.startswith("/admin/test/"))
 
@@ -2857,13 +2922,14 @@ def attach_webui(
     app.router.add_post("/admin/login", login_post)
     app.router.add_post("/admin/logout", logout)
     app.router.add_get("/admin", admin_get)
+    for topic in TOPICS:
+        app.router.add_get(f"/admin/{topic.key}", _make_topic_get(topic.key))
     app.router.add_post("/admin/telegram", telegram_post)
     app.router.add_post("/admin/seerr", seerr_post)
     app.router.add_post("/admin/autofix", autofix_post)
     app.router.add_post("/admin/sabnzbd", sabnzbd_post)
     app.router.add_post("/admin/tautulli", tautulli_post)
     app.router.add_post("/admin/plex", plex_post)
-    app.router.add_post("/admin/webhook", webhook_post)
     app.router.add_post("/admin/test/telegram", test_telegram)
     app.router.add_post("/admin/test/seerr", test_seerr)
     app.router.add_post("/admin/test/autofix", test_autofix)

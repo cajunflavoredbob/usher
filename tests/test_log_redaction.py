@@ -136,8 +136,8 @@ def test_admin_page_notes_a_rejected_token():
     from settings import Settings
     try:
         webui.set_token_rejected(True)
-        assert "Telegram rejected the bot token" in webui._settings_page(Settings())
+        assert "Telegram rejected the bot token" in webui._topic_page("telegram", Settings())
         webui.set_token_rejected(False)
-        assert "Telegram rejected the bot token" not in webui._settings_page(Settings())
+        assert "Telegram rejected the bot token" not in webui._topic_page("telegram", Settings())
     finally:
         webui.set_token_rejected(False)

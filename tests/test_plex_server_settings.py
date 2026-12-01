@@ -99,8 +99,8 @@ async def test_save_refuses_a_bad_address(client):
     assert client.store.settings.plex_server_url == ""
 
 
-async def test_panel_has_a_plex_tab_with_a_test_button(client):
-    html = await (await client.get("/admin", cookies={
+async def test_panel_has_a_plex_page_with_a_test_button(client):
+    html = await (await client.get("/admin/plex", cookies={
         webui.SESSION_COOKIE: _SESSION, "usher_csrf": CSRF})).text()
     assert 'data-test="plex"' in html
     assert 'name="plex_server_token"' in html

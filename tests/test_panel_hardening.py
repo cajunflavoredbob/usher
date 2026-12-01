@@ -214,7 +214,7 @@ def test_csrf_compare_rejects_non_ascii_without_raising():
 def test_zero_disk_thresholds_render_as_zero():
     from settings import Settings
     s = Settings(low_disk_percent=0, low_disk_gb=0)
-    page = webui._settings_page(s, webhook_url="http://x/webhook/seerr",
+    page = webui._topic_page("telegram", s, webhook_url="http://x/webhook/seerr",
                                 csrf_token="t")
     assert 'name="low_disk_percent" value="0"' in page
     assert 'name="low_disk_gb" value="0"' in page
