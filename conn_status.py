@@ -8,7 +8,9 @@ longer matches the saved URL and key is stale: the panel then reads "Not
 tested since the change" instead of vouching for settings it never tested.
 
 The fingerprint is a hash, and the detail line has the key (4 or more
-characters), web addresses and host:port strings taken out before it is stored.
+characters) taken out before it is stored, and a failed Test's line also its
+addresses (web addresses, host:port strings, IP addresses and dotted host
+names).
 """
 from __future__ import annotations
 
@@ -24,8 +26,26 @@ SOURCES = ("admin", "daily")
 DETAIL_MAX = 200
 
 _URL = re.compile(r"https?://\S+")
-# A host with a port and no scheme ("radarr.lan:7878/api?k=...").
-_HOST_PORT = re.compile(r"[\w.-]+:\d{2,5}\S*")
+# A host with a port and no scheme ("radarr.lan:7878/api?k=..."). Only a
+# host holding a letter or a dot counts (see _host_port), so a time
+# ("08:12:30") is not taken for one. _HOST_PORT, _IPV4, _HOST and the bare
+# IPv6 form start only at the start of a token (the look-behinds) and the
+# bracketed IPv6 form at a "[", which keeps a long unbroken token from making
+# the search slow.
+_HOST_PORT = re.compile(r"(?<![\w.-])([\w.-]+):\d{2,5}\S*")
+# An IPv6 address in brackets, with or without a port and path
+# ("[fd00::1]:8080/api"), or bare with a "::" in it ("fd00::1",
+# "::ffff:192.0.2.1"). A bare one with no "::" is left: it cannot be told
+# from a time like "08:12:30".
+_IPV6 = re.compile(r"\[[0-9A-Fa-f:.%\w]*:[0-9A-Fa-f:.%\w]*\](?::\d{1,5})?\S*"
+                   r"|(?<![\w:])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4})*::"
+                   r"(?:[0-9A-Fa-f:]|\.(?=\d))*(?![\w:])")
+# A bare IPv4 address ("192.0.2.10"), also at the end of a sentence.
+_IPV4 = re.compile(r"(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?!\w|\.\w)")
+# A dotted host name whose last part starts with a letter ("radarr.home.lan"),
+# so version numbers ("v5.14.0") stay. A one-word host ("radarr") cannot be
+# told from a word and is left.
+_HOST = re.compile(r"(?<![\w.-])(?:[A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]*(?![\w-])")
 # A shorter secret would make a replace mangle ordinary words.
 _MIN_SECRET = 4
 
@@ -37,14 +57,33 @@ def fingerprint(url: str, secret: str) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def redact(detail: str, secret: str = "") -> str:
-    """The detail line with the key (4 or more characters), web addresses and host:port strings taken out, capped."""
+def _host_port(m: re.Match) -> str:
+    host = m.group(1)
+    if any(c.isalpha() or c == "." for c in host):
+        return "[address]"
+    return m.group(0)
+
+
+def redact(detail: str, secret: str = "", *, addresses: bool = True) -> str:
+    """The detail line with the key (4 or more characters) taken out, capped.
+    With addresses (a failed Test's line, which may quote what it tried to
+    reach), web addresses, host:port strings, IPv4 addresses, dotted host
+    names and IPv6 addresses (in brackets, or bare with a "::") are taken out
+    too. A passed Test's line is Usher's own wording (a version, a server
+    name, Library names), so it keeps names like "TV.Shows" whole."""
     text = str(detail or "")
     if len(secret) >= _MIN_SECRET:
         for form in (secret, quote(secret, safe=""), quote_plus(secret)):
             text = text.replace(form, "***")
-    text = _URL.sub("[address]", text)
-    text = _HOST_PORT.sub("[address]", text)
+    if addresses:
+        # Order matters: whole URLs first, then IPv6 (its colons would read
+        # as host:port), then host:port before the bare IPv4 and host names
+        # it would otherwise leave a port behind.
+        text = _URL.sub("[address]", text)
+        text = _IPV6.sub("[address]", text)
+        text = _HOST_PORT.sub(_host_port, text)
+        text = _IPV4.sub("[address]", text)
+        text = _HOST.sub("[address]", text)
     return text[:DETAIL_MAX]
 
 
@@ -60,7 +99,7 @@ def record(results: dict, key: str, *, url: str, secret: str, ok: bool,
         return False
     results[key] = {
         "ok": bool(ok),
-        "detail": redact(detail, secret),
+        "detail": redact(detail, secret, addresses=not ok),
         "at": int(time.time() if now is None else now),
         "source": source,
         "fingerprint": fingerprint(url, secret),
@@ -85,7 +124,8 @@ def clean(raw) -> dict:
         source = item.get("source")
         out[key] = {
             "ok": item["ok"],
-            "detail": redact(item.get("detail") or ""),
+            "detail": redact(item.get("detail") or "",
+                             addresses=not item["ok"]),
             "at": at,
             "source": source if source in SOURCES else "admin",
             "fingerprint": fp,

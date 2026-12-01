@@ -3089,10 +3089,29 @@ _PING_LABEL = {"seerr": "Seerr", "radarr": "Radarr", "sonarr": "Sonarr",
 _PING_VERSION_PREFIX = {"seerr": "v", "radarr": "v", "sonarr": "v"}
 
 
+# One Test's whole budget. The clients retry a failed call (10 seconds a
+# phase, with backoff), which for a host that never answers adds up to about
+# 40 to 45 seconds; a save waits for its Test, so the Test stops here and says the
+# service did not answer.
+PING_DEADLINE_S = 20.0
+
+
 async def _ping_connection(key: str, url: str, secret: str) -> tuple[bool, str]:
     """Reach one connection with this URL and key: (passed, detail line).
     The one place a Test happens, so the Test button, a save and the later
-    daily check say the same thing. The detail never holds the key."""
+    daily check say the same thing. The detail never holds the key. Stops
+    after PING_DEADLINE_S."""
+    try:
+        return await asyncio.wait_for(_ping_once(key, url, secret),
+                                      PING_DEADLINE_S)
+    except asyncio.TimeoutError:
+        name = "The Plex server" if key == "plex" else _PING_LABEL[key]
+        return False, (f"{name} did not answer within {PING_DEADLINE_S:g} "
+                       "seconds. Check it is running and the address is right.")
+
+
+async def _ping_once(key: str, url: str, secret: str) -> tuple[bool, str]:
+    """The Test itself, with no deadline of its own (see _ping_connection)."""
     if key == "plex":
         return await _ping_plex(url, secret)
     client = _make_client(key, url, secret)

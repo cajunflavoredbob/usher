@@ -229,6 +229,47 @@ async def test_no_secret_or_address_is_stored_in_the_detail(client, monkeypatch)
     assert text.count(KEY) == 1   # the saved key field only, never the result
 
 
+@pytest.mark.parametrize("raw, want", [
+    ("no route to 192.0.2.10", "no route to [address]"),
+    ("cannot resolve radarr.home.lan", "cannot resolve [address]"),
+    ("refused by [fd00::1]:8080/api", "refused by [address]"),
+    ("refused by [fd00::1]", "refused by [address]"),
+    ("refused by fd00::1", "refused by [address]"),
+    ("refused by 2001:db8::7", "refused by [address]"),
+    ("Could not reach 192.0.2.10.", "Could not reach [address]."),
+    ("dns fail for ::ffff:192.0.2.1", "dns fail for [address]"),
+])
+def test_bare_addresses_are_taken_out(raw, want):
+    assert conn_status.redact(raw) == want
+
+
+def test_a_passed_tests_line_keeps_dotted_names():
+    results = {}
+    line = "Connected to home.server. Libraries: Movies, TV.Shows, 4K.Movies"
+    conn_status.record(results, "plex", url=URL, secret=KEY, ok=True,
+                       detail=line)
+    assert results["plex"]["detail"] == line
+    assert conn_status.clean(results)["plex"]["detail"] == line
+
+
+def test_a_long_unbroken_token_is_redacted_quickly():
+    start = time.monotonic()
+    conn_status.redact("a" * 5000 + " " + "1" * 5000 + " " + "a." * 2500)
+    assert time.monotonic() - start < 1
+
+
+@pytest.mark.parametrize("text", [
+    "Connected (Seerr v2.7.3)",
+    "Connected (SABnzbd 4.3.2)",
+    "Connected (Radarr v5.14.0.9383)",
+    "HTTP 503 at 08:12:30",
+    "Connected to the Plex server. Libraries: Movies, TV Shows",
+    "[address]",
+])
+def test_redaction_leaves_versions_times_and_plain_text_alone(text):
+    assert conn_status.redact(text) == text
+
+
 # Recorded on a save
 
 @pytest.mark.real_test_on_save

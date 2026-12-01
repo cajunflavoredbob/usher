@@ -137,6 +137,18 @@ def test_validate_public_url_rejects(url):
 # --- SettingsStore round-trip ---
 
 
+def test_the_generated_webhook_secret_warning_names_the_seerr_page(
+        tmp_settings_path: Path, monkeypatch, caplog):
+    import logging
+    monkeypatch.delenv("USHER_WEBHOOK_SECRET", raising=False)
+    with caplog.at_level(logging.WARNING, logger="usher"):
+        SettingsStore(tmp_settings_path)
+    text = " ".join(r.getMessage() for r in caplog.records
+                    if "webhook_secret" in r.getMessage())
+    assert "/admin/seerr" in text
+    assert "Webhook tab" not in text
+
+
 def test_store_seeds_and_persists_webhook_secret(tmp_settings_path: Path, monkeypatch):
     # Ensure no env webhook secret leaks in.
     monkeypatch.delenv("USHER_WEBHOOK_SECRET", raising=False)

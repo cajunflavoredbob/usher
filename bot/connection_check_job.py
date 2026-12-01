@@ -4,8 +4,9 @@ Once a day, shortly after startup first, Usher runs the Test for every
 connection that is set up, with the saved URL and key, and remembers each
 result as from the daily check (the overview says so). It sends no message:
 the service alarms already cover service health. A connection with no URL or
-no key is skipped. One pass runs at a time, and each Test is cut off after
-TEST_TIMEOUT_S so one slow service cannot stall the rest."""
+no key is skipped. One pass runs at a time, and each Test stops at its own
+deadline (webui.PING_DEADLINE_S, with TEST_TIMEOUT_S as a backstop) so one
+slow service cannot stall the rest."""
 from __future__ import annotations
 
 import asyncio
@@ -20,9 +21,9 @@ logger = logging.getLogger("usher")
 
 CONNECTION_CHECK_INTERVAL_S = 24 * 60 * 60
 CONNECTION_CHECK_FIRST_DELAY_S = 120
-# A little over the clients' own 10 second timeout, which a Test may meet
-# more than once (a retry, or Plex's two calls).
-TEST_TIMEOUT_S = 45.0
+# Only a backstop: a Test stops itself at webui.PING_DEADLINE_S and says the
+# service did not answer, so this fires only if a Test hangs past that.
+TEST_TIMEOUT_S = webui.PING_DEADLINE_S + 10.0
 
 # One pass at a time (a process holds one settings store).
 _busy = False
