@@ -114,6 +114,23 @@ class RadarrClient:
                               "skipRedownload": "false"},
                       json={"ids": list(ids)})
 
+    async def get_manual_import(self, download_id: str) -> list:
+        """The app's manual-import preview for one download: the files it
+        found and what it would match them to (and why not, in `rejections`)."""
+        r = await execute(self._client, "GET", "/manualimport",
+                          service=_SERVICE,
+                          params={"downloadId": download_id,
+                                  "filterExistingFiles": "false"})
+        return json_or_raise(r, service=_SERVICE, what="manual import preview",
+                             expect=list) or []
+
+    async def manual_import(self, files: list) -> None:
+        """Send the manual import command for the given files (each with its
+        path and match). The app moves them in as it does for any import."""
+        await execute(self._client, "POST", "/command", service=_SERVICE,
+                      json={"name": "ManualImport", "files": list(files),
+                            "importMode": "auto"})
+
     async def get_queue_progress(self, movie_id: int):
         """Download progress for a movie's queue records, or None when the
         queue holds nothing for it."""

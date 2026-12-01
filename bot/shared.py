@@ -30,6 +30,7 @@ from bot.callback_prefixes import (
     ACCESS_APPROVE,
     ASK_ADMIN,
     STUCK_PING,
+    STUCK_IMPORT,
     STUCK_REMOVE,
     ACCESS_IGNORE,
     FOLLOWUP_ANSWER,
@@ -802,6 +803,7 @@ _GATE_EXEMPT_PREFIXES: Final = frozenset({
     FOLLOW_ADD, FOLLOW_DEL, DIGEST_INFO,
     RQ_REMAINING, RQ_ADMIN_APPROVE, RQ_ADMIN_DECLINE, RQ_ADMIN_RETRY,
     ACCESS_APPROVE, ACCESS_IGNORE, ASK_ADMIN, FOLLOWUP_ANSWER, STUCK_PING,
+    STUCK_IMPORT,
     STUCK_REMOVE,
     SHARE_EXTEND, SHARE_LET_END, SHARE_REMOVE_NOW, SHARE_RETRY,
     SHARE_REMOVE_YES, SHARE_KEEP, SHARE_REMOVE_RETRY,
@@ -922,7 +924,9 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     #    Request. Remove is Admin-only and re-reads the queue and the flagged
     #    row: it removes every record of that downloadId, and only when at
     #    least one is still flagged; otherwise it says the download cleared
-    #    and does nothing.
+    #    and does nothing. Import (stki) sits on the same DM and is checked the
+    #    same way, and also re-reads the preview and imports only when it still
+    #    gives the match the button names.
     #  - History, Reply, Fix and Close sit on Ticket DMs and cards. History is
     #    read-only and Reply only opens a prompt (Seerr decides with the
     #    tapper's own token whether the comment lands); Fix and Close are

@@ -25,7 +25,9 @@ Stuck download DM, at most once per 24 hours per user per Stuck download.
 
 The Admin's DM carries "Remove, block and search again" (see `stuck_remove`):
 one tap removes every queue record of the download, blocklists the release
-and lets the app search again."""
+and lets the app search again. When Usher can propose the match for every
+file (see `propose_match`) it also carries an Import button that names the
+match; the tap re-reads the app's preview and imports those files."""
 from __future__ import annotations
 
 import html
@@ -40,7 +42,7 @@ from telegram import (InlineKeyboardButton, InlineKeyboardMarkup,
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
-from bot.callback_prefixes import STUCK_PING, STUCK_REMOVE
+from bot.callback_prefixes import STUCK_IMPORT, STUCK_PING, STUCK_REMOVE
 from bot.hub import keyboard_callbacks
 from bot.htmlcap import cap_html, clip
 from bot.request_admin import _FAILURE_MARK, _base_text, _link_only
@@ -276,10 +278,12 @@ def remove_data(app: str, download_id: str) -> Optional[str]:
 
 
 async def _send(ctx, text: str, url: str = "", reply_to: Optional[int] = None,
-                remove: Optional[str] = None):
+                remove: Optional[str] = None,
+                importing: Optional[tuple[str, str]] = None):
     """DM the Admin; the Message, or None when the send failed (the next
-    check retries). A button the send rejects is dropped and sent again:
-    first the link, then the remove button."""
+    check retries). `importing` is the Import button's (text, callback_data).
+    A button the send rejects is dropped and sent again: first the link, then
+    the action buttons."""
     try:
         admin_id = ctx.bot_data.get("admin_id")
         if not admin_id:
@@ -290,15 +294,19 @@ async def _send(ctx, text: str, url: str = "", reply_to: Optional[int] = None,
         if reply_to and reply_to > 0:
             kwargs["reply_parameters"] = ReplyParameters(
                 message_id=reply_to, allow_sending_without_reply=True)
-        remove_row = ([InlineKeyboardButton(REMOVE_LABEL, callback_data=remove)]
-                      if remove else None)
+        actions = []
+        if importing:
+            actions.append([InlineKeyboardButton(
+                importing[0], callback_data=importing[1])])
+        if remove:
+            actions.append([InlineKeyboardButton(REMOVE_LABEL,
+                                                 callback_data=remove)])
         attempts = []
         if url:
-            rows = ([remove_row] if remove_row else []) + [
-                [InlineKeyboardButton("Open in the app", url=url)]]
-            attempts.append(InlineKeyboardMarkup(rows))
-        if remove_row:
-            attempts.append(InlineKeyboardMarkup([remove_row]))
+            attempts.append(InlineKeyboardMarkup(
+                actions + [[InlineKeyboardButton("Open in the app", url=url)]]))
+        if actions:
+            attempts.append(InlineKeyboardMarkup(actions))
         attempts.append(None)
     except Exception:
         logger.exception("Stuck download DM could not be built")
@@ -472,9 +480,17 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
         if mid is None:
             text = stuck_text(key[0], row.label, row.who, row.release,
                               entry["records"])
+            importing = None
+            idata = import_data(key[0], key[1])
+            if idata:
+                match = await proposed_match(ctx, key[0], entry["item"], key[1],
+                                             entry["records"])
+                if match:
+                    importing = (match.button, idata)
             sent = await _send(ctx, text,
                                url=_page_url(ctx, key[0], entry["records"]),
-                               remove=remove_data(key[0], key[1]))
+                               remove=remove_data(key[0], key[1]),
+                               importing=importing)
             if sent is None:
                 continue
             got = getattr(sent, "message_id", None)
@@ -676,19 +692,50 @@ async def _removed(client, item_id: int, download_id: str) -> bool:
         return False
 
 
-async def stuck_remove(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """The Admin tapped "Remove, block and search again" on a Stuck download
-    DM: delete every queue record sharing the downloadId in one call (remove
-    from the client, blocklist, search again), then edit the DM with the
-    outcome. A failure keeps the buttons for another try; a download that is
-    no longer flagged is reported as cleared and left alone."""
+# --- The Admin's taps (Remove, block and search again; Import) ---------------
+
+@dataclass
+class _Tap:
+    """What a tap on a Stuck download DM button works with, once the Admin
+    check, the stale-tap checks and the per-media guard have passed."""
+    q: object
+    ctx: object
+    app: str
+    download_id: str
+    row: object
+    client: object
+    records: list           # the queue records sharing the downloadId
+    markup: object          # the tapped DM's keyboard
+    done: object            # the keyboard once it is done: the page link only
+    base: str               # the DM's text without an earlier failure line
+
+    async def edit(self, note: str, keep) -> None:
+        try:
+            await self.q.edit_message_text(
+                f"{self.base}\n\n{note}", parse_mode="HTML",
+                disable_web_page_preview=True, reply_markup=keep)
+        except Exception:
+            logger.exception("Couldn't edit the Stuck download DM")
+
+    async def fail(self, reason: str, verb: str) -> None:
+        # The buttons stay so the Admin can tap again.
+        await self.edit(f"{_FAILURE_MARK}{verb}. {html.escape(reason)}",
+                        self.markup)
+
+
+async def _admin_tap(update: Update, ctx, *, name: str, prefix_label: str,
+                     act) -> None:
+    """The shared front of the Stuck download DM buttons: Admin only, the
+    tapped message must offer the button, one tap at a time per download,
+    a download that is no longer flagged is reported as cleared and left
+    alone, and the per-media guard Fixes use is held while `act` runs."""
     q = update.callback_query
     parts = (q.data or "").split(":", 2)
     if len(parts) != 3 or parts[1] not in ("s", "r") or not parts[2]:
         await q.answer()
         logger.warning("Unparseable callback data: %r", q.data)
         return
-    if not await require_admin(q, ctx, action_label="stuck_remove"):
+    if not await require_admin(q, ctx, action_label=name):
         return
     # Only a tap on a message that really offers this button counts.
     if q.data not in keyboard_callbacks(q.message):
@@ -696,7 +743,7 @@ async def stuck_remove(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         return
     app = {"s": "sonarr", "r": "radarr"}[parts[1]]
     download_id = parts[2]
-    key = f"stkremove:{app}:{download_id}"
+    key = f"{prefix_label}:{app}:{download_id}"
     if not try_begin_action(ctx, key):
         await q.answer("Already working on that.")
         return
@@ -704,68 +751,264 @@ async def stuck_remove(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         # Ack before any network work; the outcome rides the message edit.
         await q.answer()
-        base = _base_text(q.message)
         markup = getattr(q.message, "reply_markup", None)
-        done = _link_only(markup)
-
-        async def edit(note: str, keep) -> None:
-            try:
-                await q.edit_message_text(
-                    f"{base}\n\n{note}", parse_mode="HTML",
-                    disable_web_page_preview=True, reply_markup=keep)
-            except Exception:
-                logger.exception("Couldn't edit the Stuck download DM")
-
-        async def fail(reason: str) -> None:
-            # The buttons stay so the Admin can tap again.
-            await edit(f"{_FAILURE_MARK}remove it. {html.escape(reason)}", markup)
-
+        tap = _Tap(q=q, ctx=ctx, app=app, download_id=download_id, row=None,
+                   client=None, records=[], markup=markup,
+                   done=_link_only(markup), base=_base_text(q.message))
         store = ctx.bot_data["store"]
         row = next((r for r in await store.list_stuck_downloads()
                     if (r.app, r.download_id) == (app, download_id)), None)
         if row is None or row.cleared:
-            await edit("ℹ️ This one already cleared. Nothing was done.", done)
+            await tap.edit("ℹ️ This one already cleared. Nothing was done.",
+                           tap.done)
             return
-        client = ctx.bot_data.get(app)
-        if client is None:
-            await fail(f"{APP_LABELS[app]} isn't set up.")
+        tap.row = row
+        tap.client = ctx.bot_data.get(app)
+        if tap.client is None:
+            await tap.fail(f"{APP_LABELS[app]} isn't set up.", _VERBS[name])
             return
         try:
-            records = [r for r in await client.get_queue_records(row.arr_item_id)
-                       if isinstance(r, dict) and r.get("downloadId") == download_id]
+            tap.records = [
+                r for r in await tap.client.get_queue_records(row.arr_item_id)
+                if isinstance(r, dict) and r.get("downloadId") == download_id]
         except Exception as exc:
-            logger.exception("Stuck download remove: queue read failed")
-            await fail(user_friendly_message(exc, admin=True))
+            logger.exception("Stuck download %s: queue read failed", name)
+            await tap.fail(user_friendly_message(exc, admin=True), _VERBS[name])
             return
-        if not any(is_flagged(r) for r in records):
-            await edit("ℹ️ This one already cleared. Nothing was done.", done)
+        if not any(is_flagged(r) for r in tap.records):
+            await tap.edit("ℹ️ This one already cleared. Nothing was done.",
+                           tap.done)
             return
-        media_key = await _guard_key(ctx, store, row, records)
+        media_key = await _guard_key(ctx, store, row, tap.records)
         if not try_begin_action(ctx, media_key):
             media_key = None
-            await edit(f"⏳ A fix for {html.escape(clip(row.label))} is already "
-                       "running. Try again when it finishes.", markup)
+            await tap.edit(f"⏳ A fix for {html.escape(clip(row.label))} is "
+                           "already running. Try again when it finishes.",
+                           markup)
             return
-        ids = [r["id"] for r in records if isinstance(r.get("id"), int)]
-        if not ids:
-            await fail("The queue records have no ids.")
-            return
-        try:
-            await client.remove_queue_records(ids)
-        except Exception as exc:
-            # DELETE is retried after a timeout; when the first attempt
-            # landed the retry gets a 404. Re-read before reporting failure.
-            if not await _removed(client, row.arr_item_id, download_id):
-                logger.exception("Stuck download remove failed")
-                await fail(user_friendly_message(exc, admin=True))
-                return
-            logger.info("Stuck download remove errored (%s) but %s %s is "
-                        "gone from the queue", exc, app, download_id)
-        logger.info("Admin removed and blocklisted stuck download %s %s",
-                    app, download_id)
-        await edit("🗑 Removed it, blocked that release and started a search "
-                   "for another.", done)
+        await act(tap)
     finally:
         if media_key is not None:
             end_action(ctx, media_key)
         end_action(ctx, key)
+
+
+# The verb in a failure line ("Couldn't remove it.") per tap.
+_VERBS = {"stuck_remove": "remove it", "stuck_import": "import it"}
+
+
+async def stuck_remove(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """The Admin tapped "Remove, block and search again" on a Stuck download
+    DM: delete every queue record sharing the downloadId in one call (remove
+    from the client, blocklist, search again), then edit the DM with the
+    outcome. A failure keeps the buttons for another try; a download that is
+    no longer flagged is reported as cleared and left alone."""
+    await _admin_tap(update, ctx, name="stuck_remove",
+                     prefix_label="stkremove", act=_do_remove)
+
+
+async def _do_remove(tap: _Tap) -> None:
+    ids = [r["id"] for r in tap.records if isinstance(r.get("id"), int)]
+    if not ids:
+        await tap.fail("The queue records have no ids.", _VERBS["stuck_remove"])
+        return
+    try:
+        await tap.client.remove_queue_records(ids)
+    except Exception as exc:
+        # DELETE is retried after a timeout; when the first attempt
+        # landed the retry gets a 404. Re-read before reporting failure.
+        if not await _removed(tap.client, tap.row.arr_item_id,
+                              tap.download_id):
+            logger.exception("Stuck download remove failed")
+            await tap.fail(user_friendly_message(exc, admin=True),
+                           _VERBS["stuck_remove"])
+            return
+        logger.info("Stuck download remove errored (%s) but %s %s is "
+                    "gone from the queue", exc, tap.app, tap.download_id)
+    logger.info("Admin removed and blocklisted stuck download %s %s",
+                tap.app, tap.download_id)
+    await tap.edit("🗑 Removed it, blocked that release and started a search "
+                   "for another.", tap.done)
+
+
+# --- Import ------------------------------------------------------------------
+
+# A rejection whose reason mentions one of these is a sample, an unpack
+# failure or "no usable files": Usher never proposes an import for those.
+# (The apps give a rejection's kind only as its reason text.)
+BAD_REJECTION_WORDS = ("sample", "unpack", "no video file", "no files")
+# What an import command carries over from a preview file besides its match.
+_CARRIED = ("quality", "languages", "releaseGroup", "downloadId",
+            "indexerFlags", "releaseType")
+
+
+@dataclass
+class Match:
+    button: str             # "Import as S02E05"
+    what: str               # "S02E05"
+    files: list             # the files for the import command, match included
+
+
+def _bad_rejection(f: dict) -> bool:
+    for rej in f.get("rejections") or []:
+        reason = rej.get("reason") if isinstance(rej, dict) else rej
+        if any(w in str(reason or "").lower() for w in BAD_REJECTION_WORDS):
+            return True
+    return False
+
+
+def _carry(f: dict) -> dict:
+    return {k: f[k] for k in _CARRIED if k in f}
+
+
+def _id_of(obj) -> Optional[int]:
+    got = obj.get("id") if isinstance(obj, dict) else None
+    return got if isinstance(got, int) and got else None
+
+
+def _queue_episode(records: list) -> Optional[dict]:
+    """The one episode every queue record of the download is for (a
+    single-episode grab), or None when there is not exactly one."""
+    eps = {}
+    for rec in records:
+        eid = rec.get("episodeId")
+        if isinstance(eid, int) and eid:
+            ep = rec.get("episode") if isinstance(rec.get("episode"), dict) else {}
+            eps[eid] = {"id": eid, "seasonNumber": ep.get("seasonNumber"),
+                        "episodeNumber": ep.get("episodeNumber")}
+    return next(iter(eps.values())) if len(eps) == 1 else None
+
+
+def propose_match(app: str, item_id: int, records: list,
+                  preview: list) -> Optional[Match]:
+    """The match Usher can propose for the import, or None. Offered only when
+    every file of the preview resolves to the title (the preview's own, else
+    the one the queue is for) and, for shows, to at least one episode (the
+    preview's, else for a single-file single-episode grab the queue record's),
+    no episode is claimed by two files, and no rejection is a sample, unpack
+    or no-usable-files kind. A movie needs exactly one file."""
+    files = [f for f in preview if isinstance(f, dict)]
+    if (not files or len(files) != len(preview)
+            or any(not f.get("path") for f in files)
+            or any(_bad_rejection(f) for f in files)):
+        return None
+    if app == "radarr":
+        if len(files) != 1:
+            return None
+        f = files[0]
+        movie = _id_of(f.get("movie"))
+        if movie is not None and movie != item_id:
+            return None
+        return Match("Import the movie", "the movie",
+                     [{"path": f["path"], "movieId": item_id, **_carry(f)}])
+    if app != "sonarr":
+        return None
+    out, taken, eps_all = [], set(), []
+    for f in files:
+        series = _id_of(f.get("series"))
+        if series is not None and series != item_id:
+            return None
+        eps = [e for e in f.get("episodes") or [] if _id_of(e) is not None]
+        if not eps and len(files) == 1:
+            single = _queue_episode(records)
+            eps = [single] if single else []
+        if not eps:
+            return None
+        ids = [e["id"] for e in eps]
+        if len(set(ids)) != len(ids) or taken & set(ids):
+            return None
+        taken.update(ids)
+        eps_all.extend(eps)
+        out.append({"path": f["path"], "seriesId": item_id, "episodeIds": ids,
+                    **_carry(f)})
+    if len(eps_all) == 1:
+        s, n = eps_all[0].get("seasonNumber"), eps_all[0].get("episodeNumber")
+        what = (f"S{s:02d}E{n:02d}" if isinstance(s, int) and isinstance(n, int)
+                else "that episode")
+        return Match(f"Import as {what}", what, out)
+    what = f"{len(eps_all)} episodes"
+    return Match(f"Import {what}", what, out)
+
+
+def import_data(app: str, download_id: str) -> Optional[str]:
+    """The callback_data of the Import button, or None when the download id
+    would not fit in a button."""
+    data = f"{STUCK_IMPORT}:{app[:1]}:{download_id}"
+    return data if len(data.encode("utf-8")) <= CALLBACK_DATA_MAX else None
+
+
+async def proposed_match(ctx, app: str, item_id: int, download_id: str,
+                         records: list) -> Optional[Match]:
+    """Read the app's manual-import preview and propose a match; None when
+    the app can't say (no preview client, or the read failed)."""
+    client = ctx.bot_data.get(app)
+    read = getattr(client, "get_manual_import", None)
+    if read is None:
+        return None
+    try:
+        preview = list(await read(download_id))
+    except Exception as exc:
+        logger.warning("Stuck download: manual import preview failed: %s", exc)
+        return None
+    return propose_match(app, item_id, records, preview)
+
+
+def _without(markup, data: str):
+    """The keyboard without the button carrying `data`, or None when empty."""
+    rows = []
+    for row in getattr(markup, "inline_keyboard", None) or ():
+        kept = [b for b in row if getattr(b, "callback_data", None) != data]
+        if kept:
+            rows.append(kept)
+    return InlineKeyboardMarkup(rows) if rows else None
+
+
+def _button_text(markup, data: str) -> Optional[str]:
+    for row in getattr(markup, "inline_keyboard", None) or ():
+        for b in row:
+            if getattr(b, "callback_data", None) == data:
+                return b.text
+    return None
+
+
+async def stuck_import(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """The Admin tapped Import on a Stuck download DM: re-read the app's
+    preview and, only if it still gives the same match the button names, send
+    the manual import command for those files. Otherwise say so and do
+    nothing (the Import button goes, the others stay)."""
+    await _admin_tap(update, ctx, name="stuck_import",
+                     prefix_label="stkimport", act=_do_import)
+
+
+async def _do_import(tap: _Tap) -> None:
+    verb = _VERBS["stuck_import"]
+    data = import_data(tap.app, tap.download_id)
+    client = tap.client
+    read = getattr(client, "get_manual_import", None)
+    send = getattr(client, "manual_import", None)
+    if read is None or send is None:
+        await tap.fail(f"{APP_LABELS[tap.app]} can't import from here.", verb)
+        return
+    try:
+        preview = list(await read(tap.download_id))
+    except Exception as exc:
+        logger.exception("Stuck download import: preview read failed")
+        await tap.fail(user_friendly_message(exc, admin=True), verb)
+        return
+    match = propose_match(tap.app, tap.row.arr_item_id, tap.records, preview)
+    offered = _button_text(tap.markup, data) if data else None
+    if match is None or match.button != offered:
+        await tap.edit("ℹ️ The files changed, so Usher can't propose that "
+                       "match any more. Nothing was imported.",
+                       _without(tap.markup, data) if data else tap.markup)
+        return
+    try:
+        await send(match.files)
+    except Exception as exc:
+        logger.exception("Stuck download import failed")
+        await tap.fail(user_friendly_message(exc, admin=True), verb)
+        return
+    logger.info("Admin imported stuck download %s %s (%s)", tap.app,
+                tap.download_id, match.what)
+    await tap.edit(f"📥 Sent the import ({html.escape(match.what)}). It "
+                   "should finish adding shortly.", tap.done)

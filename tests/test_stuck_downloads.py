@@ -1341,3 +1341,315 @@ async def test_a_request_card_title_without_a_record_tmdb_id_takes_the_card_s(
     q = await _remove_tap(ctx)
     sonarr.remove_queue_records.assert_not_awaited()
     assert "already running" in q.edits[0]["text"]
+
+
+# --- Import ------------------------------------------------------------------
+
+from bot.stuck_downloads import propose_match, stuck_import
+
+
+def _pfile(n=1, episodes="parsed", **over):
+    """A preview file of the pack: parsed to its series and episode, or (name
+    mismatch) to neither."""
+    f = {"path": f"/dl/Show.S01E0{n}.mkv", "quality": {"q": "web"},
+         "languages": [{"id": 1}], "releaseGroup": "GRP", "downloadId": "D1",
+         "series": None, "episodes": [], "rejections": []}
+    if episodes == "parsed":
+        f["series"] = {"id": 10}
+        f["episodes"] = [{"id": 100 + n, "seasonNumber": 1, "episodeNumber": n}]
+    f.update(over)
+    return f
+
+
+def _single_rec(**kw):
+    return [_rec(seriesId=10, episodeId=205, id=9,
+                 episode={"seasonNumber": 2, "episodeNumber": 5}, **kw)]
+
+
+@pytest.mark.parametrize("name,recs,preview,button", [
+    ("name mismatch, single episode taken from the queue record",
+     _single_rec(), [_pfile(episodes="none")], "Import as S02E05"),
+    ("season pack, every episode parsed",
+     _pack_recs(), [_pfile(1), _pfile(2), _pfile(3)], "Import 3 episodes"),
+    ("one parsed episode", _single_rec(), [_pfile(1)], "Import as S01E01"),
+])
+def test_import_is_offered_when_every_file_resolves(name, recs, preview, button):
+    match = propose_match("sonarr", 10, recs, preview)
+    assert match is not None and match.button == button
+
+
+@pytest.mark.parametrize("name,recs,preview", [
+    ("a file with no episode in a pack", _pack_recs(),
+     [_pfile(1), _pfile(2, episodes="none")]),
+    ("a lone file with no episode and no queue episode", [_rec(seriesId=10)],
+     [_pfile(episodes="none")]),
+    ("sample rejection", _single_rec(),
+     [_pfile(rejections=[{"reason": "Sample", "type": "permanent"}])]),
+    ("unpack rejection", _single_rec(),
+     [_pfile(rejections=[{"reason": "Caught exception while unpacking"}])]),
+    ("no usable files", _single_rec(),
+     [_pfile(rejections=[{"reason": "No files found are eligible for import"}])]),
+    ("another series", _single_rec(), [_pfile(series={"id": 99})]),
+    ("two files for one episode", _pack_recs(), [_pfile(1), _pfile(1)]),
+    ("an empty preview", _single_rec(), []),
+    ("two unparsed files", _pack_recs(),
+     [_pfile(1, episodes="none"), _pfile(2, episodes="none")]),
+])
+def test_import_is_not_offered_otherwise(name, recs, preview):
+    assert propose_match("sonarr", 10, recs, preview) is None
+
+
+def test_a_name_mismatch_rejection_does_not_block_the_match():
+    rej = [{"reason": "Unknown Series", "type": "permanent"}]
+    match = propose_match("sonarr", 10, _single_rec(),
+                          [_pfile(episodes="none", rejections=rej)])
+    assert match is not None and match.what == "S02E05"
+
+
+def test_the_movie_match_needs_one_file_for_that_movie():
+    f = {"path": "/dl/film.mkv", "movie": None, "rejections": [],
+         "quality": {"q": 1}, "downloadId": "M1"}
+    match = propose_match("radarr", 7, [], [f])
+    assert match.button == "Import the movie"
+    assert match.files == [{"path": "/dl/film.mkv", "movieId": 7,
+                            "quality": {"q": 1}, "downloadId": "M1"}]
+    assert propose_match("radarr", 7, [], [f, dict(f)]) is None
+    assert propose_match("radarr", 7, [], [dict(f, movie={"id": 8})]) is None
+
+
+async def _told_importable(store, preview, recs=None):
+    """A told pack whose app also gives the preview and takes the command."""
+    await _tv_fix(store, expected=[101, 102, 103])
+    sonarr = _sonarr(recs if recs is not None else _pack_recs())
+    sonarr.get_manual_import = AsyncMock(return_value=preview)
+    sonarr.manual_import = AsyncMock()
+    sonarr.remove_queue_records = AsyncMock()
+    ctx = _ctx(store, sonarr=sonarr)
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    (call,) = _sent(ctx)
+    ctx.bot.send_message.reset_mock()
+    return ctx, sonarr, call
+
+
+async def _import_tap(ctx, label="Import 3 episodes", user=ADMIN,
+                      data="stki:s:D1", with_button=True):
+    upd = make_update(callback_data=data, user_id=user)
+    msg = upd.callback_query.message
+    msg.text_html = "⚠️ <b>Stuck download</b> (Sonarr)\nShow S01E01"
+    if with_button:
+        msg.reply_markup = InlineKeyboardMarkup([
+            [InlineKeyboardButton(label, callback_data=data)],
+            [InlineKeyboardButton("Remove", callback_data="stkr:s:D1")],
+            [InlineKeyboardButton("Open in the app", url="http://sonarr.test/s")]])
+    await stuck_import(upd, ctx)
+    return upd.callback_query
+
+
+PACK_PREVIEW = [_pfile(1), _pfile(2), _pfile(3)]
+
+
+async def test_the_dm_names_the_match_on_an_import_button_above_remove(fresh_store):
+    ctx, sonarr, call = await _told_importable(fresh_store, PACK_PREVIEW)
+    rows = call.kwargs["reply_markup"].inline_keyboard
+    assert (rows[0][0].text, rows[0][0].callback_data) == (
+        "Import 3 episodes", "stki:s:D1")
+    assert rows[1][0].callback_data == "stkr:s:D1"
+    assert rows[2][0].url == "http://sonarr.test/series/show-slug"
+    # the preview was read for the downloadId before the DM went out
+    sonarr.get_manual_import.assert_awaited_once_with("D1")
+
+
+async def test_the_dm_has_no_import_button_when_no_match_can_be_proposed(fresh_store):
+    ctx, sonarr, call = await _told_importable(
+        fresh_store, [_pfile(1), _pfile(2, episodes="none")])
+    rows = call.kwargs["reply_markup"].inline_keyboard
+    assert [r[0].callback_data for r in rows] == ["stkr:s:D1", None]
+
+
+async def test_a_failed_preview_read_sends_the_dm_with_link_and_remove_only(
+        fresh_store):
+    await _tv_fix(fresh_store, expected=[101, 102, 103])
+    sonarr = _sonarr(_pack_recs())
+    sonarr.get_manual_import = AsyncMock(side_effect=RuntimeError("down"))
+    ctx = _ctx(fresh_store, sonarr=sonarr)
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    (call,) = _sent(ctx)
+    assert [r[0].callback_data for r in call.kwargs["reply_markup"]
+            .inline_keyboard] == ["stkr:s:D1", None]
+
+
+async def test_the_buttons_name_no_backend_service(fresh_store):
+    _, _, call = await _told_importable(fresh_store, PACK_PREVIEW)
+    texts = [b.text for r in call.kwargs["reply_markup"].inline_keyboard
+             for b in r]
+    assert not any(w in t for t in texts for w in ("Sonarr", "Radarr"))
+
+
+async def test_the_tap_sends_the_import_command_with_that_match(fresh_store):
+    ctx, sonarr, _ = await _told_importable(fresh_store, PACK_PREVIEW)
+    q = await _import_tap(ctx)
+    sonarr.manual_import.assert_awaited_once()
+    (files,) = sonarr.manual_import.await_args.args
+    assert files == [
+        {"path": f"/dl/Show.S01E0{n}.mkv", "seriesId": 10,
+         "episodeIds": [100 + n], "quality": {"q": "web"},
+         "languages": [{"id": 1}], "releaseGroup": "GRP", "downloadId": "D1"}
+        for n in (1, 2, 3)]
+    (edit,) = q.edits
+    assert "Sent the import (3 episodes)" in edit["text"]
+    assert "Stuck download" in edit["text"]
+    assert [b.url for r in edit["reply_markup"].inline_keyboard for b in r] == [
+        "http://sonarr.test/s"]
+    sonarr.remove_queue_records.assert_not_awaited()
+
+
+async def test_the_tap_rereads_the_preview_and_stops_when_the_match_changed(
+        fresh_store):
+    ctx, sonarr, _ = await _told_importable(fresh_store, PACK_PREVIEW)
+    sonarr.get_manual_import.return_value = [_pfile(1), _pfile(2)]   # 2 now
+    q = await _import_tap(ctx)
+    assert sonarr.get_manual_import.await_count == 2      # the DM, then the tap
+    sonarr.manual_import.assert_not_awaited()
+    (edit,) = q.edits
+    assert "Nothing was imported" in edit["text"]
+    assert _cb(edit) == ["stkr:s:D1", None]          # Import gone, rest stay
+
+
+async def test_the_tap_stops_when_no_match_holds_any_more(fresh_store):
+    ctx, sonarr, _ = await _told_importable(fresh_store, PACK_PREVIEW)
+    sonarr.get_manual_import.return_value = [
+        _pfile(1, rejections=[{"reason": "Sample"}])]
+    q = await _import_tap(ctx)
+    sonarr.manual_import.assert_not_awaited()
+    assert "Nothing was imported" in q.edits[0]["text"]
+
+
+async def test_a_failed_import_says_so_and_keeps_the_buttons(fresh_store):
+    ctx, sonarr, _ = await _told_importable(fresh_store, PACK_PREVIEW)
+    sonarr.manual_import.side_effect = RuntimeError("boom")
+    q = await _import_tap(ctx)
+    (edit,) = q.edits
+    assert "Couldn't import it" in edit["text"]
+    assert _cb(edit) == ["stki:s:D1", "stkr:s:D1", None]
+    sonarr.manual_import.side_effect = None            # try again
+    q = await _import_tap(ctx)
+    assert "Sent the import" in q.edits[0]["text"]
+    assert "Couldn't import it" not in q.edits[0]["text"]
+
+
+async def test_a_failed_preview_read_on_the_tap_keeps_the_buttons(fresh_store):
+    ctx, sonarr, _ = await _told_importable(fresh_store, PACK_PREVIEW)
+    sonarr.get_manual_import.side_effect = RuntimeError("down")
+    q = await _import_tap(ctx)
+    sonarr.manual_import.assert_not_awaited()
+    assert "Couldn't import it" in q.edits[0]["text"]
+    assert "stki:s:D1" in _cb(q.edits[0])
+
+
+async def test_a_running_fix_on_the_title_makes_the_import_tap_say_so(fresh_store):
+    from bot.shared import end_action, media_action_key, try_begin_action
+    ctx, sonarr, _ = await _told_importable(fresh_store, PACK_PREVIEW)
+    key = media_action_key({"type": "tv", "tmdb_id": 321})
+    assert try_begin_action(ctx, key)
+    q = await _import_tap(ctx)
+    sonarr.manual_import.assert_not_awaited()
+    assert "already running" in q.edits[0]["text"]
+    end_action(ctx, key)
+
+
+async def test_a_double_import_tap_runs_once(fresh_store):
+    import asyncio
+    ctx, sonarr, _ = await _told_importable(fresh_store, PACK_PREVIEW)
+    gate = asyncio.Event()
+
+    async def slow(files):
+        await gate.wait()
+
+    sonarr.manual_import.side_effect = slow
+    first = asyncio.create_task(_import_tap(ctx))
+    await asyncio.sleep(0.05)
+    second = await _import_tap(ctx)
+    assert second.answers[-1][0] == "Already working on that."
+    gate.set()
+    await first
+    sonarr.manual_import.assert_awaited_once()
+
+
+async def test_an_import_tap_after_the_download_cleared_says_so(fresh_store):
+    ctx, sonarr, _ = await _told_importable(fresh_store, PACK_PREVIEW)
+    sonarr.get_queue_records.return_value = []
+    q = await _import_tap(ctx)
+    sonarr.manual_import.assert_not_awaited()
+    assert "already cleared" in q.edits[0]["text"]
+    await fresh_store.delete_stuck_download("sonarr", "D1")        # row gone too
+    q = await _import_tap(ctx)
+    assert "already cleared" in q.edits[0]["text"]
+    sonarr.manual_import.assert_not_awaited()
+
+
+async def test_only_the_admin_can_import_and_a_forged_tap_does_nothing(fresh_store):
+    ctx, sonarr, _ = await _told_importable(fresh_store, PACK_PREVIEW)
+    q = await _import_tap(ctx, user=REPORTER)
+    assert q.answers[-1][0] == "Admin only."
+    q = await _import_tap(ctx, with_button=False)
+    assert q.edits == []
+    sonarr.manual_import.assert_not_awaited()
+
+
+async def test_a_movie_import_sends_the_movie_match_to_radarr(fresh_store):
+    await _movie_fix(fresh_store)
+    rec = _rec(movieId=7, did="M1", id=77, movie={"tmdbId": 555})
+    radarr = SimpleNamespace(
+        get_queue_records=AsyncMock(return_value=[rec]),
+        get_manual_import=AsyncMock(return_value=[
+            {"path": "/dl/film.mkv", "movie": None, "rejections": [],
+             "quality": {"q": 1}, "downloadId": "M1"}]),
+        manual_import=AsyncMock())
+    ctx = _ctx(fresh_store, radarr=radarr)
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    rows = _sent(ctx)[0].kwargs["reply_markup"].inline_keyboard
+    assert (rows[0][0].text, rows[0][0].callback_data) == (
+        "Import the movie", "stki:r:M1")
+    q = await _import_tap(ctx, label="Import the movie", data="stki:r:M1")
+    radarr.manual_import.assert_awaited_once_with(
+        [{"path": "/dl/film.mkv", "movieId": 7, "quality": {"q": 1},
+          "downloadId": "M1"}])
+    assert "Sent the import (the movie)" in q.edits[0]["text"]
+
+
+@pytest.mark.parametrize("cls,url", [
+    (SonarrClient, "http://sonarr.test"), (RadarrClient, "http://radarr.test")])
+async def test_clients_read_the_preview_and_send_the_manual_import_command(
+        cls, url):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json=[] if request.method == "GET" else {})
+
+    c = cls(url, "k")
+    c._client = httpx.AsyncClient(base_url=f"{url}/api/v3",
+                                  transport=httpx.MockTransport(handler))
+    assert await c.get_manual_import("D1") == []
+    await c.manual_import([{"path": "/a.mkv"}])
+    get, post = seen
+    assert get.url.path == "/api/v3/manualimport"
+    assert dict(get.url.params) == {"downloadId": "D1",
+                                    "filterExistingFiles": "false"}
+    assert post.method == "POST" and post.url.path == "/api/v3/command"
+    assert json.loads(post.content) == {
+        "name": "ManualImport", "files": [{"path": "/a.mkv"}],
+        "importMode": "auto"}
+    await c.close()
+
+
+def test_the_import_prefix_is_registered_with_the_gate_and_the_app():
+    import inspect
+    from bot import app as bot_app
+    from bot.callback_prefixes import STUCK_IMPORT
+    from bot.shared import _GATE_EXEMPT_PREFIXES
+    assert STUCK_IMPORT in _GATE_EXEMPT_PREFIXES
+    assert "stuck_import" in inspect.getsource(bot_app._build_app)
