@@ -17,11 +17,14 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+from telegram import InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 
 from seerr import SeerrClient
 from store import UserStore
 
+from bot.stuck_downloads import (STUCK_CARD_LINE, STUCK_CARD_LINE_ADMIN,
+                                 request_card_state)
 from const import PROGRESS_CARD_TIMEOUT_HOURS
 
 logger = logging.getLogger("usher")
@@ -147,13 +150,14 @@ APPROVED_LINE = "✅ Approved, grabbing…"
 
 
 async def _edit_card(ctx, card: dict, body_line: str, *,
-                     footer: bool = True) -> bool:
+                     footer: bool = True, reply_markup=None) -> bool:
     try:
         await ctx.bot.edit_message_text(
             chat_id=card["chat_id"],
             message_id=card["message_id"],
             text=card_text(card["label"], body_line, footer=footer),
             parse_mode="HTML",
+            reply_markup=reply_markup,
         )
         return True
     except Exception:
@@ -297,7 +301,12 @@ async def _poll_one(ctx, store: UserStore, card: dict) -> None:
         # record while it hunts for another release; without this the card
         # would sit on the failure line until the timeout edit contradicted
         # it.
-        if card["last_progress"].startswith("⚠️"):
+        # The same when the card showed the stuck line and the download left
+        # the queue (the Admin removed it): the stuck line and its Ping the
+        # Admin button must not stay.
+        if (card["last_progress"].startswith("⚠️")
+                or card["last_progress"] in (STUCK_CARD_LINE,
+                                             STUCK_CARD_LINE_ADMIN)):
             line = "🔎 Looking for another release…"
             if await store.update_progress_card(card["id"],
                                                 last_progress=line):
@@ -315,6 +324,14 @@ async def _poll_one(ctx, store: UserStore, card: dict) -> None:
 
     line = await resolve_progress_line(ctx, progress,
                                        fallback_line=card["last_progress"])
+    # A download the Admin has been told is stuck replaces the line, and the
+    # card gets a Ping the Admin button; an edit without a keyboard takes it
+    # away again once the normal line is back.
+    ping = None
+    stuck = await request_card_state(ctx, card)
+    if stuck is not None:
+        line, ping = stuck
+    markup = InlineKeyboardMarkup([[ping]]) if ping is not None else None
     if line == card["last_progress"]:
         return  # nothing changed; skip the edit
     # Persist BEFORE editing: update_progress_card reports whether the row
@@ -322,7 +339,7 @@ async def _poll_one(ctx, store: UserStore, card: dict) -> None:
     # mid-tick doesn't get its terminal card overwritten with stale
     # progress.
     if await store.update_progress_card(card["id"], last_progress=line):
-        if not await _edit_card(ctx, card, line):
+        if not await _edit_card(ctx, card, line, reply_markup=markup):
             # Roll back so static lines (postproc/importing) retry next tick;
             # without this a transient Telegram failure on a line that never
             # changes text would strand the card (percent lines self-heal).

@@ -1,10 +1,12 @@
-"""Stuck downloads: a download a Fix started that the app flagged as needing
-manual help, told to the Admin once, and again once it clears.
+"""Stuck downloads: a download Usher started (a Fix, or a Request made in
+Usher) that the app flagged as needing manual help, told to the Admin once,
+and again once it clears.
 
 The 5 minute alarm job calls `check_stuck`. It reads the queue (with status
-fields) for the series and movies of the active Fix rows only, keeps the
-records that belong to a Fix (its movie, or its series and one of its
-expected episodes), and flags those whose tracked download status is warning
+fields) for the series and movies of the active Fix rows and the grabbing
+Request Progress cards only, keeps the records that belong to one of them (a
+Fix's movie, or its series and one of its expected episodes; a Request's
+movie, or its series within the requested seasons), and flags those whose tracked download status is warning
 or error and whose state is importPending or importBlocked. Only these
 structured fields are used, never message text, and failedPending and failed
 are left to the failed-download handling. A flagged download is Stuck once it
@@ -16,7 +18,7 @@ an outage never reads as "cleared".
 
 The DM names Sonarr or Radarr: it goes to the Admin only.
 
-The holder of the Fix's Progress card is told too: its card shows a plain
+The holder of the Progress card (Fix or Request) is told too: its card shows a plain
 "needs the Admin" line (see `card_state`) and, unless the holder is the Admin,
 a "Ping the Admin" button that sends the Admin a short reminder replying to the
 Stuck download DM, at most once per 24 hours per user per Stuck download."""
@@ -25,6 +27,7 @@ from __future__ import annotations
 import html
 import logging
 import math
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Collection, Mapping, Optional
 
@@ -95,6 +98,72 @@ def belongs_to_fix(app: str, rec, fix) -> bool:
         return any(isinstance(e, dict) and e.get("id") in wanted
                    for e in rec.get("episodes") or [])
     return False
+
+
+def belongs_to_request(app: str, rec, card: Mapping) -> bool:
+    """A queue record counts for a Request Progress card only when it is for
+    the Request's movie, or for its series within the requested seasons (a
+    record with no season info, or outside them, is ignored; a card that
+    stored no seasons counts the whole series). The card's `arr_id` is the
+    movie or series id; a card the poller has not resolved yet counts nothing."""
+    if not isinstance(rec, dict) or not card.get("arr_id"):
+        return False
+    if app == "radarr":
+        return (card["media_type"] == "movie"
+                and rec.get("movieId") == card["arr_id"])
+    if app == "sonarr":
+        if card["media_type"] != "tv" or rec.get("seriesId") != card["arr_id"]:
+            return False
+        seasons = card.get("seasons")
+        if not seasons:
+            return True
+        found = [rec.get("seasonNumber")]
+        ep = rec.get("episode")
+        if isinstance(ep, dict):
+            found.append(ep.get("seasonNumber"))
+        found += [e.get("seasonNumber") for e in rec.get("episodes") or []
+                  if isinstance(e, dict)]
+        return any(n in seasons for n in found if isinstance(n, int))
+    return False
+
+
+@dataclass
+class _Watch:
+    """One thing Usher watches: a Fix row or a Request Progress card."""
+    kind: str                   # "fix" or "request"
+    id: int
+    user_id: int                # the holder of the Progress card
+    label: str
+    scope: tuple[str, int]      # (app, the movie or series id in the app)
+    source: object              # the PendingAutofix or the card dict
+
+    @property
+    def owner(self) -> tuple[str, int]:
+        return (self.kind, self.id)
+
+    def counts(self, rec) -> bool:
+        if self.kind == "fix":
+            return belongs_to_fix(self.scope[0], rec, self.source)
+        return belongs_to_request(self.scope[0], rec, self.source)
+
+
+def _row_owner(row) -> tuple[str, int]:
+    return ("request", row.card_id) if row.card_id else ("fix", row.fix_id)
+
+
+def _watches(fixes, cards) -> list[_Watch]:
+    out = []
+    for fix in fixes:
+        scope = _scope(fix)
+        if scope is not None:
+            out.append(_Watch("fix", fix.id, fix.user_id, fix.label, scope, fix))
+    for card in cards:
+        if card.get("status") != "grabbing" or not card.get("arr_id"):
+            continue
+        app = "radarr" if card["media_type"] == "movie" else "sonarr"
+        out.append(_Watch("request", card["id"], card["user_id"], card["label"],
+                          (app, card["arr_id"]), card))
+    return out
 
 
 def detect_stuck(flagged: Collection[Key], first_seen: Mapping[Key, datetime],
@@ -220,17 +289,17 @@ async def _send(ctx, text: str, url: str = "", reply_to: Optional[int] = None):
     return None
 
 
-async def _who(ctx, fix) -> str:
+async def _who(ctx, user_id: int) -> str:
     bd = ctx.bot_data
-    if fix.user_id == bd.get("admin_id"):
+    if user_id == bd.get("admin_id"):
         return "you"
     try:
-        link = await bd["store"].get(fix.user_id)
+        link = await bd["store"].get(user_id)
     except Exception:
         link = None
     name = (getattr(link, "seerr_display", "") or getattr(link, "plex_username", "")
             or "") if link else ""
-    return str(name) or f"user {fix.user_id}"
+    return str(name) or f"user {user_id}"
 
 
 # --- The job -----------------------------------------------------------------
@@ -243,14 +312,14 @@ def _scope(fix) -> Optional[tuple[str, int]]:
     return None
 
 
-async def _read_queues(ctx, fixes) -> tuple[dict, set]:
+async def _read_queues(ctx, watches) -> tuple[dict, set]:
     """(records by scope, scopes whose read failed). Only the series and
-    movies of the given Fix rows are asked about."""
+    movies of the given watches are asked about."""
     records: dict[tuple[str, int], list] = {}
     failed: set[tuple[str, int]] = set()
-    for fix in fixes:
-        scope = _scope(fix)
-        if scope is None or scope in records or scope in failed:
+    for watch in watches:
+        scope = watch.scope
+        if scope in records or scope in failed:
             continue
         client = ctx.bot_data.get(scope[0])
         if client is None:
@@ -276,26 +345,29 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
     store = ctx.bot_data["store"]
     now = now or datetime.now(timezone.utc)
     fixes = list(await store.list_pending_autofixes())
+    cards = list(await store.list_progress_cards())
+    watches = _watches(fixes, cards)
     rows = await store.list_stuck_downloads()
     by_key = {(r.app, r.download_id): r for r in rows}
-    queues, failed = await _read_queues(ctx, fixes)
+    queues, failed = await _read_queues(ctx, watches)
 
-    # What is flagged right now, per (app, downloadId), first Fix wins.
+    # What is flagged right now, per (app, downloadId), first Fix wins, then
+    # the first Request card.
     flagged: dict[Key, dict] = {}
-    for fix in fixes:
-        scope = _scope(fix)
-        if scope is None or scope not in queues:
+    for watch in watches:
+        scope = watch.scope
+        if scope not in queues:
             continue
         app = scope[0]
         for rec in queues[scope]:
             did = rec.get("downloadId") if isinstance(rec, dict) else None
             if not (isinstance(did, str) and did):
                 continue
-            if not (is_flagged(rec) and belongs_to_fix(app, rec, fix)):
+            if not (is_flagged(rec) and watch.counts(rec)):
                 continue
             entry = flagged.setdefault((app, did), {
-                "fix": fix, "item": scope[1], "records": []})
-            if entry["fix"].id == fix.id:
+                "watch": watch, "item": scope[1], "records": []})
+            if entry["watch"].owner == watch.owner:
                 entry["records"].append(rec)
 
     # Rows that are over: no longer flagged on a check that could read their
@@ -305,14 +377,14 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
     for key in [k for k, r in by_key.items() if r.cleared and k in flagged]:
         await store.delete_stuck_download(*key)
         del by_key[key]
-    live_scopes = {_scope(f) for f in fixes}
+    live_owners = {w.owner for w in watches}
     for key, row in by_key.items():
         if key in flagged:
             continue
         scope = (row.app, row.arr_item_id)
         if scope in failed:
             continue
-        ended = scope not in live_scopes
+        ended = _row_owner(row) not in live_owners
         if not (row.cleared or row.admin_msg_id):
             await store.delete_stuck_download(*key)   # never told: silent
             continue
@@ -338,15 +410,17 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
             first_seen[key] = t
     kept, stuck = detect_stuck(list(flagged), first_seen, now)
     for key, entry in flagged.items():
-        fix = entry["fix"]
+        watch = entry["watch"]
         row = by_key.get(key)
         if row is None:
-            label = fix.label
-            who = await _who(ctx, fix)
+            label = watch.label
+            who = await _who(ctx, watch.user_id)
             release = str((entry["records"][0].get("title") or "")) \
                 if entry["records"] else ""
             await store.add_stuck_download(
-                key[0], key[1], arr_item_id=entry["item"], fix_id=fix.id,
+                key[0], key[1], arr_item_id=entry["item"],
+                fix_id=watch.id if watch.kind == "fix" else 0,
+                card_id=watch.id if watch.kind == "request" else 0,
                 first_seen=_fmt(kept[key]), label=label, who=who,
                 release=release)
             row = next((r for r in await store.list_stuck_downloads()
@@ -402,16 +476,29 @@ async def card_state(ctx, fix) -> Optional[tuple[str, Optional[InlineKeyboardBut
     Stuck means the Admin has been told and no cleared note is due. The button
     is left off for the Admin's own Fix (they already have the DM), and when
     the download id is too long for a button."""
+    return await _holder_state(ctx, lambda r: r.fix_id == fix.id,
+                               lambda: fix.user_id)
+
+
+async def request_card_state(ctx, card: Mapping
+                             ) -> Optional[tuple[str, Optional[InlineKeyboardButton]]]:
+    """The same for a Request Progress card (a row of `request_watches`)."""
+    return await _holder_state(ctx, lambda r: r.card_id == card["id"],
+                               lambda: card["user_id"])
+
+
+async def _holder_state(ctx, mine, holder
+                        ) -> Optional[tuple[str, Optional[InlineKeyboardButton]]]:
     try:
         rows = [r for r in await ctx.bot_data["store"].list_stuck_downloads()
-                if r.fix_id == fix.id and r.stuck_since and r.admin_msg_id
+                if mine(r) and r.stuck_since and r.admin_msg_id
                 and not r.cleared]
     except Exception:
         logger.exception("Stuck download card lookup failed")
         return None
     if not rows:
         return None
-    if fix.user_id == ctx.bot_data.get("admin_id"):
+    if holder() == ctx.bot_data.get("admin_id"):
         return STUCK_CARD_LINE_ADMIN, None
     data = ping_data(rows[0].app, rows[0].download_id)
     if len(data.encode("utf-8")) > CALLBACK_DATA_MAX:
@@ -465,9 +552,13 @@ async def stuck_ping(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         if row is None or row.cleared or not row.stuck_since:
             await q.answer("That one isn't stuck any more.", show_alert=True)
             return
-        fix = next((f for f in await store.list_pending_autofixes()
-                    if f.id == row.fix_id), None)
-        if fix is None or fix.user_id != user_id:
+        if row.card_id:
+            holder = next((c["user_id"] for c in await store.list_progress_cards()
+                           if c["id"] == row.card_id), None)
+        else:
+            holder = next((f.user_id for f in await store.list_pending_autofixes()
+                           if f.id == row.fix_id), None)
+        if holder is None or holder != user_id:
             await q.answer()
             return
         if not admin_id:

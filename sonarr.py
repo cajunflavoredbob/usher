@@ -372,7 +372,8 @@ class SonarrClient:
         tracked download status and state fields the app reports."""
         r = await execute(self._client, "GET", "/queue/details",
                           service=_SERVICE,
-                          params={"seriesId": series_id, "includeSeries": "true"})
+                          params={"seriesId": series_id, "includeSeries": "true",
+                                  "includeEpisode": "true"})
         return json_or_raise(r, service=_SERVICE, what="queue details",
                              expect=list) or []
 

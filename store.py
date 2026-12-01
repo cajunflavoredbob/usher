@@ -211,7 +211,7 @@ class StuckDownload:
     app: str                    # "radarr" or "sonarr"
     download_id: str
     arr_item_id: int            # the movie or series id in the app
-    fix_id: int                 # the pending_autofixes row it belongs to
+    fix_id: int                 # the pending_autofixes row it belongs to (0 = none)
     first_seen: str             # UTC "YYYY-MM-DD HH:MM:SS" of the first flagged check
     stuck_since: str            # same format, set once 15 minutes have passed ("" = not yet)
     admin_msg_id: Optional[int]  # the Admin DM ("" / None = not sent)
@@ -219,6 +219,7 @@ class StuckDownload:
     label: str                  # Usher's label for the title
     who: str                    # who it is for
     release: str                # the file or release name
+    card_id: int = 0            # the request_watches row it belongs to (0 = none)
 
 
 @dataclass
@@ -516,6 +517,7 @@ class UserStore:
                     download_id TEXT NOT NULL,
                     arr_item_id INTEGER NOT NULL DEFAULT 0,
                     fix_id INTEGER NOT NULL DEFAULT 0,
+                    card_id INTEGER NOT NULL DEFAULT 0,
                     first_seen TEXT NOT NULL,
                     stuck_since TEXT NOT NULL DEFAULT '',
                     admin_msg_id INTEGER,
@@ -731,6 +733,11 @@ class UserStore:
     # defaulted forms are used -- fine for reconciliation, since rows that
     # predate a column have no better value anyway.
     _EXPECTED_COLUMNS: dict[str, list[tuple[str, str]]] = {
+        "stuck_downloads": [
+            # The Request Progress card a Stuck download belongs to (0 when
+            # it belongs to a Fix row, or in a table made before this column).
+            ("card_id", "ALTER TABLE stuck_downloads ADD COLUMN card_id INTEGER NOT NULL DEFAULT 0"),
+        ],
         "request_watches": [
             # JSON list of the requested season numbers (TV cards); NULL
             # when unknown (movies, and cards made before this column).
@@ -2178,27 +2185,30 @@ class UserStore:
                 return c.execute(
                     """SELECT app, download_id, arr_item_id, fix_id, first_seen,
                               stuck_since, admin_msg_id, cleared, label, who,
-                              release
+                              release, card_id
                        FROM stuck_downloads ORDER BY first_seen, app, download_id"""
                 ).fetchall()
         return [StuckDownload(
             app=r[0], download_id=r[1], arr_item_id=r[2], fix_id=r[3],
             first_seen=r[4], stuck_since=r[5], admin_msg_id=r[6],
-            cleared=bool(r[7]), label=r[8], who=r[9], release=r[10])
+            cleared=bool(r[7]), label=r[8], who=r[9], release=r[10],
+            card_id=r[11])
             for r in await self._run(_do)]
 
     async def add_stuck_download(self, app: str, download_id: str, *,
-                                 arr_item_id: int, fix_id: int, first_seen: str,
-                                 label: str, who: str, release: str) -> None:
+                                 arr_item_id: int, first_seen: str,
+                                 label: str, who: str, release: str,
+                                 fix_id: int = 0, card_id: int = 0) -> None:
         """Start the clock on a flagged download. One already tracked keeps
         its first_seen."""
         def _do():
             with self._conn() as c:
                 c.execute(
                     """INSERT OR IGNORE INTO stuck_downloads
-                       (app, download_id, arr_item_id, fix_id, first_seen,
-                        label, who, release) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (app, download_id, arr_item_id, fix_id, first_seen,
+                       (app, download_id, arr_item_id, fix_id, card_id,
+                        first_seen, label, who, release)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (app, download_id, arr_item_id, fix_id, card_id, first_seen,
                      label, who, release))
         await self._run(_do)
 

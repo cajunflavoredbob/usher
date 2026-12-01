@@ -676,3 +676,299 @@ def test_the_ping_prefix_is_registered_with_the_gate_and_the_app():
     from bot.shared import _GATE_EXEMPT_PREFIXES
     assert STUCK_PING in _GATE_EXEMPT_PREFIXES
     assert "stuck_ping" in inspect.getsource(bot_app._build_app)
+
+
+# --- Requests made in Usher ---------------------------------------------------
+
+from bot.progress_card import _poll_one
+from bot.stuck_downloads import (STUCK_CARD_LINE_ADMIN, belongs_to_request,
+                                 request_card_state)
+from fix_result import QueueProgress
+
+
+def _card_dict(**over):
+    card = {"id": 1, "media_type": "tv", "arr_id": 10, "seasons": [2],
+            "status": "grabbing"}
+    card.update(over)
+    return card
+
+
+@pytest.mark.parametrize("app,card,rec,want", [
+    ("radarr", _card_dict(media_type="movie", arr_id=7, seasons=None),
+     {"movieId": 7}, True),
+    ("radarr", _card_dict(media_type="movie", arr_id=7, seasons=None),
+     {"movieId": 8}, False),
+    ("sonarr", _card_dict(), {"seriesId": 10, "seasonNumber": 2}, True),
+    ("sonarr", _card_dict(), {"seriesId": 10, "seasonNumber": 1}, False),
+    ("sonarr", _card_dict(), {"seriesId": 11, "seasonNumber": 2}, False),
+    ("sonarr", _card_dict(), {"seriesId": 10}, False),     # no season info
+    ("sonarr", _card_dict(),
+     {"seriesId": 10, "episode": {"seasonNumber": 2}}, True),
+    ("sonarr", _card_dict(),
+     {"seriesId": 10, "episodes": [{"seasonNumber": 1}, {"seasonNumber": 2}]},
+     True),
+    ("sonarr", _card_dict(seasons=None), {"seriesId": 10}, True),
+    ("sonarr", _card_dict(arr_id=None), {"seriesId": 10, "seasonNumber": 2},
+     False),
+    ("sonarr", _card_dict(media_type="movie"),
+     {"seriesId": 10, "seasonNumber": 2}, False),
+])
+def test_a_record_counts_for_a_request_only_in_its_title_and_seasons(
+        app, card, rec, want):
+    assert belongs_to_request(app, rec, card) is want
+
+
+async def _request_card(store, *, user=REPORTER, media="tv", arr=10,
+                        seasons=(2,), status="grabbing", arr_id=True):
+    cid = await store.add_progress_card(
+        chat_id=user, message_id=300, user_id=user, media_type=media,
+        tmdb_id=123, label="Show - Season 2" if media == "tv" else "Film",
+        is4k=False, status=status, timeout_hours=24,
+        seasons=list(seasons) if media == "tv" else None)
+    if arr_id:
+        await store.update_progress_card(cid, arr_id=arr)
+    return cid
+
+
+def _season_rec(season=2, **kw):
+    return _rec(seriesId=10, seasonNumber=season, episodeId=900 + season,
+                series={"titleSlug": "show-slug"}, **kw)
+
+
+async def test_a_stuck_download_for_a_request_card_dms_the_admin_once(fresh_store):
+    cid = await _request_card(fresh_store)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_season_rec(), _season_rec()]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    assert _sent(ctx) == []
+    await check_stuck(ctx, NOW)
+    await check_stuck(ctx, NOW + 5 * MIN)
+    (call,) = _sent(ctx)
+    assert call.kwargs["chat_id"] == ADMIN
+    assert "Stuck download" in call.kwargs["text"]
+    assert "Show - Season 2" in call.kwargs["text"]
+    (row,) = await fresh_store.list_stuck_downloads()
+    assert (row.card_id, row.fix_id, row.admin_msg_id) == (cid, 0, 500)
+    assert call.kwargs["reply_markup"].inline_keyboard[0][0].url == \
+        "http://sonarr.test/series/show-slug"
+
+
+async def test_a_movie_request_card_is_watched(fresh_store):
+    await _request_card(fresh_store, media="movie", arr=7)
+    radarr = SimpleNamespace(get_queue_records=AsyncMock(return_value=[
+        _rec(movieId=7, did="M1", movie={"tmdbId": 555})]))
+    ctx = _ctx(fresh_store, radarr=radarr)
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    (call,) = _sent(ctx)
+    assert "Film" in call.kwargs["text"] and "Radarr" in call.kwargs["text"]
+
+
+async def test_a_record_outside_the_requested_seasons_is_ignored(fresh_store):
+    await _request_card(fresh_store, seasons=(2,))
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_season_rec(season=1)]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    assert _sent(ctx) == [] and await fresh_store.list_stuck_downloads() == []
+
+
+async def test_without_a_usher_card_the_queue_is_never_read(fresh_store):
+    # A Request made elsewhere has no Progress card row, so nothing asks.
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_season_rec()]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    ctx.bot_data["sonarr"].get_queue_records.assert_not_awaited()
+    assert _sent(ctx) == []
+
+
+@pytest.mark.parametrize("kwargs", [{"status": "waiting"}, {"arr_id": False}])
+async def test_a_card_not_grabbing_or_not_resolved_is_not_looked_at(
+        fresh_store, kwargs):
+    await _request_card(fresh_store, **kwargs)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_season_rec()]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    ctx.bot_data["sonarr"].get_queue_records.assert_not_awaited()
+
+
+async def test_a_request_download_that_clears_sends_one_cleared_dm(fresh_store):
+    await _request_card(fresh_store)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_season_rec()]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    ctx.bot.send_message.reset_mock()
+    ctx.bot_data["sonarr"].get_queue_records.return_value = []
+    await check_stuck(ctx, NOW + 5 * MIN)
+    (call,) = _sent(ctx)
+    assert "Cleared" in call.kwargs["text"] and "Show - Season 2" in call.kwargs["text"]
+    assert call.kwargs["reply_parameters"].message_id == 500
+    assert await fresh_store.list_stuck_downloads() == []
+
+
+async def test_a_failed_queue_read_changes_nothing_for_a_request_card(fresh_store):
+    await _request_card(fresh_store)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_season_rec()]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    ctx.bot.send_message.reset_mock()
+    ctx.bot_data["sonarr"].get_queue_records.side_effect = httpx.ConnectError("down")
+    await check_stuck(ctx, NOW + 5 * MIN)
+    assert _sent(ctx) == []
+    (row,) = await fresh_store.list_stuck_downloads()
+    assert not row.cleared and row.admin_msg_id == 500
+
+
+async def test_a_card_that_ends_stops_the_watch_with_a_note(fresh_store):
+    cid = await _request_card(fresh_store)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_season_rec()]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    ctx.bot.send_message.reset_mock()
+    await fresh_store.delete_progress_card(cid)     # finished or timed out
+    await check_stuck(ctx, NOW + 5 * MIN)
+    (call,) = _sent(ctx)
+    assert "no longer watched" in call.kwargs["text"]
+    assert await fresh_store.list_stuck_downloads() == []
+
+
+async def test_a_fix_and_a_request_on_one_title_give_one_dm_owned_by_the_fix(
+        fresh_store):
+    fid = await _tv_fix(fresh_store)
+    await _request_card(fresh_store, seasons=(1,))
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_sonarr_rec(seasonNumber=1)]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    assert len(_sent(ctx)) == 1
+    (row,) = await fresh_store.list_stuck_downloads()
+    assert (row.fix_id, row.card_id) == (fid, 0)
+
+
+async def test_an_old_stuck_table_gets_the_card_column(fresh_store):
+    with fresh_store._conn() as c:
+        c.execute("DROP TABLE stuck_downloads")
+        c.execute("CREATE TABLE stuck_downloads (app TEXT NOT NULL, "
+                  "download_id TEXT NOT NULL, arr_item_id INTEGER NOT NULL "
+                  "DEFAULT 0, fix_id INTEGER NOT NULL DEFAULT 0, first_seen "
+                  "TEXT NOT NULL, stuck_since TEXT NOT NULL DEFAULT '', "
+                  "admin_msg_id INTEGER, cleared INTEGER NOT NULL DEFAULT 0, "
+                  "label TEXT NOT NULL DEFAULT '', who TEXT NOT NULL DEFAULT '', "
+                  "release TEXT NOT NULL DEFAULT '', "
+                  "PRIMARY KEY (app, download_id))")
+        c.execute("INSERT INTO stuck_downloads (app, download_id, fix_id, "
+                  "first_seen) VALUES ('sonarr', 'D1', 4, '2026-12-01 10:00:00')")
+    fresh_store._migrate_schema()
+    (row,) = await fresh_store.list_stuck_downloads()
+    assert (row.fix_id, row.card_id) == (4, 0)
+
+
+async def test_the_sonarr_queue_read_asks_for_the_episode_too():
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json=[])
+
+    c = SonarrClient("http://sonarr.test", "k")
+    c._client = httpx.AsyncClient(base_url="http://sonarr.test/api/v3",
+                                  transport=httpx.MockTransport(handler))
+    await c.get_queue_records(5)
+    assert seen[0].url.params["includeEpisode"] == "true"
+    await c.close()
+
+
+# --- the Request Progress card and Ping the Admin --------------------------------
+
+async def _stuck_request(store, user=REPORTER):
+    """A grabbing Request card whose download the Admin was told is stuck."""
+    cid = await _request_card(store, user=user)
+    ctx = _ctx(store, sonarr=_sonarr([_season_rec()]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    ctx.bot.edit_message_text = AsyncMock()
+    ctx.bot.send_message.reset_mock()
+    return ctx, cid
+
+
+async def _poll_card(ctx, store, cid, progress, last=""):
+    card = next(c for c in await store.list_progress_cards() if c["id"] == cid)
+    card["last_progress"] = last
+    ctx.bot_data["sonarr"].get_queue_progress = AsyncMock(return_value=progress)
+    ctx.bot_data["seerr"] = SimpleNamespace()
+    await _poll_one(ctx, store, card)
+    return ctx.bot.edit_message_text.await_args_list
+
+
+_PROGRESS = QueueProgress(percent=100, timeleft="", download_ids=[], count=1)
+
+
+async def test_request_card_says_it_needs_the_admin_and_offers_a_ping(fresh_store):
+    ctx, cid = await _stuck_request(fresh_store)
+    (call,) = await _poll_card(ctx, fresh_store, cid, _PROGRESS)
+    assert STUCK_CARD_LINE in call.kwargs["text"]
+    (btn,) = _buttons(call)
+    assert btn.callback_data == "stkp:s:D1" and "Ping the Admin" in btn.text
+    shown = call.kwargs["text"] + btn.text
+    for name in ("Sonarr", "Radarr", "Seerr", "SABnzbd", "Tautulli"):
+        assert name not in shown
+    (card,) = await fresh_store.list_progress_cards()
+    assert card["last_progress"] == STUCK_CARD_LINE
+
+
+async def test_admins_own_request_card_has_the_line_but_no_ping(fresh_store):
+    ctx, cid = await _stuck_request(fresh_store, user=ADMIN)
+    (call,) = await _poll_card(ctx, fresh_store, cid, _PROGRESS)
+    assert STUCK_CARD_LINE_ADMIN in call.kwargs["text"]
+    assert _buttons(call) == []
+
+
+async def test_request_card_goes_back_to_its_normal_path_when_cleared(fresh_store):
+    ctx, cid = await _stuck_request(fresh_store)
+    ctx.bot_data["sonarr"].get_queue_records.return_value = []
+    await check_stuck(ctx, NOW + 5 * MIN)               # cleared: the row goes
+    (call,) = await _poll_card(ctx, fresh_store, cid, _PROGRESS,
+                               last=STUCK_CARD_LINE)
+    assert "Downloading - 100%" in call.kwargs["text"]
+    assert _buttons(call) == []
+
+
+async def test_request_card_repaints_when_the_download_leaves_the_queue(fresh_store):
+    ctx, cid = await _stuck_request(fresh_store)
+    ctx.bot_data["sonarr"].get_queue_records.return_value = []
+    await check_stuck(ctx, NOW + 5 * MIN)
+    (call,) = await _poll_card(ctx, fresh_store, cid, None, last=STUCK_CARD_LINE)
+    assert "Looking for another release" in call.kwargs["text"]
+    assert _buttons(call) == []
+
+
+async def test_a_download_the_admin_was_not_told_about_leaves_the_request_card(
+        fresh_store):
+    cid = await _request_card(fresh_store)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_season_rec()]))
+    await check_stuck(ctx, NOW - 5 * MIN)                # flagged, under 15 min
+    ctx.bot.edit_message_text = AsyncMock()
+    (call,) = await _poll_card(ctx, fresh_store, cid, _PROGRESS)
+    assert "Downloading - 100%" in call.kwargs["text"] and _buttons(call) == []
+    card = next(c for c in await fresh_store.list_progress_cards())
+    assert await request_card_state(ctx, card) is None
+
+
+async def test_the_request_holder_can_ping_once_a_day(fresh_store, monkeypatch):
+    ctx, _ = await _stuck_request(fresh_store)
+    monkeypatch.setattr(stuck_downloads, "_now", lambda: NOW)
+    answers = await _tap(ctx)
+    (call,) = _sent(ctx)
+    assert call.kwargs["chat_id"] == ADMIN
+    assert call.kwargs["reply_parameters"].message_id == 500
+    assert "Show - Season 2" in call.kwargs["text"] and "stuck" in call.kwargs["text"]
+    assert "Pinged the Admin" in answers[-1][0]
+    monkeypatch.setattr(stuck_downloads, "_now", lambda: NOW + 300 * MIN)
+    answers = await _tap(ctx)
+    assert len(_sent(ctx)) == 1
+    assert "again in about 19 hours" in answers[-1][0]
+
+
+async def test_only_the_request_holder_can_ping(fresh_store):
+    ctx, _ = await _stuck_request(fresh_store)
+    await _tap(ctx, user=55)
+    await _tap(ctx, user=ADMIN)
+    await _tap(ctx, with_button=False)
+    assert _sent(ctx) == []
