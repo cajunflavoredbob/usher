@@ -31,6 +31,7 @@ from bot.callback_prefixes import RESOLVE
 from bot.plex_wait import plex_lists_new_files, read_plex_target
 from bot.progress_card import (maybe_bump_priority, refresh_arr_downloads,
                                resolve_progress_line)
+from bot.stuck_downloads import card_state
 from bot.shared import (end_action, media_action_key, record_btn,
                         try_begin_action)
 from bot.tickets import (enqueue_fix_completion, resolve_fix_context,
@@ -420,6 +421,15 @@ async def _paint_progress(ctx: ContextTypes.DEFAULT_TYPE, store: UserStore,
                     if await maybe_bump_priority(ctx, progress.download_ids):
                         await store.mark_autofix_bumped(fix.id)
                         fix.bumped = 1
+        # A download the Admin has been told about as stuck replaces the
+        # line, and the card gets a Ping the Admin button (not on a final
+        # line, and not on the Admin's own Fix). When it clears, the normal
+        # line comes back and the stored keyboard with it.
+        ping = None
+        if not final:
+            stuck = await card_state(ctx, fix)
+            if stuck is not None:
+                line, ping = stuck
         if line == fix.last_progress:
             return
         # An edit without reply_markup drops the keyboard, so pass back the
@@ -428,6 +438,9 @@ async def _paint_progress(ctx: ContextTypes.DEFAULT_TYPE, store: UserStore,
         markup = (InlineKeyboardMarkup.de_json(json.loads(fix.reply_markup),
                                                ctx.bot)
                   if fix.reply_markup else None)
+        if ping is not None:
+            rows = list(markup.inline_keyboard) if markup else []
+            markup = InlineKeyboardMarkup([*rows, [ping]])
         await ctx.bot.edit_message_text(
             chat_id=fix.chat_id,
             message_id=fix.message_id,

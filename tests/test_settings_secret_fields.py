@@ -407,3 +407,26 @@ async def test_telegram_save_stores_the_plex_alarm_switch(client):
 def test_plex_alarm_defaults_on():
     from settings import Settings
     assert Settings.from_dict({}).alarm_plex is True
+
+
+async def test_telegram_save_stores_the_stuck_alarm_switch(client):
+    r = await _post(client, "/admin/telegram",
+                    {"admin_telegram_id": "4242", "alarm_stuck": "on"})
+    assert r.status == 200
+    assert client.store.settings.alarm_stuck is True
+    r = await _post(client, "/admin/telegram", {"admin_telegram_id": "4242"})
+    assert client.store.settings.alarm_stuck is False
+
+
+async def test_the_stuck_alarm_checkbox_renders_checked_or_not(client):
+    client.store.settings.alarm_stuck = True
+    html = await (await client.get("/admin", cookies=_cookies())).text()
+    assert 'name="alarm_stuck" checked' in html
+    client.store.settings.alarm_stuck = False
+    html = await (await client.get("/admin", cookies=_cookies())).text()
+    assert 'name="alarm_stuck"' in html and 'name="alarm_stuck" checked' not in html
+
+
+def test_stuck_alarm_defaults_on():
+    from settings import Settings
+    assert Settings.from_dict({}).alarm_stuck is True

@@ -14,17 +14,29 @@ records a season pack spreads across, and a "cleared" DM when it goes away.
 A queue read that fails changes nothing for what it would have covered, so
 an outage never reads as "cleared".
 
-The DM names Sonarr or Radarr: it goes to the Admin only."""
+The DM names Sonarr or Radarr: it goes to the Admin only.
+
+The holder of the Fix's Progress card is told too: its card shows a plain
+"needs the Admin" line (see `card_state`) and, unless the holder is the Admin,
+a "Ping the Admin" button that sends the Admin a short reminder replying to the
+Stuck download DM, at most once per 24 hours per user per Stuck download."""
 from __future__ import annotations
 
 import html
 import logging
-from datetime import datetime, timezone
+import math
+from datetime import datetime, timedelta, timezone
 from typing import Collection, Mapping, Optional
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
+from telegram import (InlineKeyboardButton, InlineKeyboardMarkup,
+                      ReplyParameters, Update)
+from telegram.error import TelegramError
+from telegram.ext import ContextTypes
 
+from bot.callback_prefixes import STUCK_PING
+from bot.hub import keyboard_callbacks
 from bot.htmlcap import cap_html, clip
+from bot.shared import end_action, try_begin_action
 
 logger = logging.getLogger("usher")
 
@@ -34,6 +46,20 @@ FLAGGED_STATUSES = ("warning", "error")
 FLAGGED_STATES = ("importpending", "importblocked")
 APP_LABELS = {"radarr": "Radarr", "sonarr": "Sonarr"}
 MAX_STATUS_LINES = 8
+PING_WINDOW = timedelta(hours=24)
+CALLBACK_DATA_MAX = 64      # bytes, Telegram's limit on a button's callback_data
+
+# What the holder of a Fix's Progress card reads while its download is stuck.
+STUCK_CARD_LINE = ("📥 Downloaded, but it needs the Admin to finish adding it. "
+                   "They've been told.")
+STUCK_CARD_LINE_ADMIN = ("📥 Downloaded, but it needs your help to finish "
+                         "adding it. Check your messages.")
+
+# (app, downloadId) -> the message id of a Stuck download DM that went out
+# while its row could not be updated, so the next check keeps the DM already
+# sent instead of sending it again. In memory only: a restart in that window
+# can still repeat the DM once.
+_told: dict = {}
 
 Key = tuple[str, str]   # (app, downloadId)
 
@@ -88,6 +114,10 @@ def detect_stuck(flagged: Collection[Key], first_seen: Mapping[Key, datetime],
 
 def _fmt(t: datetime) -> str:
     return t.astimezone(timezone.utc).strftime(TS_FORMAT)
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 def _parse(s: str) -> Optional[datetime]:
@@ -162,17 +192,24 @@ def _page_url(ctx, app: str, records: list[dict]) -> str:
 async def _send(ctx, text: str, url: str = "", reply_to: Optional[int] = None):
     """DM the Admin; the Message, or None when the send failed (the next
     check retries). A button the send rejects is dropped and sent again."""
-    bd = ctx.bot_data
-    kwargs = dict(chat_id=bd["admin_id"], text=cap_html(text), parse_mode="HTML",
-                  disable_web_page_preview=True)
-    if reply_to:
-        kwargs["reply_parameters"] = ReplyParameters(
-            message_id=reply_to, allow_sending_without_reply=True)
-    attempts = []
-    if url:
-        attempts.append(InlineKeyboardMarkup(
-            [[InlineKeyboardButton("Open in the app", url=url)]]))
-    attempts.append(None)
+    try:
+        admin_id = ctx.bot_data.get("admin_id")
+        if not admin_id:
+            logger.warning("Stuck download DM skipped: there is no Admin id")
+            return None
+        kwargs = dict(chat_id=admin_id, text=cap_html(text), parse_mode="HTML",
+                      disable_web_page_preview=True)
+        if reply_to and reply_to > 0:
+            kwargs["reply_parameters"] = ReplyParameters(
+                message_id=reply_to, allow_sending_without_reply=True)
+        attempts = []
+        if url:
+            attempts.append(InlineKeyboardMarkup(
+                [[InlineKeyboardButton("Open in the app", url=url)]]))
+        attempts.append(None)
+    except Exception:
+        logger.exception("Stuck download DM could not be built")
+        return None
     for markup in attempts:
         try:
             if markup is not None:
@@ -286,8 +323,19 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
             await store.delete_stuck_download(*key)
 
     # Flagged now: start or keep the clock, and tell once when it is up.
-    first_seen = {k: t for k, r in by_key.items() if k in flagged
-                  and (t := _parse(r.first_seen)) is not None}
+    first_seen: dict[Key, datetime] = {}
+    for key, row in by_key.items():
+        if key not in flagged:
+            continue
+        t = _parse(row.first_seen)
+        if t is None:
+            # An unreadable stored time: start the clock now and store that,
+            # so it is read next check instead of restarting every time.
+            logger.warning("Stuck download %s has an unreadable first-seen "
+                           "time; restarting its clock", key)
+            await store.set_stuck_first_seen(key[0], key[1], _fmt(now))
+        else:
+            first_seen[key] = t
     kept, stuck = detect_stuck(list(flagged), first_seen, now)
     for key, entry in flagged.items():
         fix = entry["fix"]
@@ -310,14 +358,28 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
         if not row.stuck_since:
             await store.set_stuck_since(key[0], key[1], _fmt(now))
         if row.admin_msg_id:
+            _told.pop(key, None)
             continue
-        text = stuck_text(key[0], row.label, row.who, row.release,
-                          entry["records"])
-        sent = await _send(ctx, text, url=_page_url(ctx, key[0], entry["records"]))
-        if sent is not None:
-            mid = getattr(sent, "message_id", None)
-            await store.set_stuck_admin_msg(
-                key[0], key[1], mid if isinstance(mid, int) and mid else -1)
+        mid = _told.get(key)
+        if mid is None:
+            text = stuck_text(key[0], row.label, row.who, row.release,
+                              entry["records"])
+            sent = await _send(ctx, text,
+                               url=_page_url(ctx, key[0], entry["records"]))
+            if sent is None:
+                continue
+            got = getattr(sent, "message_id", None)
+            mid = got if isinstance(got, int) and got else -1
+            _told[key] = mid
+        try:
+            await store.set_stuck_admin_msg(key[0], key[1], mid)
+        except Exception:
+            # The DM is out; the next check retries only the write.
+            logger.exception("Stuck download DM sent but not recorded")
+            continue
+        _told.pop(key, None)
+    for key in [k for k in _told if k not in flagged]:
+        del _told[key]
 
 
 # --- /status -----------------------------------------------------------------
@@ -330,3 +392,111 @@ async def status_lines(ctx) -> list[str]:
             f"({APP_LABELS.get(r.app, r.app)}, for {html.escape(clip(r.who))})"
             + (f": {html.escape(clip(r.release))}" if r.release else "")
             for r in rows]
+
+
+# --- The Progress card -------------------------------------------------------
+
+async def card_state(ctx, fix) -> Optional[tuple[str, Optional[InlineKeyboardButton]]]:
+    """What a Fix's Progress card shows while its download is stuck: (the
+    line, the Ping the Admin button or None), or None when nothing is stuck.
+    Stuck means the Admin has been told and no cleared note is due. The button
+    is left off for the Admin's own Fix (they already have the DM), and when
+    the download id is too long for a button."""
+    try:
+        rows = [r for r in await ctx.bot_data["store"].list_stuck_downloads()
+                if r.fix_id == fix.id and r.stuck_since and r.admin_msg_id
+                and not r.cleared]
+    except Exception:
+        logger.exception("Stuck download card lookup failed")
+        return None
+    if not rows:
+        return None
+    if fix.user_id == ctx.bot_data.get("admin_id"):
+        return STUCK_CARD_LINE_ADMIN, None
+    data = ping_data(rows[0].app, rows[0].download_id)
+    if len(data.encode("utf-8")) > CALLBACK_DATA_MAX:
+        return STUCK_CARD_LINE, None
+    return STUCK_CARD_LINE, InlineKeyboardButton("🔔 Ping the Admin",
+                                                 callback_data=data)
+
+
+def ping_data(app: str, download_id: str) -> str:
+    return f"{STUCK_PING}:{app[:1]}:{download_id}"
+
+
+def _in_words(seconds: float) -> str:
+    if seconds >= 3600:
+        hours = math.ceil(seconds / 3600)
+        return f"about {hours} hour{'s' if hours != 1 else ''}"
+    minutes = max(1, math.ceil(seconds / 60))
+    return f"{minutes} minute{'s' if minutes != 1 else ''}"
+
+
+async def stuck_ping(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """The holder of a Fix Progress card tapped "Ping the Admin": a short
+    reminder DM to the Admin, replying to the Stuck download DM. Once per 24
+    hours per user per Stuck download; the claim is stored, so it survives a
+    restart."""
+    q = update.callback_query
+    parts = (q.data or "").split(":", 2)
+    if len(parts) != 3 or parts[1] not in ("s", "r") or not parts[2]:
+        await q.answer()
+        logger.warning("Unparseable callback data: %r", q.data)
+        return
+    # Only a tap on a message that really offers this button counts.
+    if q.data not in keyboard_callbacks(q.message):
+        await q.answer()
+        return
+    app = {"s": "sonarr", "r": "radarr"}[parts[1]]
+    download_id = parts[2]
+    user_id = q.from_user.id
+    store = ctx.bot_data["store"]
+    admin_id = ctx.bot_data.get("admin_id")
+    key = f"stkping:{app}:{download_id}:{user_id}"
+    if not try_begin_action(ctx, key):
+        await q.answer("Already pinged.")
+        return
+    try:
+        if user_id == admin_id:
+            await q.answer("You already have the message about this one.")
+            return
+        row = next((r for r in await store.list_stuck_downloads()
+                    if (r.app, r.download_id) == (app, download_id)), None)
+        if row is None or row.cleared or not row.stuck_since:
+            await q.answer("That one isn't stuck any more.", show_alert=True)
+            return
+        fix = next((f for f in await store.list_pending_autofixes()
+                    if f.id == row.fix_id), None)
+        if fix is None or fix.user_id != user_id:
+            await q.answer()
+            return
+        if not admin_id:
+            await q.answer("There is no Admin to ping.", show_alert=True)
+            return
+        now = _now()
+        blocked = await store.claim_stuck_ping(
+            app, download_id, user_id, _fmt(now), _fmt(now - PING_WINDOW))
+        if blocked is not None:
+            last = _parse(blocked)
+            wait = ((last + PING_WINDOW - now).total_seconds()
+                    if last is not None else PING_WINDOW.total_seconds())
+            await q.answer(f"You already pinged the Admin. You can ping again "
+                           f"in {_in_words(wait)}.", show_alert=True)
+            return
+        text = (f"🔔 <b>{html.escape(clip(row.who))}</b> is asking about a "
+                f"stuck download: <b>{html.escape(clip(row.label))}</b>")
+        if row.release:
+            text += f"\n{html.escape(clip(row.release))}"
+        sent = await _send(ctx, text, reply_to=row.admin_msg_id)
+        if sent is None:
+            await store.release_stuck_ping(app, download_id, user_id)
+            await q.answer("Couldn't reach the Admin. Try again in a moment.",
+                           show_alert=True)
+            return
+        try:
+            await q.answer("Pinged the Admin. You can ping again in 24 hours.",
+                           show_alert=True)
+        except TelegramError as exc:
+            logger.debug("callback answer failed", exc_info=exc)
+    finally:
+        end_action(ctx, key)

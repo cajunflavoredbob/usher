@@ -124,6 +124,10 @@ FOLLOWUP_ANSWER: Final = "tkfu"       # tkfu:<ticket_id>:yes|no the Reporter's
 ASK_ADMIN: Final = "askadm"           # askadm:<ticket_id> "Ask the Admin to try a
                                       # different release" (global handler)
 
+STUCK_PING: Final = "stkp"            # stkp:<s|r>:<downloadId> "Ping the Admin" on a
+                                      # Fix Progress card with a Stuck download
+                                      # (global handler, gate-exempt)
+
 # Hubs (shared by every Hub; see bot.hub)
 HUB_OPEN: Final = "hubo"              # hubo:<hub> "⬅️ <Hub>" back button:
                                       # re-render that Hub in place

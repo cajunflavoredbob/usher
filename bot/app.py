@@ -109,6 +109,7 @@ from bot.callback_prefixes import (
     TK_FIX,
     FOLLOWUP_ANSWER,
     ASK_ADMIN,
+    STUCK_PING,
     TK_FIX_MARK_FAILED,
     TK_FIX_REDOWNLOAD,
     TK_OPEN,
@@ -163,6 +164,7 @@ from bot.requests_cmd import cmd_requests, requests_hub_mine, rq_list_cancel
 from bot.request_admin import rq_admin_action
 from bot.resolve_flow import _resolve_conversation
 from bot.ask_admin import ask_admin
+from bot.stuck_downloads import stuck_ping
 from bot.shared import (
     ISSUE_KEYS,
     ISSUE_OWNER_KEY,
@@ -654,6 +656,8 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(CallbackQueryHandler(tk_fix_redownload, pattern=fr"^{TK_FIX_REDOWNLOAD}:\d+$"))
     app.add_handler(CallbackQueryHandler(tk_fix_mark_failed, pattern=fr"^{TK_FIX_MARK_FAILED}:\d+$"))
     app.add_handler(CallbackQueryHandler(ask_admin, pattern=fr"^{ASK_ADMIN}:\d+$"))
+    app.add_handler(CallbackQueryHandler(
+        stuck_ping, pattern=fr"^{STUCK_PING}:[sr]:.+$"))
     app.add_handler(CallbackQueryHandler(
         followup_answer, pattern=fr"^{FOLLOWUP_ANSWER}:\d+:(yes|no)$"))
     app.add_handler(CallbackQueryHandler(tk_back, pattern=fr"^({TK_BACK}|{TK_BACK_LIST}|{TK_BACK_DM}):\d+$"))

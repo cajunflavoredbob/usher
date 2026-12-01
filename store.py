@@ -527,6 +527,19 @@ class UserStore:
                 )
                 """
             )
+            # Pings: when a User last pinged the Admin about a Stuck download,
+            # one row per (app, downloadId, user); the limit is once a day.
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS stuck_pings (
+                    app TEXT NOT NULL,
+                    download_id TEXT NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    pinged_at TEXT NOT NULL,
+                    PRIMARY KEY (app, download_id, user_id)
+                )
+                """
+            )
             # Access asks: one row per Telegram user (a stranger asking the
             # Admin for an Invite). status is open, approved or ignored.
             c.execute(
@@ -2219,6 +2232,48 @@ class UserStore:
             with self._conn() as c:
                 c.execute("DELETE FROM stuck_downloads "
                           "WHERE app = ? AND download_id = ?", (app, download_id))
+        await self._run(_do)
+
+    async def set_stuck_first_seen(self, app: str, download_id: str,
+                                   first_seen: str) -> None:
+        """Replace a stored first-seen time (used to repair an unreadable one)."""
+        def _do():
+            with self._conn() as c:
+                c.execute("UPDATE stuck_downloads SET first_seen = ? "
+                          "WHERE app = ? AND download_id = ?",
+                          (first_seen, app, download_id))
+        await self._run(_do)
+
+    async def claim_stuck_ping(self, app: str, download_id: str, user_id: int,
+                               now: str, cutoff: str) -> Optional[str]:
+        """Record a ping by `user_id` at `now` ("%Y-%m-%d %H:%M:%S", UTC).
+        None when it is recorded; otherwise the time of the earlier ping
+        (later than `cutoff`, which is now minus the window) that blocks it.
+        Pings at or before `cutoff` no longer count and are dropped."""
+        def _do() -> Optional[str]:
+            with self._conn() as c:
+                c.execute("DELETE FROM stuck_pings WHERE pinged_at <= ?",
+                          (cutoff,))
+                r = c.execute(
+                    "SELECT pinged_at FROM stuck_pings "
+                    "WHERE app = ? AND download_id = ? AND user_id = ?",
+                    (app, download_id, user_id)).fetchone()
+                if r is not None:
+                    return r[0]
+                c.execute("INSERT INTO stuck_pings (app, download_id, user_id, "
+                          "pinged_at) VALUES (?, ?, ?, ?)",
+                          (app, download_id, user_id, now))
+                return None
+        return await self._run(_do)
+
+    async def release_stuck_ping(self, app: str, download_id: str,
+                                 user_id: int) -> None:
+        """Undo a claim whose DM never reached the Admin, so a retap can retry."""
+        def _do():
+            with self._conn() as c:
+                c.execute("DELETE FROM stuck_pings WHERE app = ? "
+                          "AND download_id = ? AND user_id = ?",
+                          (app, download_id, user_id))
         await self._run(_do)
 
     # Access asks

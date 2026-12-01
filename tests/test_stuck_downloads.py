@@ -2,6 +2,7 @@
 clients and a real temporary store."""
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -10,11 +11,18 @@ import httpx
 import pytest
 
 from bot.alarms import check_alarms, status_section
-from bot.stuck_downloads import check_stuck, detect_stuck, is_flagged
+from bot import stuck_downloads
+from bot.autofix_poll import _blocklist_on_repeat, _paint_progress
+from bot.stuck_downloads import (STUCK_CARD_LINE, check_stuck, detect_stuck,
+                                 is_flagged, stuck_ping)
+from bot.tickets import apply_fix
+from fix_result import FixResult, ReleaseFingerprint
+from seerr import IssueListItem
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from radarr import RadarrClient
 from sonarr import SonarrClient
 
-from tests._handler_harness import make_ctx
+from tests._handler_harness import make_ctx, make_update
 
 ADMIN = 999
 NOW = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
@@ -348,3 +356,314 @@ async def test_a_cleared_row_whose_dm_failed_alarms_again_when_flagged_again(fre
     await _age(fresh_store, 30)
     await check_stuck(ctx, NOW + 40 * MIN)
     assert any("Stuck download" in c.kwargs["text"] for c in _sent(ctx))
+
+
+# --- minor cases left from the detection review --------------------------------
+
+@pytest.fixture(autouse=True)
+def _clear_told():
+    from bot import stuck_downloads
+    stuck_downloads._told.clear()
+    yield
+    stuck_downloads._told.clear()
+
+
+async def test_an_unreadable_first_seen_does_not_crash_and_is_repaired(fresh_store):
+    await _tv_fix(fresh_store)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_sonarr_rec()]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    with fresh_store._conn() as c:
+        c.execute("UPDATE stuck_downloads SET first_seen = 'garbage'")
+    await check_stuck(ctx, NOW)                  # no crash
+    (row,) = await fresh_store.list_stuck_downloads()
+    assert row.first_seen == NOW.strftime("%Y-%m-%d %H:%M:%S")
+    assert _sent(ctx) == []
+    await check_stuck(ctx, NOW + 16 * MIN)       # the repaired clock runs
+    assert len(_sent(ctx)) == 1
+
+
+async def test_a_missing_admin_id_sends_nothing_and_does_not_crash(fresh_store):
+    await _tv_fix(fresh_store)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_sonarr_rec()]))
+    del ctx.bot_data["admin_id"]
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    assert _sent(ctx) == []
+    assert (await fresh_store.list_stuck_downloads())[0].admin_msg_id is None
+
+
+async def test_a_failed_write_after_the_send_does_not_send_the_dm_twice(
+        fresh_store, monkeypatch):
+    await _tv_fix(fresh_store)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_sonarr_rec()]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    real = fresh_store.set_stuck_admin_msg
+    monkeypatch.setattr(fresh_store, "set_stuck_admin_msg",
+                        AsyncMock(side_effect=RuntimeError("db locked")))
+    await check_stuck(ctx, NOW)                  # DM out, write fails
+    assert len(_sent(ctx)) == 1
+    monkeypatch.setattr(fresh_store, "set_stuck_admin_msg", real)
+    await check_stuck(ctx, NOW + 5 * MIN)        # only the write is retried
+    assert len(_sent(ctx)) == 1
+    assert (await fresh_store.list_stuck_downloads())[0].admin_msg_id == 500
+
+
+# --- every kind of Fix row is watched ------------------------------------------------
+
+def _movie_ctx(store):
+    ctx = make_ctx(admin_id=ADMIN)
+    ctx.bot_data["store"] = store
+    ctx.bot_data["settings_store"].settings.radarr_url = "http://radarr.test"
+    ctx.bot_data["seerr"].get_issue.return_value = IssueListItem(
+        id=5, issue_type=1, status=1, created_at="2026-05-29T12:00:00Z",
+        tmdb_id=12345, media_type="movie", problem_season=None,
+        problem_episode=None, created_by="someone")
+    ctx.bot.send_message = AsyncMock(
+        side_effect=lambda **kw: SimpleNamespace(message_id=500))
+    ctx.bot.delete_message = AsyncMock()
+    return ctx
+
+
+async def _flagged_movie_check(ctx):
+    rec = _rec(movieId=7, did="M1", movie={"tmdbId": 555})
+    ctx.bot_data["radarr"].get_queue_records = AsyncMock(return_value=[rec])
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+
+
+@pytest.mark.parametrize("data,strategy", [("tkfd:5", "redownload"),
+                                            ("tkfm:5", "mark_failed")])
+async def test_an_admin_redownload_or_mark_failed_row_is_watched(
+        fresh_store, data, strategy):
+    ctx = _movie_ctx(fresh_store)
+    result = FixResult.success("ok", steps_done=["delete", "search"],
+                               poll_info={"movie_id": 7})
+    radarr = ctx.bot_data["radarr"]
+    (radarr.mark_failed if strategy == "mark_failed" else radarr.auto_fix
+     ).return_value = result
+    await apply_fix(make_update(callback_data=data, user_id=ADMIN), ctx,
+                    strategy=strategy)
+    (fix,) = await fresh_store.list_pending_autofixes()
+    assert fix.radarr_movie_id == 7
+    ctx.bot.send_message.reset_mock()
+    await _flagged_movie_check(ctx)
+    (row,) = await fresh_store.list_stuck_downloads()
+    assert (row.app, row.download_id, row.fix_id) == ("radarr", "M1", fix.id)
+    (call,) = _sent(ctx)
+    assert "Stuck download" in call.kwargs["text"]
+
+
+async def test_a_blocklist_on_repeat_retry_row_is_watched(fresh_store):
+    ctx = _movie_ctx(fresh_store)
+    ctx.bot_data["settings_store"].settings.autofix_blocklist_on_repeat = True
+    ctx.bot_data["radarr"].mark_failed.return_value = FixResult.success(
+        "Blocklisted.", ["blocklist", "delete", "search"],
+        poll_info={"movie_id": 7})
+    original = await _movie_fix(fresh_store)
+    (orig,) = await fresh_store.list_pending_autofixes()
+    assert await _blocklist_on_repeat(
+        ctx, fresh_store, orig, ReleaseFingerprint(release_name="A")) is True
+    (retry,) = [f for f in await fresh_store.list_pending_autofixes()
+                if f.id != original]
+    assert retry.auto_blocklisted == 1
+    # the poller completes the original before the retry runs alone
+    await fresh_store.mark_autofix_status(original, "complete")
+    ctx.bot.send_message.reset_mock()
+    await _flagged_movie_check(ctx)
+    (row,) = await fresh_store.list_stuck_downloads()
+    assert (row.download_id, row.fix_id) == ("M1", retry.id)
+    assert len(_sent(ctx)) == 1
+
+
+# --- the Progress card and Ping the Admin -------------------------------------------
+
+REPORTER = 42
+
+
+async def _stuck_fix(store, user=REPORTER, markup=""):
+    """A Fix with a Progress card whose download the Admin was told is stuck."""
+    fid = await _tv_fix(store, user=user)
+    await store.set_autofix_message(fid, 300, reply_markup=markup)
+    ctx = _ctx(store, sonarr=_sonarr([_sonarr_rec()]))
+    ctx.bot_data["sonarr"].get_queue_progress = AsyncMock(return_value=None)
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    ctx.bot.edit_message_text = AsyncMock()
+    ctx.bot.send_message.reset_mock()
+    return ctx, fid
+
+
+async def _card(ctx, store, fid):
+    fix = next(f for f in await store.list_pending_autofixes() if f.id == fid)
+    await _paint_progress(ctx, store, fix)
+    return ctx.bot.edit_message_text.await_args_list
+
+
+def _buttons(call):
+    m = call.kwargs.get("reply_markup")
+    return [b for row in m.inline_keyboard for b in row] if m else []
+
+
+async def test_card_says_it_needs_the_admin_and_offers_a_ping(fresh_store):
+    ctx, fid = await _stuck_fix(fresh_store)
+    (call,) = await _card(ctx, fresh_store, fid)
+    assert STUCK_CARD_LINE in call.kwargs["text"]
+    assert "Downloaded, but it needs the Admin to finish adding it" in call.kwargs["text"]
+    (btn,) = _buttons(call)
+    assert btn.callback_data == "stkp:s:D1"
+    assert "Ping the Admin" in btn.text
+
+
+async def test_card_text_names_no_backend_service(fresh_store):
+    ctx, fid = await _stuck_fix(fresh_store)
+    (call,) = await _card(ctx, fresh_store, fid)
+    shown = call.kwargs["text"] + _buttons(call)[0].text
+    for name in ("Sonarr", "Radarr", "Seerr", "SABnzbd", "Tautulli"):
+        assert name not in shown
+
+
+async def test_card_keeps_its_own_keyboard_and_adds_the_ping_below(fresh_store):
+    back = InlineKeyboardMarkup(
+        [[InlineKeyboardButton("Back", callback_data="hubo:tickets")]])
+    ctx, fid = await _stuck_fix(fresh_store,
+                                markup=json.dumps(back.to_dict()))
+    (call,) = await _card(ctx, fresh_store, fid)
+    assert [b.callback_data for b in _buttons(call)] == ["hubo:tickets", "stkp:s:D1"]
+
+
+async def test_admins_own_fix_card_has_the_line_but_no_ping(fresh_store):
+    ctx, fid = await _stuck_fix(fresh_store, user=ADMIN)
+    (call,) = await _card(ctx, fresh_store, fid)
+    assert "needs your help" in call.kwargs["text"]
+    assert _buttons(call) == []
+
+
+async def test_card_goes_back_to_normal_when_it_is_no_longer_stuck(fresh_store):
+    ctx, fid = await _stuck_fix(fresh_store)
+    await _card(ctx, fresh_store, fid)
+    ctx.bot_data["sonarr"].get_queue_records.return_value = []
+    await check_stuck(ctx, NOW + 5 * MIN)        # cleared: the row goes
+    ctx.bot.edit_message_text.reset_mock()
+    fix = next(f for f in await fresh_store.list_pending_autofixes() if f.id == fid)
+    fix.last_progress = STUCK_CARD_LINE
+    await _paint_progress(ctx, fresh_store, fix)
+    (call,) = ctx.bot.edit_message_text.await_args_list
+    assert "Searching for a replacement" in call.kwargs["text"]
+    assert _buttons(call) == []
+
+
+async def test_the_cards_final_line_still_applies_and_drops_the_ping(fresh_store):
+    ctx, fid = await _stuck_fix(fresh_store)
+    fix = next(f for f in await fresh_store.list_pending_autofixes() if f.id == fid)
+    await _paint_progress(ctx, fresh_store, fix, final="⏱️ Timed out after 24h")
+    (call,) = ctx.bot.edit_message_text.await_args_list
+    assert "Timed out" in call.kwargs["text"] and _buttons(call) == []
+
+
+async def test_a_download_the_admin_was_not_told_about_does_not_change_the_card(fresh_store):
+    fid = await _tv_fix(fresh_store)
+    await fresh_store.set_autofix_message(fid, 300)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_sonarr_rec()]))
+    ctx.bot_data["sonarr"].get_queue_progress = AsyncMock(return_value=None)
+    await check_stuck(ctx, NOW - 5 * MIN)        # flagged, under 15 minutes
+    ctx.bot.edit_message_text = AsyncMock()
+    (call,) = await _card(ctx, fresh_store, fid)
+    assert "Searching for a replacement" in call.kwargs["text"]
+
+
+async def _tap(ctx, user=REPORTER, data="stkp:s:D1", with_button=True):
+    upd = make_update(callback_data=data, user_id=user)
+    if with_button:
+        upd.callback_query.message.reply_markup = InlineKeyboardMarkup(
+            [[InlineKeyboardButton("Ping", callback_data=data)]])
+    await stuck_ping(upd, ctx)
+    return upd.callback_query.answers
+
+
+async def test_ping_replies_to_the_stuck_dm_with_a_short_reminder(fresh_store):
+    ctx, _ = await _stuck_fix(fresh_store)
+    answers = await _tap(ctx)
+    (call,) = _sent(ctx)
+    assert call.kwargs["chat_id"] == ADMIN
+    assert call.kwargs["reply_parameters"].message_id == 500
+    assert "Show S01E01" in call.kwargs["text"] and "stuck" in call.kwargs["text"]
+    assert "Pinged the Admin" in answers[-1][0]
+
+
+async def test_ping_stands_alone_when_the_stuck_dm_id_is_unknown(fresh_store):
+    ctx, _ = await _stuck_fix(fresh_store)
+    await fresh_store.set_stuck_admin_msg("sonarr", "D1", -1)
+    await _tap(ctx)
+    (call,) = _sent(ctx)
+    assert "reply_parameters" not in call.kwargs
+
+
+async def test_a_second_ping_inside_a_day_is_refused_with_when_to_retry(
+        fresh_store, monkeypatch):
+    ctx, _ = await _stuck_fix(fresh_store)
+    monkeypatch.setattr(stuck_downloads, "_now", lambda: NOW)
+    await _tap(ctx)
+    monkeypatch.setattr(stuck_downloads, "_now", lambda: NOW + 300 * MIN)  # +5h
+    answers = await _tap(ctx)
+    assert len(_sent(ctx)) == 1
+    assert "again in about 19 hours" in answers[-1][0]
+
+
+async def test_the_ping_limit_survives_a_restart_and_ends_after_a_day(
+        fresh_store, monkeypatch):
+    ctx, _ = await _stuck_fix(fresh_store)
+    monkeypatch.setattr(stuck_downloads, "_now", lambda: NOW)
+    await _tap(ctx)
+    # a new process: a fresh context over the same store, nothing in memory
+    ctx2 = _ctx(fresh_store, sonarr=_sonarr([_sonarr_rec()]))
+    monkeypatch.setattr(stuck_downloads, "_now", lambda: NOW + 23 * 60 * MIN)
+    await _tap(ctx2)
+    assert _sent(ctx2) == []
+    monkeypatch.setattr(stuck_downloads, "_now", lambda: NOW + 25 * 60 * MIN)
+    await _tap(ctx2)
+    assert len(_sent(ctx2)) == 1
+
+
+async def test_the_limit_is_per_user_and_per_stuck_download(fresh_store, monkeypatch):
+    ctx, _ = await _stuck_fix(fresh_store)
+    monkeypatch.setattr(stuck_downloads, "_now", lambda: NOW)
+    await _tap(ctx)
+    now, cutoff = "2026-12-01 12:00:00", "2026-11-30 12:00:00"
+    # another user's claim on the same download is separate
+    assert await fresh_store.claim_stuck_ping("sonarr", "D1", 77, now, cutoff) is None
+    # the same user's claim on another download is separate
+    assert await fresh_store.claim_stuck_ping("sonarr", "D2", REPORTER, now, cutoff) is None
+    # the same user and download is blocked
+    assert await fresh_store.claim_stuck_ping(
+        "sonarr", "D1", REPORTER, now, cutoff) == now
+
+
+async def test_a_failed_ping_dm_does_not_use_up_the_day(fresh_store):
+    ctx, _ = await _stuck_fix(fresh_store)
+    ctx.bot.send_message = AsyncMock(side_effect=RuntimeError("tg down"))
+    answers = await _tap(ctx)
+    assert "Couldn't reach the Admin" in answers[-1][0]
+    ctx.bot.send_message = AsyncMock(
+        side_effect=lambda **kw: SimpleNamespace(message_id=600))
+    answers = await _tap(ctx)
+    assert "Pinged the Admin" in answers[-1][0]
+
+
+async def test_ping_after_the_download_cleared_says_so(fresh_store):
+    ctx, _ = await _stuck_fix(fresh_store)
+    await fresh_store.delete_stuck_download("sonarr", "D1")
+    answers = await _tap(ctx)
+    assert "isn't stuck any more" in answers[-1][0] and _sent(ctx) == []
+
+
+async def test_only_the_card_holder_can_ping_and_a_forged_tap_does_nothing(fresh_store):
+    ctx, _ = await _stuck_fix(fresh_store)
+    await _tap(ctx, user=55)                     # someone else's tap
+    await _tap(ctx, with_button=False)           # a message without the button
+    assert _sent(ctx) == []
+
+
+async def test_the_admin_tapping_gets_no_ping(fresh_store):
+    ctx, _ = await _stuck_fix(fresh_store, user=ADMIN)
+    await _tap(ctx, user=ADMIN)
+    assert _sent(ctx) == []
