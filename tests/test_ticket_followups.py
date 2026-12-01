@@ -284,14 +284,14 @@ async def client(tmp_path, monkeypatch):
 
 
 async def _post(c, **fields):
-    data = {"csrf_token": CSRF, "daily_autofix_limit": "3", **fields}
-    return await c.post("/admin/autofix", data=data,
+    data = {"csrf_token": CSRF, **fields}
+    return await c.post("/admin/tickets", data=data,
                         cookies={webui.SESSION_COOKIE: _SESSION,
                                  "usher_csrf": CSRF})
 
 
 async def test_panel_shows_the_defaults(client):
-    r = await client.get("/admin/autofix", cookies={webui.SESSION_COOKIE: _SESSION})
+    r = await client.get("/admin/tickets", cookies={webui.SESSION_COOKIE: _SESSION})
     html = await r.text()
     assert 'name="followup_delay_days" value="3"' in html
     assert 'name="autoclose_days" value="7"' in html

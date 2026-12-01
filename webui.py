@@ -5,13 +5,16 @@ Routes (auth middleware covers everything except setup/login):
   GET/POST /admin/login      -- session login
   POST     /admin/logout
   GET      /admin            -- Settings overview (old ?tab= links redirect)
-  GET      /admin/{seerr|plex|tautulli|sabnzbd|telegram|autofix|password|backup}
+  GET      /admin/{seerr|plex|radarr|sonarr|tautulli|sabnzbd|telegram|autofix
+           |tickets|password|backup}
                              -- one page per topic
-  POST     /admin/telegram | /admin/seerr | /admin/autofix | /admin/sabnzbd
+  POST     /admin/telegram | /admin/seerr | /admin/radarr | /admin/sonarr
+           | /admin/autofix | /admin/tickets | /admin/sabnzbd
            | /admin/tautulli | /admin/plex
                              -- save one topic page each (the webhook secret
                                 saves with Seerr)
-  POST     /admin/test/{telegram|seerr|autofix|sabnzbd|tautulli|plex|webhook}
+  POST     /admin/test/{telegram|seerr|radarr|sonarr|sabnzbd|tautulli|plex
+           |webhook}
                              -- connection tests (JSON)
   GET      /admin/seerr/newplex-warning          -- banner state (JSON)
   POST     /admin/seerr/newplex-warning/dismiss
@@ -872,6 +875,14 @@ TOPICS = (
            "Optional. Connects Usher to your Plex server itself, so it can "
            "look up a title's files and ask Plex to scan. Leave both fields "
            "empty and Usher works as before."),
+    _Topic("radarr", "Radarr", "connections",
+           "Deletes a movie's bad file and searches again",
+           "Optional. Lets Auto-fix delete a movie's file and search for a "
+           "replacement."),
+    _Topic("sonarr", "Sonarr", "connections",
+           "Deletes an episode's bad file and searches again",
+           "Optional. Lets Auto-fix delete an episode's file and search for a "
+           "replacement."),
     _Topic("tautulli", "Tautulli", "connections",
            "Watch stats and playback details",
            "Optional. Lets Usher show watch stats and playback details. Every "
@@ -883,9 +894,13 @@ TOPICS = (
            "Bot token, notifications, Digest, retries and alarms",
            "The bot's identity, and what it sends to Users and to you."),
     _Topic("autofix", "Auto-fix", "features",
-           "Radarr and Sonarr, who can use it, Ticket follow-ups",
+           "Who can use it, the daily limit, repeats",
            "On a Video, Audio, or Subtitles Ticket, Radarr or Sonarr deletes "
-           "the file and searches for a replacement."),
+           "the file and searches for a replacement. The Radarr and Sonarr "
+           "connections have their own pages."),
+    _Topic("tickets", "Tickets", "features",
+           "Follow-ups and auto-close",
+           "What Usher does with Tickets that stay open."),
     _Topic("password", "Password", "account",
            "Change the password you sign in with",
            "Change the password you sign in to this panel with."),
@@ -927,6 +942,14 @@ def _status_plex(s: Settings):
     return _connection_status(s.plex_server_url, s.plex_server_token)
 
 
+def _status_radarr(s: Settings):
+    return _connection_status(s.radarr_url, s.radarr_api_key)
+
+
+def _status_sonarr(s: Settings):
+    return _connection_status(s.sonarr_url, s.sonarr_api_key)
+
+
 def _status_tautulli(s: Settings):
     return _connection_status(s.tautulli_url, s.tautulli_api_key)
 
@@ -954,6 +977,12 @@ def _status_autofix(s: Settings):
     return "Radarr and Sonarr not set up", "notset"
 
 
+def _status_tickets(s: Settings):
+    if not s.ticket_followups_enabled:
+        return "Follow-ups off", "plain"
+    return f"Follow up after {s.followup_delay_days} days", "plain"
+
+
 def _status_password(s: Settings):
     return f"Signed in as {s.admin.username}", "plain"
 
@@ -964,8 +993,10 @@ def _status_backup(s: Settings):
 
 _STATUS = {
     "seerr": _status_seerr, "plex": _status_plex,
+    "radarr": _status_radarr, "sonarr": _status_sonarr,
     "tautulli": _status_tautulli, "sabnzbd": _status_sabnzbd,
     "telegram": _status_telegram, "autofix": _status_autofix,
+    "tickets": _status_tickets,
     "password": _status_password, "backup": _status_backup,
 }
 
@@ -1180,6 +1211,34 @@ def _form_telegram(c: _Ctx) -> str:
 """
 
 
+def _form_arr(c: _Ctx, label: str, key: str, port: str) -> str:
+    """Radarr and Sonarr share one shape: a URL, an API key, Test and Save."""
+    s, v = c.s, c.v
+    return f"""
+<form id="{key}-form" method="POST" action="/admin/{key}">
+  {c.csrf}
+  <label>{label} URL <span class="note">optional</span></label>
+  <input type="text" name="{key}_url" value="{_esc(v.text(f"{key}_url"))}" placeholder="http://192.0.2.10:{port}">
+  <label>{label} API Key</label>
+  {_secret_field(f"{key}_api_key", getattr(s, f"{key}_api_key"), clearable=True)}
+  <div class="note">In {label}: Settings → General → API Key.</div>
+  <div class="btn-row divided">
+    <button type="button" class="test-btn" data-test="{key}" data-form="{key}-form">Test</button>
+    <button type="submit">Save</button>{c.marker(key)}
+    <span class="test-detail" data-detail="{key}"></span>
+  </div>
+</form>
+"""
+
+
+def _form_radarr(c: _Ctx) -> str:
+    return _form_arr(c, "Radarr", "radarr", "7878")
+
+
+def _form_sonarr(c: _Ctx) -> str:
+    return _form_arr(c, "Sonarr", "sonarr", "8989")
+
+
 def _form_autofix(c: _Ctx) -> str:
     s, v = c.s, c.v
     allow_all = v.checked("autofix_allow_all")
@@ -1194,16 +1253,6 @@ def _form_autofix(c: _Ctx) -> str:
     return f"""
 <form id="autofix-form" method="POST" action="/admin/autofix">
   {c.csrf}
-  <label>Radarr URL <span class="note">optional</span></label>
-  <input type="text" name="radarr_url" value="{_esc(v.text("radarr_url"))}" placeholder="http://192.0.2.10:7878">
-  <label>Radarr API Key</label>
-  {_secret_field("radarr_api_key", s.radarr_api_key, clearable=True)}
-
-  <label>Sonarr URL <span class="note">optional</span></label>
-  <input type="text" name="sonarr_url" value="{_esc(v.text("sonarr_url"))}" placeholder="http://192.0.2.10:8989">
-  <label>Sonarr API Key</label>
-  {_secret_field("sonarr_api_key", s.sonarr_api_key, clearable=True)}
-
   <label>Allowed Telegram User IDs</label>
   <label class="inline-check" for="autofix-allow-all">
     <input type="checkbox" id="autofix-allow-all" name="autofix_allow_all"{allow_all}>
@@ -1227,7 +1276,18 @@ def _form_autofix(c: _Ctx) -> str:
   </label>
   <div class="note">When a Reporter's Auto-fix brings back what looks like the same release, Usher runs Mark Failed once by itself: it blocklists that release and searches again. Off by default. Risks: a good release can be blocklisted when the download client was at fault; the only available release can be removed; and the blocklist grows. Admin Fixes never trigger it.</div>
 
-  <h2>Ticket follow-ups</h2>
+  <div class="btn-row divided">
+    <button type="submit">Save</button>{c.marker("autofix")}
+  </div>
+</form>
+"""
+
+
+def _form_tickets(c: _Ctx) -> str:
+    v = c.v
+    return f"""
+<form id="tickets-form" method="POST" action="/admin/tickets">
+  {c.csrf}
   <label class="inline-check" for="ticket-followups">
     <input type="checkbox" id="ticket-followups" name="ticket_followups_enabled"{v.checked("ticket_followups_enabled")}>
     Follow up on open Tickets
@@ -1243,9 +1303,7 @@ def _form_autofix(c: _Ctx) -> str:
   <div class="note">Must be greater than the Follow-up delay. Default {DEFAULT_AUTOCLOSE_DAYS}.</div>
 
   <div class="btn-row divided">
-    <button type="button" class="test-btn" data-test="autofix" data-form="autofix-form">Test</button>
-    <button type="submit">Save</button>{c.marker("autofix")}
-    <span class="test-detail" data-detail="autofix"></span>
+    <button type="submit">Save</button>{c.marker("tickets")}
   </div>
 </form>
 """
@@ -1292,9 +1350,11 @@ def _form_backup(c: _Ctx) -> str:
 
 
 _FORMS = {
-    "seerr": _form_seerr, "plex": _form_plex, "tautulli": _form_tautulli,
+    "seerr": _form_seerr, "plex": _form_plex, "radarr": _form_radarr,
+    "sonarr": _form_sonarr, "tautulli": _form_tautulli,
     "sabnzbd": _form_sabnzbd, "telegram": _form_telegram,
-    "autofix": _form_autofix, "password": _form_password,
+    "autofix": _form_autofix, "tickets": _form_tickets,
+    "password": _form_password,
     "backup": _form_backup,
 }
 
@@ -1951,38 +2011,40 @@ async def seerr_post(request: web.Request) -> web.Response:
     return await _save_and_render(request, topic="seerr")
 
 
-async def autofix_post(request: web.Request) -> web.Response:
+async def _arr_post(request: web.Request, key: str, label: str) -> web.Response:
+    """Save one of the Radarr or Sonarr pages: its URL and API key only."""
     store: SettingsStore = request.app["settings_store"]
     form = await request.post()
     csrf_resp = _csrf_check_or_403(request, form)
     if csrf_resp is not None:
         return csrf_resp
     s = store.settings
-    for field_name, label in (("radarr_url", "Radarr URL"),
-                              ("sonarr_url", "Sonarr URL")):
-        value = (form.get(field_name) or "").strip()
-        url_err = validate_public_url(value) if value else None
-        if url_err:
-            return _topic_error(request, "autofix", f"{label}: {url_err}", form)
-    # Follow-up ages: a field not sent keeps the saved value.
-    ages: dict[str, int] = {}
-    for name, label in (("followup_delay_days", "Follow-up delay"),
-                        ("autoclose_days", "Auto-close age")):
-        if form.get(name) is None:
-            ages[name] = getattr(s, name)
-            continue
-        try:
-            ages[name] = int(str(form.get(name)).strip())
-            if ages[name] < 1:
-                raise ValueError
-        except ValueError:
-            return _topic_error(
-                request, "autofix",
-                f"{label} must be a whole number of days, at least 1.", form)
-    if ages["autoclose_days"] <= ages["followup_delay_days"]:
-        return _topic_error(
-            request, "autofix",
-            "Auto-close age must be greater than the Follow-up delay.", form)
+    url = (form.get(f"{key}_url") or "").strip()
+    url_err = validate_public_url(url) if url else None
+    if url_err:
+        return _topic_error(request, key, f"{label} URL: {url_err}", form)
+    setattr(s, f"{key}_url", url)
+    setattr(s, f"{key}_api_key", _form_secret(
+        form, f"{key}_api_key", getattr(s, f"{key}_api_key"), clearable=True))
+    return await _save_and_render(request, topic=key)
+
+
+async def radarr_post(request: web.Request) -> web.Response:
+    return await _arr_post(request, "radarr", "Radarr")
+
+
+async def sonarr_post(request: web.Request) -> web.Response:
+    return await _arr_post(request, "sonarr", "Sonarr")
+
+
+async def autofix_post(request: web.Request) -> web.Response:
+    """The Auto-fix page: who can use it, the daily limit and repeats."""
+    store: SettingsStore = request.app["settings_store"]
+    form = await request.post()
+    csrf_resp = _csrf_check_or_403(request, form)
+    if csrf_resp is not None:
+        return csrf_resp
+    s = store.settings
     unlimited = form.get("daily_autofix_unlimited") is not None
     limit_raw = (form.get("daily_autofix_limit") or "").strip()
     try:
@@ -1999,15 +2061,6 @@ async def autofix_post(request: web.Request) -> web.Response:
             return _topic_error(
                 request, "autofix",
                 "Per-user daily limit must be a positive integer.", form)
-    s.followup_delay_days = ages["followup_delay_days"]
-    s.autoclose_days = ages["autoclose_days"]
-    s.ticket_followups_enabled = form.get("ticket_followups_enabled") is not None
-    s.radarr_url = (form.get("radarr_url") or "").strip()
-    s.radarr_api_key = _form_secret(
-        form, "radarr_api_key", s.radarr_api_key, clearable=True)
-    s.sonarr_url = (form.get("sonarr_url") or "").strip()
-    s.sonarr_api_key = _form_secret(
-        form, "sonarr_api_key", s.sonarr_api_key, clearable=True)
     ids_raw = form.get("allowed_autofix_telegram_ids") or ""
     parsed_ids: list[int] = []
     for chunk in ids_raw.split(","):
@@ -2023,6 +2076,39 @@ async def autofix_post(request: web.Request) -> web.Response:
         form.get("autofix_blocklist_on_repeat") is not None)
     s.daily_autofix_limit = limit
     return await _save_and_render(request, topic="autofix")
+
+
+async def tickets_post(request: web.Request) -> web.Response:
+    """The Tickets page: follow-ups on or off, the delay and the auto-close age."""
+    store: SettingsStore = request.app["settings_store"]
+    form = await request.post()
+    csrf_resp = _csrf_check_or_403(request, form)
+    if csrf_resp is not None:
+        return csrf_resp
+    s = store.settings
+    # Follow-up ages: a field not sent keeps the saved value.
+    ages: dict[str, int] = {}
+    for name, label in (("followup_delay_days", "Follow-up delay"),
+                        ("autoclose_days", "Auto-close age")):
+        if form.get(name) is None:
+            ages[name] = getattr(s, name)
+            continue
+        try:
+            ages[name] = int(str(form.get(name)).strip())
+            if ages[name] < 1:
+                raise ValueError
+        except ValueError:
+            return _topic_error(
+                request, "tickets",
+                f"{label} must be a whole number of days, at least 1.", form)
+    if ages["autoclose_days"] <= ages["followup_delay_days"]:
+        return _topic_error(
+            request, "tickets",
+            "Auto-close age must be greater than the Follow-up delay.", form)
+    s.followup_delay_days = ages["followup_delay_days"]
+    s.autoclose_days = ages["autoclose_days"]
+    s.ticket_followups_enabled = form.get("ticket_followups_enabled") is not None
+    return await _save_and_render(request, topic="tickets")
 
 
 async def tautulli_post(request: web.Request) -> web.Response:
@@ -2552,56 +2638,40 @@ async def test_seerr(request: web.Request) -> web.Response:
         await client.close()
 
 
-async def test_autofix(request: web.Request) -> web.Response:
-    """Ping whichever of Radarr/Sonarr have a URL filled in. PASS only if
-    every configured client succeeds."""
+async def _test_arr(request: web.Request, key: str, label: str,
+                    client_cls) -> web.Response:
+    """Ping Radarr or Sonarr with the typed (unsaved) URL + API key."""
     form = await request.post()
     guard = await _test_csrf_guard(request, form)
     if guard is not None:
         return guard
     saved = request.app["settings_store"].settings
-    targets = (
-        ("Radarr", RadarrClient, form.get("radarr_url"),
-         _form_secret(form, "radarr_api_key", saved.radarr_api_key)),
-        ("Sonarr", SonarrClient, form.get("sonarr_url"),
-         _form_secret(form, "sonarr_api_key", saved.sonarr_api_key)),
-    )
-    results: list[str] = []
-    ok_all = True
-    any_configured = False
-    for name, cls, url, key in targets:
-        url = (url or "").strip()
-        key = (key or "").strip()
-        if not url:
-            continue
-        any_configured = True
-        if (url_err := validate_public_url(url)):
-            ok_all = False
-            results.append(f"{name}: {url_err}")
-            continue
-        key_field = f"{name.lower()}_api_key"
-        if _reuses_stored_key_for_new_url(
-                form, key_field, getattr(saved, key_field), url,
-                getattr(saved, f"{name.lower()}_url")):
-            ok_all = False
-            results.append(f"{name}: {_key_retype_message(name)}")
-            continue
-        if not key:
-            ok_all = False
-            results.append(f"{name}: API key missing")
-            continue
-        client = cls(url, key)
-        try:
-            version = await client.ping()
-            results.append(f"{name}: v{version}")
-        except Exception as exc:
-            ok_all = False
-            results.append(f"{name}: {user_friendly_message(exc, admin=True)}")
-        finally:
-            await client.close()
-    if not any_configured:
-        return _test_json(False, "Neither Radarr nor Sonarr is configured.")
-    return _test_json(ok_all, " · ".join(results))
+    url = (form.get(f"{key}_url") or "").strip()
+    saved_key = getattr(saved, f"{key}_api_key")
+    if _reuses_stored_key_for_new_url(form, f"{key}_api_key", saved_key, url,
+                                      getattr(saved, f"{key}_url")):
+        return _test_json(False, _key_retype_message(label))
+    api_key = _form_secret(form, f"{key}_api_key", saved_key)
+    if not url or not api_key:
+        return _test_json(False, f"{label} URL and API key are required.")
+    if (url_err := validate_public_url(url)):
+        return _test_json(False, url_err)
+    client = client_cls(url, api_key)
+    try:
+        version = await client.ping()
+        return _test_json(True, f"Connected ({label} v{version})")
+    except Exception as exc:
+        return _test_json(False, user_friendly_message(exc, admin=True))
+    finally:
+        await client.close()
+
+
+async def test_radarr(request: web.Request) -> web.Response:
+    return await _test_arr(request, "radarr", "Radarr", RadarrClient)
+
+
+async def test_sonarr(request: web.Request) -> web.Response:
+    return await _test_arr(request, "sonarr", "Sonarr", SonarrClient)
 
 
 async def test_tautulli(request: web.Request) -> web.Response:
@@ -2926,13 +2996,17 @@ def attach_webui(
         app.router.add_get(f"/admin/{topic.key}", _make_topic_get(topic.key))
     app.router.add_post("/admin/telegram", telegram_post)
     app.router.add_post("/admin/seerr", seerr_post)
+    app.router.add_post("/admin/radarr", radarr_post)
+    app.router.add_post("/admin/sonarr", sonarr_post)
     app.router.add_post("/admin/autofix", autofix_post)
+    app.router.add_post("/admin/tickets", tickets_post)
     app.router.add_post("/admin/sabnzbd", sabnzbd_post)
     app.router.add_post("/admin/tautulli", tautulli_post)
     app.router.add_post("/admin/plex", plex_post)
     app.router.add_post("/admin/test/telegram", test_telegram)
     app.router.add_post("/admin/test/seerr", test_seerr)
-    app.router.add_post("/admin/test/autofix", test_autofix)
+    app.router.add_post("/admin/test/radarr", test_radarr)
+    app.router.add_post("/admin/test/sonarr", test_sonarr)
     app.router.add_post("/admin/test/sabnzbd", test_sabnzbd)
     app.router.add_post("/admin/test/tautulli", test_tautulli)
     app.router.add_post("/admin/test/plex", test_plex)

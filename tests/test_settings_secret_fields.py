@@ -64,7 +64,8 @@ async def _post(c, path, fields):
     return await c.post(path, data=data, cookies=_cookies())
 
 
-PAGES = ("seerr", "plex", "tautulli", "sabnzbd", "telegram", "autofix")
+PAGES = ("seerr", "plex", "radarr", "sonarr", "tautulli", "sabnzbd",
+         "telegram", "autofix", "tickets")
 
 
 async def _all_pages(client) -> str:
@@ -100,8 +101,10 @@ async def test_save_response_page_renders_no_stored_secret(client):
 @pytest.mark.parametrize("path,extra,field", [
     ("/admin/telegram", {"admin_telegram_id": "4242"}, "telegram_bot_token"),
     ("/admin/seerr", {"seerr_url": "http://192.0.2.10:5056"}, "seerr_api_key"),
-    ("/admin/autofix", {"daily_autofix_limit": "5"}, "radarr_api_key"),
-    ("/admin/autofix", {"daily_autofix_limit": "5"}, "sonarr_api_key"),
+    ("/admin/radarr", {"radarr_url": "http://192.0.2.10:7878"},
+     "radarr_api_key"),
+    ("/admin/sonarr", {"sonarr_url": "http://192.0.2.10:8989"},
+     "sonarr_api_key"),
     ("/admin/sabnzbd", {"sabnzbd_url": "http://192.0.2.10:8080"},
      "sabnzbd_api_key"),
     ("/admin/tautulli", {"tautulli_url": "http://192.0.2.10:8181",
@@ -167,10 +170,10 @@ async def test_blank_field_tests_use_stored_secrets(client, monkeypatch):
 
     assert (await go("seerr", {"seerr_url": "http://192.0.2.10:5056",
                                "seerr_api_key": ""}))["ok"]
-    assert (await go("autofix", {"radarr_url": "http://192.0.2.10:7878",
-                                 "radarr_api_key": "",
-                                 "sonarr_url": "http://192.0.2.10:8989",
-                                 "sonarr_api_key": ""}))["ok"]
+    assert (await go("radarr", {"radarr_url": "http://192.0.2.10:7878",
+                                "radarr_api_key": ""}))["ok"]
+    assert (await go("sonarr", {"sonarr_url": "http://192.0.2.10:8989",
+                                "sonarr_api_key": ""}))["ok"]
     assert (await go("sabnzbd", {"sabnzbd_url": "http://192.0.2.10:8080",
                                  "sabnzbd_api_key": ""}))["ok"]
     assert (await go("tautulli", {"tautulli_url": "http://192.0.2.10:8181",
@@ -217,11 +220,11 @@ async def test_typed_telegram_and_webhook_secrets_replace_stored(client):
     assert client.store.settings.webhook_secret == "new-secret"
 
 
-async def test_whitespace_only_key_in_autofix_test_uses_stored_key(
+async def test_whitespace_only_key_in_radarr_test_uses_stored_key(
         client, monkeypatch):
     _Ping.seen = []
     monkeypatch.setattr(webui, "RadarrClient", _Ping)
-    r = await _post(client, "/admin/test/autofix",
+    r = await _post(client, "/admin/test/radarr",
                     {"radarr_url": "http://192.0.2.10:7878",
                      "radarr_api_key": "   "})
     assert json.loads(await r.text())["ok"]
@@ -232,8 +235,10 @@ async def test_whitespace_only_key_in_autofix_test_uses_stored_key(
 # Clear control for optional keys
 
 @pytest.mark.parametrize("path,extra,field", [
-    ("/admin/autofix", {"daily_autofix_limit": "5"}, "radarr_api_key"),
-    ("/admin/autofix", {"daily_autofix_limit": "5"}, "sonarr_api_key"),
+    ("/admin/radarr", {"radarr_url": "http://192.0.2.10:7878"},
+     "radarr_api_key"),
+    ("/admin/sonarr", {"sonarr_url": "http://192.0.2.10:8989"},
+     "sonarr_api_key"),
     ("/admin/sabnzbd", {"sabnzbd_url": "http://192.0.2.10:8080"},
      "sabnzbd_api_key"),
     ("/admin/tautulli", {"tautulli_url": "http://192.0.2.10:8181",
@@ -285,8 +290,8 @@ def _patch_clients(monkeypatch):
     ("seerr", "seerr_url", "seerr_api_key"),
     ("sabnzbd", "sabnzbd_url", "sabnzbd_api_key"),
     ("tautulli", "tautulli_url", "tautulli_api_key"),
-    ("autofix", "radarr_url", "radarr_api_key"),
-    ("autofix", "sonarr_url", "sonarr_api_key"),
+    ("radarr", "radarr_url", "radarr_api_key"),
+    ("sonarr", "sonarr_url", "sonarr_api_key"),
 ])
 async def test_blank_key_test_on_changed_url_is_refused(
         client, monkeypatch, which, urlfield, keyfield):
@@ -316,21 +321,6 @@ async def test_typed_key_test_on_changed_url_still_runs(client, monkeypatch):
                      "seerr_api_key": "typed"})
     assert json.loads(await r.text())["ok"]
     assert _Ping.seen == [("http://198.51.100.7:1234", "typed")]
-
-
-async def test_autofix_test_refuses_changed_radarr_but_pings_unchanged_sonarr(
-        client, monkeypatch):
-    _patch_clients(monkeypatch)
-    r = await _post(client, "/admin/test/autofix",
-                    {"radarr_url": "http://198.51.100.7:7878",
-                     "radarr_api_key": "",
-                     "sonarr_url": "http://192.0.2.10:8989",
-                     "sonarr_api_key": ""})
-    body = json.loads(await r.text())
-    assert body["ok"] is False
-    assert "Radarr" in body["detail"]
-    assert _Ping.seen == [("http://192.0.2.10:8989",
-                           VALUES["sonarr_api_key"])]
 
 
 # Tautulli tab: inactive days, test failure, and the status of "not linked"

@@ -18,8 +18,8 @@ _SESSION = webui._make_session_cookie(SECRET, "admin")
 CSRF = webui.generate_csrf_token(SECRET, _SESSION.rsplit(".", 1)[-1])
 EM_DASH = chr(0x2014)
 
-TOPIC_PAGES = ("seerr", "plex", "tautulli", "sabnzbd", "telegram", "autofix",
-               "password", "backup")
+TOPIC_PAGES = ("seerr", "plex", "radarr", "sonarr", "tautulli", "sabnzbd",
+               "telegram", "autofix", "tickets", "password", "backup")
 # One save route per page that has a form to save (Password and Backup post
 # their own actions).
 SAVE_ROUTES = {
@@ -30,7 +30,10 @@ SAVE_ROUTES = {
     "sabnzbd": {"sabnzbd_url": "http://192.0.2.10:8080"},
     "telegram": {"telegram_bot_token": "123:abc",
                  "admin_telegram_id": "4242"},
+    "radarr": {"radarr_url": "http://192.0.2.10:7878"},
+    "sonarr": {"sonarr_url": "http://192.0.2.10:8989"},
     "autofix": {"daily_autofix_limit": "5"},
+    "tickets": {"followup_delay_days": "2", "autoclose_days": "9"},
 }
 
 
@@ -95,8 +98,9 @@ async def test_the_overview_rows_follow_their_lists(client):
     html = await (await _get(client, "/admin")).text()
     lists = re.findall(r'<div class="list">(.*?)</div></section>', html, re.S)
     hrefs = [re.findall(r'href="/admin/(\w+)"', chunk) for chunk in lists]
-    assert hrefs == [["seerr", "plex", "tautulli", "sabnzbd"],
-                     ["telegram", "autofix"],
+    assert hrefs == [["seerr", "plex", "radarr", "sonarr", "tautulli",
+                      "sabnzbd"],
+                     ["telegram", "autofix", "tickets"],
                      ["password", "backup"]]
 
 
@@ -132,6 +136,13 @@ async def test_feature_rows_show_a_short_summary(client):
                    html, re.S).group(1)
     assert "7 of 7 notifications on" in tg
     assert "Movies only" in af
+    tk = re.search(r'<a class="row" href="/admin/tickets">(.*?)</a>',
+                   html, re.S).group(1)
+    assert "Follow up after 3 days" in tk
+    s.ticket_followups_enabled = False
+    html = await (await _get(client, "/admin")).text()
+    assert "Follow-ups off" in html
+    s.ticket_followups_enabled = True
     s.tg_notify_requester = False
     s.sonarr_url, s.sonarr_api_key = "http://192.0.2.10:8989", "k"
     html = await (await _get(client, "/admin")).text()
@@ -221,10 +232,31 @@ async def test_the_telegram_and_autofix_pages_still_hold_today_fields(client):
                  "auto_retry_tries", "alarm_disk", "low_disk_gb"):
         assert f'name="{name}"' in tg
     af = await (await _get(client, "/admin/autofix")).text()
-    for name in ("radarr_url", "sonarr_api_key", "autofix_allow_all",
-                 "daily_autofix_limit", "ticket_followups_enabled",
-                 "autoclose_days"):
+    for name in ("autofix_allow_all", "allowed_autofix_telegram_ids",
+                 "daily_autofix_unlimited", "daily_autofix_limit",
+                 "autofix_blocklist_on_repeat"):
         assert f'name="{name}"' in af
+    for name in ("radarr_url", "sonarr_api_key", "autoclose_days"):
+        assert f'name="{name}"' not in af
+
+
+@pytest.mark.parametrize("page,key", [("radarr", "Radarr"), ("sonarr", "Sonarr")])
+async def test_each_arr_page_holds_its_own_url_key_test_and_save(client, page, key):
+    html = await (await _get(client, f"/admin/{page}")).text()
+    assert f'name="{page}_url"' in html and f'name="{page}_api_key"' in html
+    assert f'data-test="{page}"' in html
+    assert html.count(">Save</button>") == 1
+    other = "sonarr" if page == "radarr" else "radarr"
+    assert f'name="{other}_url"' not in html
+
+
+async def test_the_tickets_page_holds_the_follow_up_fields(client):
+    html = await (await _get(client, "/admin/tickets")).text()
+    for name in ("ticket_followups_enabled", "followup_delay_days",
+                 "autoclose_days"):
+        assert f'name="{name}"' in html
+    assert 'name="daily_autofix_limit"' not in html
+    assert 'name="radarr_url"' not in html
 
 
 async def test_the_backup_page_holds_the_download_and_restore_forms(client):
@@ -268,18 +300,22 @@ async def test_saving_one_page_never_changes_another_pages_fields(client, page):
             "digest_enabled", "auto_retry_tries", "auto_retry_failed",
             "alarm_health", "alarm_disk", "alarm_plex", "alarm_stuck",
             *webui._NOTIFY_FLAGS},
+        "radarr": {"radarr_url", "radarr_api_key"},
+        "sonarr": {"sonarr_url", "sonarr_api_key"},
         "autofix": {
-            "radarr_url", "radarr_api_key", "sonarr_url", "sonarr_api_key",
             "allowed_autofix_telegram_ids", "autofix_allow_all",
             "daily_autofix_limit", "daily_autofix_unlimited",
-            "autofix_blocklist_on_repeat", "ticket_followups_enabled",
-            "followup_delay_days", "autoclose_days"},
+            "autofix_blocklist_on_repeat"},
+        "tickets": {"ticket_followups_enabled", "followup_delay_days",
+                    "autoclose_days"},
     }[page]
     s = client.store.settings
     # Give every other page's fields distinctive saved values.
     s.plex_server_token, s.tautulli_api_key = "plex-tok", "taut-key"
     s.sabnzbd_boost, s.inactive_share_days = "force", 33
     s.radarr_url, s.radarr_api_key = "http://192.0.2.10:7878", "rk"
+    s.sonarr_url, s.sonarr_api_key = "http://192.0.2.10:8989", "sk"
+    s.daily_autofix_limit, s.autofix_allow_all = 8, True
     s.low_disk_percent, s.digest_hour, s.followup_delay_days = 7, 5, 2
     s.autoclose_days, s.alarm_plex = 9, False
     before = _snapshot(s)
@@ -325,14 +361,78 @@ async def test_a_bad_seerr_save_keeps_typed_urls_but_never_echoes_secrets(client
 async def test_a_bad_autofix_save_keeps_the_typed_checkboxes_and_limit(client):
     r = await _post(client, "/admin/autofix", {
         "daily_autofix_limit": "abc", "autofix_blocklist_on_repeat": "on",
-        "radarr_url": "http://192.0.2.10:7878"})
+        "allowed_autofix_telegram_ids": "111,222"})
     html = await r.text()
     assert r.status == 400
     assert "Per-user daily limit must be a positive integer." in html
     assert 'name="daily_autofix_limit" value="abc"' in html
     assert re.search(r'name="autofix_blocklist_on_repeat"[^>]*checked', html)
-    assert 'value="http://192.0.2.10:7878"' in html
-    assert client.store.settings.radarr_url == ""
+    assert 'value="111,222"' in html
+    assert client.store.settings.allowed_autofix_telegram_ids == []
+
+
+@pytest.mark.parametrize("page,label", [("radarr", "Radarr"),
+                                        ("sonarr", "Sonarr")])
+async def test_a_bad_arr_save_keeps_the_typed_url_and_saves_nothing(
+        client, page, label):
+    r = await _post(client, f"/admin/{page}", {
+        f"{page}_url": "ftp://typed.example", f"{page}_api_key": "typed-secret"})
+    html = await r.text()
+    assert r.status == 400
+    assert f"{label} URL:" in html
+    assert f'name="{page}_url" value="ftp://typed.example"' in html
+    assert "typed-secret" not in html
+    assert getattr(client.store.settings, f"{page}_url") == ""
+    assert getattr(client.store.settings, f"{page}_api_key") == ""
+
+
+@pytest.mark.parametrize("page", ["radarr", "sonarr"])
+async def test_an_arr_save_stores_its_url_and_key(client, page):
+    r = await _post(client, f"/admin/{page}", {
+        f"{page}_url": " http://192.0.2.10:7878 ", f"{page}_api_key": "new-key"})
+    assert r.status == 200
+    s = client.store.settings
+    assert getattr(s, f"{page}_url") == "http://192.0.2.10:7878"
+    assert getattr(s, f"{page}_api_key") == "new-key"
+
+
+async def test_the_autofix_save_leaves_the_ticket_follow_up_fields_alone(client):
+    s = client.store.settings
+    s.followup_delay_days, s.autoclose_days = 2, 9
+    s.ticket_followups_enabled = False
+    r = await _post(client, "/admin/autofix", {"daily_autofix_limit": "4"})
+    assert r.status == 200
+    assert (s.followup_delay_days, s.autoclose_days,
+            s.ticket_followups_enabled) == (2, 9, False)
+    assert s.daily_autofix_limit == 4
+
+
+async def test_the_tickets_save_stores_its_fields_and_keeps_the_rule(client):
+    s = client.store.settings
+    r = await _post(client, "/admin/tickets", {
+        "followup_delay_days": "4", "autoclose_days": "10",
+        "ticket_followups_enabled": "on"})
+    assert r.status == 200
+    assert (s.followup_delay_days, s.autoclose_days,
+            s.ticket_followups_enabled) == (4, 10, True)
+    r = await _post(client, "/admin/tickets", {
+        "followup_delay_days": "6", "autoclose_days": "6"})
+    html = await r.text()
+    assert r.status == 400
+    assert "Auto-close age must be greater than the Follow-up delay." in html
+    assert 'name="followup_delay_days" value="6"' in html
+    assert (s.followup_delay_days, s.autoclose_days) == (4, 10)
+
+
+@pytest.mark.parametrize("which", ["radarr", "sonarr"])
+async def test_the_arr_test_routes_need_a_sign_in_and_a_csrf_token(client, which):
+    r = await client.post(f"/admin/test/{which}", data={},
+                          allow_redirects=False)
+    assert r.status == 302 and r.headers["Location"] == "/admin/login"
+    r = await client.post(f"/admin/test/{which}",
+                          data={"csrf_token": "forged"},
+                          cookies=_cookies(), allow_redirects=False)
+    assert r.status == 403
 
 
 async def test_the_webhook_secret_saves_with_the_seerr_page(client):

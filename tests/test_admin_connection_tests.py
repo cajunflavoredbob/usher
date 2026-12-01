@@ -195,50 +195,55 @@ async def test_seerr_missing_fields(client):
     assert "required" in body["detail"].lower()
 
 
-# --- autofix ----------------------------------------------------------------
+# --- radarr and sonarr -----------------------------------------------------
 
-async def test_autofix_both_pass(client, monkeypatch):
-    monkeypatch.setattr(webui, "RadarrClient",
-                        lambda *a, **k: _FakeArr(version="5.0"))
-    monkeypatch.setattr(webui, "SonarrClient",
-                        lambda *a, **k: _FakeArr(version="4.0"))
-    r = await _post(client, "autofix", {
-        "radarr_url": "http://r", "radarr_api_key": "rk",
-        "sonarr_url": "http://s", "sonarr_api_key": "sk",
-    })
+@pytest.mark.parametrize("which,cls,label", [
+    ("radarr", "RadarrClient", "Radarr"), ("sonarr", "SonarrClient", "Sonarr")])
+async def test_arr_pass(client, monkeypatch, which, cls, label):
+    monkeypatch.setattr(webui, cls, lambda *a, **k: _FakeArr(version="5.0"))
+    r = await _post(client, which, {f"{which}_url": "http://r",
+                                    f"{which}_api_key": "k"})
     body = await _body(r)
     assert body["ok"] is True
-    assert "Radarr: v5.0" in body["detail"]
-    assert "Sonarr: v4.0" in body["detail"]
+    assert f"{label} v5.0" in body["detail"]
 
 
-async def test_autofix_one_fails(client, monkeypatch):
+@pytest.mark.parametrize("which,cls", [
+    ("radarr", "RadarrClient"), ("sonarr", "SonarrClient")])
+async def test_arr_fail(client, monkeypatch, which, cls):
+    monkeypatch.setattr(webui, cls,
+                        lambda *a, **k: _FakeArr(exc=RuntimeError("down")))
+    r = await _post(client, which, {f"{which}_url": "http://r",
+                                    f"{which}_api_key": "k"})
+    assert (await _body(r))["ok"] is False
+
+
+async def test_a_failing_sonarr_does_not_hide_a_working_radarr(client, monkeypatch):
     monkeypatch.setattr(webui, "RadarrClient",
                         lambda *a, **k: _FakeArr(version="5.0"))
     monkeypatch.setattr(webui, "SonarrClient",
                         lambda *a, **k: _FakeArr(exc=RuntimeError("down")))
-    r = await _post(client, "autofix", {
-        "radarr_url": "http://r", "radarr_api_key": "rk",
-        "sonarr_url": "http://s", "sonarr_api_key": "sk",
-    })
+    fields = {"radarr_url": "http://r", "radarr_api_key": "rk",
+              "sonarr_url": "http://s", "sonarr_api_key": "sk"}
+    assert (await _body(await _post(client, "radarr", fields)))["ok"] is True
+    assert (await _body(await _post(client, "sonarr", fields)))["ok"] is False
+
+
+@pytest.mark.parametrize("which,label", [("radarr", "Radarr"),
+                                         ("sonarr", "Sonarr")])
+async def test_arr_missing_fields(client, which, label):
+    r = await _post(client, which, {f"{which}_url": "", f"{which}_api_key": ""})
     body = await _body(r)
     assert body["ok"] is False
-    assert "Radarr: v5.0" in body["detail"]
+    assert f"{label} URL and API key are required." in body["detail"]
+    r = await _post(client, which,
+                    {f"{which}_url": "http://r", f"{which}_api_key": ""})
+    assert (await _body(r))["ok"] is False
 
 
-async def test_autofix_none_configured(client):
-    r = await _post(client, "autofix", {"radarr_url": "", "sonarr_url": ""})
-    body = await _body(r)
-    assert body["ok"] is False
-    assert "Neither" in body["detail"]
-
-
-async def test_autofix_url_without_key(client):
-    r = await _post(client, "autofix",
-                    {"radarr_url": "http://r", "radarr_api_key": ""})
-    body = await _body(r)
-    assert body["ok"] is False
-    assert "API key missing" in body["detail"]
+async def test_the_combined_autofix_test_route_is_gone(client):
+    r = await _post(client, "autofix", {"radarr_url": "http://r"})
+    assert r.status == 404
 
 
 # --- webhook ----------------------------------------------------------------
