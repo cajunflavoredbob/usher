@@ -388,7 +388,8 @@ def _key_retype_message(label: str) -> str:
 
 
 def _secret_field(name: str, stored: str, *, required: bool = False,
-                  field_id: str = "", clearable: bool = False) -> str:
+                  field_id: str = "", clearable: bool = False,
+                  attrs: str = "") -> str:
     """Password input plus the keep-note. The stored value is never rendered:
     a blank POST (or blank Test) falls back to it server-side."""
     id_attr = f' id="{field_id}"' if field_id else ""
@@ -400,7 +401,7 @@ def _secret_field(name: str, stored: str, *, required: bool = False,
                  f'<input type="checkbox" name="clear_{name}"> '
                  f'Remove the saved key</label>')
     return (f'<input type="password"{id_attr} name="{name}" '
-            f'autocomplete="off"{req}>\n  {note}{clear}')
+            f'autocomplete="off"{req}{attrs}>\n  {note}{clear}')
 
 
 def _esc(s) -> str:
@@ -791,6 +792,34 @@ SCRIPT = """
       note.classList.add('show');
       setTimeout(function () { note.classList.remove('show'); }, 2000);
     }
+  });
+
+  // Telegram bot page: while the bot token or Admin Telegram user ID differs
+  // from the loaded value, show the restart warning and relabel Save. The
+  // token field loads blank (the stored one is never rendered), so a typed
+  // token always counts as a change.
+  document.querySelectorAll('form[data-restart-form]').forEach(function (form) {
+    var fields = form.querySelectorAll('[data-restart-label]');
+    var box = form.querySelector('[data-restart-box]');
+    var what = form.querySelector('[data-restart-what]');
+    var save = form.querySelector('[data-restart-save]');
+    if (!box || !what || !save) return;
+    var plain = save.textContent;
+    function restartSync() {
+      var changed = [];
+      for (var i = 0; i < fields.length; i++) {
+        var f = fields[i];
+        if (f.value.trim() !== f.dataset.restartLoaded.trim()) {
+          changed.push(f.dataset.restartLabel);
+        }
+      }
+      what.textContent = changed.join(' and ');
+      box.hidden = changed.length === 0;
+      save.textContent = changed.length ? save.dataset.restartSaveLabel : plain;
+    }
+    form.addEventListener('input', restartSync);
+    window.addEventListener('pageshow', restartSync);
+    restartSync();
   });
 
   // New-Plex-Sign-In warning banner (Seerr page). Fetched async after page
@@ -1315,21 +1344,25 @@ def _form_telegram(c: _Ctx) -> str:
         'Enter a valid token below and Save; Usher then restarts.</div>'
         if _token_rejected else "")
     return f"""
-<form id="telegram-form" method="POST" action="/admin/telegram">
+<form id="telegram-form" method="POST" action="/admin/telegram" data-restart-form>
   {c.csrf}
   {token_rejected_note}
-  <div class="note">Changing the bot token or admin ID restarts the container.</div>
+  <noscript><div class="note">Changing the bot token or the Admin Telegram user ID restarts Usher when you save.</div></noscript>
   <label>Bot Token <span class="note">from @BotFather</span></label>
-  {_secret_field("telegram_bot_token", s.telegram_bot_token, required=True)}
+  {_secret_field("telegram_bot_token", s.telegram_bot_token, required=True,
+                 attrs=' data-restart-label="the bot token" data-restart-loaded=""')}
   <label>Admin Telegram User ID <span class="note">DM @userinfobot</span></label>
-  <input type="text" name="admin_telegram_id" value="{_esc(v.text("admin_telegram_id", admin_tg_val))}" inputmode="numeric" pattern="[0-9]+" required>
+  <input type="text" name="admin_telegram_id" value="{_esc(v.text("admin_telegram_id", admin_tg_val))}" inputmode="numeric" pattern="[0-9]+" required data-restart-label="the Admin Telegram user ID" data-restart-loaded="{_esc(admin_tg_val)}">
   <label>Usher Admin UI URL <span class="note">optional</span></label>
   <input type="text" name="usher_public_url" value="{_esc(v.text("usher_public_url"))}" placeholder="http://192.0.2.15:8765 or https://usher.example.com">
   <div class="note">Linked in the bot's startup DM.</div>
 
+  <div role="status" data-restart-status>
+    <div class="banner-warn" data-restart-box hidden><strong>Saving restarts Usher.</strong> You changed <span data-restart-what></span>. The bot will be offline for about 10 seconds.</div>
+  </div>
   <div class="btn-row divided">
     <button type="button" class="test-btn" data-test="telegram" data-form="telegram-form">Test</button>
-    <button type="submit">Save</button>{c.marker("telegram")}
+    <button type="submit" data-restart-save data-restart-save-label="Save and restart">Save</button>{c.marker("telegram")}
     <span class="test-detail" data-detail="telegram"></span>
   </div>
 </form>
