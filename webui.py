@@ -37,6 +37,7 @@ import zipfile
 from hashlib import sha256
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
+from urllib.parse import quote
 
 import httpx
 from aiohttp import web
@@ -403,57 +404,66 @@ def _esc(s) -> str:
 
 
 CSS = """
-/* Dracula Pro variants (facelessuser/sublime-dracula-scheme):
-   Van Helsing (near-black, blue accent) is the default; Alucard (light,
-   purple accent) is applied via data-theme on <html>, persisted by JS. */
+/* Two palettes taken from the Usher logo, all behind tokens: dark (navy,
+   the default) on :root and light (pale lavender) via data-theme="light" on
+   <html>, persisted by JS. Gold (--accent) marks only the main action; links
+   use --link. --green, --red and --warning are the status colours. */
 :root {
-  --bg: #0b0d0f;
-  --fg: #f8f8f2;
-  --surface: #16191d;
-  --border: #304050;
-  --muted: #708ca9;
-  --label: #9580ff;
-  --accent: #80bfff;
-  --accent-hover: #80ffea;
-  --on-accent: #0b0d0f;
-  --btn-2: #2b333b;
-  --btn-2-hover: #414c58;
-  --btn-2-fg: #f8f8f2;
-  --input-bg: #0b0d0f;
-  --input-locked-bg: #08090b;
-  --code-bg: #23292f;
-  --green: #8aff80;
-  --red: #ff9580;
-  --yellow: #ffff80;
-  --on-status: #0b0d0f;
-  --warn-bg: #26261b;
-  --link: #80bfff;
+  color-scheme: dark;
+  --bg: #0d1424;
+  --fg: #f4f2fb;
+  --surface: #16213e;
+  --surface-2: #1c2a4e;
+  --border: #2d3c66;
+  --muted: #a7b0cc;
+  --label: #c9c2ec;
+  --accent: #f5b83d;
+  --accent-hover: #ffe08a;
+  --on-accent: #16213e;
+  --btn-2: #24325a;
+  --btn-2-hover: #2f3f6d;
+  --btn-2-fg: #f4f2fb;
+  --input-bg: #0d1424;
+  --input-locked-bg: var(--surface-2);
+  --code-bg: var(--surface-2);
+  --green: #7fe3a4;
+  --red: #ff8a80;
+  --warning: #ffb36b;
+  --on-status: #0d1424;
+  --warn-bg: #2b2420;
+  --link: #ffd27a;
+  --glow: rgba(255, 224, 138, 0.10);
 }
-:root[data-theme="alucard"] {
-  --bg: #f5f5f5;
-  --fg: #1f1f1f;
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f3f2f9;
+  --fg: #16213e;
   --surface: #ffffff;
-  --border: #cfcfde;
-  --muted: #635d97;
-  --label: #644ac9;
-  --accent: #644ac9;
-  --accent-hover: #4f3a9f;
-  --on-accent: #ffffff;
-  --btn-2: #dcdeef;
-  --btn-2-hover: #cfcfde;
-  --btn-2-fg: #1f1f1f;
+  --surface-2: #ecebf6;
+  --border: #d8d5ea;
+  --muted: #566079;
+  --label: #5446a6;
+  --accent: #f5b83d;
+  --accent-hover: #ffcd63;
+  --on-accent: #16213e;
+  --btn-2: #e9e4f7;
+  --btn-2-hover: #ddd6f2;
+  --btn-2-fg: #16213e;
   --input-bg: #ffffff;
-  --input-locked-bg: #e9e9ef;
-  --code-bg: #e9e9ef;
-  --green: #14720a;
-  --red: #cb3a2a;
-  --yellow: #836e15;
+  --input-locked-bg: var(--surface-2);
+  --code-bg: var(--surface-2);
+  --green: #1d7445;
+  --red: #b3261e;
+  --warning: #8f4f00;
   --on-status: #ffffff;
-  --warn-bg: #f4eed3;
-  --link: #3654c2;
+  --warn-bg: #fdf1dc;
+  --link: #5446a6;
+  --glow: rgba(245, 184, 61, 0.16);
 }
 body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-       background: var(--bg); color: var(--fg); margin: 0; padding: 20px; line-height: 1.5; }
+       background: radial-gradient(circle at 0 0, var(--glow), transparent 55%) var(--bg);
+       background-repeat: no-repeat; min-height: 100vh; box-sizing: border-box;
+       color: var(--fg); margin: 0; padding: 20px; line-height: 1.5; }
 .container { max-width: 760px; margin: 0 auto; }
 h1, h2 { color: var(--fg); }
 h2 { margin-top: 0; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
@@ -473,17 +483,22 @@ button.danger:hover { background: var(--red); opacity: 0.85; }
 .error { background: var(--red); color: var(--on-status); padding: 10px 14px; border-radius: 4px; margin-bottom: 14px; }
 .success { background: var(--green); color: var(--on-status); padding: 10px 14px; border-radius: 4px; margin-bottom: 14px; }
 .note { color: var(--muted); font-size: 13px; margin-top: 4px; }
-.banner-warn { background: var(--warn-bg); border: 1px solid var(--yellow); color: var(--yellow);
+.banner-warn { background: var(--warn-bg); border: 1px solid var(--warning); color: var(--warning);
                padding: 12px 14px; border-radius: 6px; margin-bottom: 14px;
                font-size: 14px; line-height: 1.5; }
-.banner-warn button { background: var(--yellow); color: var(--on-status); border: none;
+.banner-warn button { background: var(--warning); color: var(--on-status); border: none;
                       padding: 4px 12px; border-radius: 4px; font-weight: 600;
                       cursor: pointer; margin-left: 8px; }
 a { color: var(--link); }
 code { background: var(--code-bg); padding: 2px 6px; border-radius: 3px; font-size: 13px; }
 
+.page-head { display: flex; justify-content: space-between; align-items: center;
+             gap: 14px; margin-bottom: 14px; flex-wrap: wrap; }
+.brand { display: flex; align-items: center; gap: 10px; font-size: 22px;
+         font-weight: 700; color: var(--fg); }
+.brand-logo { width: 34px; height: 34px; flex: none; }
 .topbar { display: flex; justify-content: flex-end; align-items: center;
-          gap: 14px; margin-bottom: 14px; }
+          gap: 14px; }
 .topbar .version { color: var(--muted); font-size: 13px;
                    font-family: ui-monospace, Menlo, monospace; }
 .topbar .logout-form { background: none; padding: 0; margin: 0; display: inline; }
@@ -592,7 +607,8 @@ input.locked { opacity: 0.5; background: var(--input-locked-bg); cursor: not-all
 @media (max-width: 640px) {
   body { padding: 10px; }
   form { padding: 16px; }
-  .topbar { gap: 10px; margin-bottom: 10px; }
+  .page-head { margin-bottom: 10px; }
+  .topbar { gap: 10px; }
   .tab-labels { gap: 3px; }
   .tab-labels label { flex: 1 1 auto; text-align: center;
                       padding: 8px 6px; font-size: 13px; }
@@ -675,18 +691,18 @@ SCRIPT = """
   }
   bindLock('autofix-allow-all', 'allowed-ids');
   bindLock('daily-unlimited', 'daily-limit');
-  // Theme toggle: swaps Van Helsing (dark) <-> Alucard (light) on <html> and
-  // persists the choice; THEME_BOOT reads it back before paint on every page.
+  // Theme toggle: swaps dark <-> light on <html> and persists the choice;
+  // THEME_BOOT reads it back before paint on every page.
   var themeBtn = document.getElementById('theme-toggle');
   function themeSync() {
-    var dark = document.documentElement.getAttribute('data-theme') !== 'alucard';
+    var dark = document.documentElement.getAttribute('data-theme') !== 'light';
     themeBtn.textContent = dark ? '\\u2600' : '\\u263D';
-    themeBtn.title = dark ? 'Switch to Alucard (light)' : 'Switch to Van Helsing (dark)';
+    themeBtn.title = dark ? 'Switch to the light theme' : 'Switch to the dark theme';
   }
   if (themeBtn) {
     themeBtn.addEventListener('click', function () {
-      var next = document.documentElement.getAttribute('data-theme') === 'alucard'
-        ? 'van-helsing' : 'alucard';
+      var next = document.documentElement.getAttribute('data-theme') === 'light'
+        ? 'dark' : 'light';
       document.documentElement.setAttribute('data-theme', next);
       try { localStorage.setItem('usher-theme', next); } catch (e) {}
       themeSync();
@@ -752,23 +768,55 @@ SCRIPT = """
 """
 
 
-# Runs before the stylesheet so the saved theme applies pre-paint (no white
-# flash when Alucard users load a page).
+# Runs before the stylesheet so the saved theme applies pre-paint (no wrong
+# theme flash). "alucard" is the light value saved by earlier versions; any
+# other saved value (except "light", which this version saves), or none, is dark.
 THEME_BOOT = """
 <script>(function () {
   var t; try { t = localStorage.getItem('usher-theme'); } catch (e) {}
   document.documentElement.setAttribute(
-    'data-theme', t === 'alucard' ? 'alucard' : 'van-helsing');
+    'data-theme', (t === 'alucard' || t === 'light') ? 'light' : 'dark');
 })();</script>
 """
 
+# The Usher logo (icon.svg at the repo root), inlined in every page's header
+# and used as the favicon. Its brand colours are art, not theme tokens.
+LOGO_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">'
+    '<defs><linearGradient id="usher-logo-g" x1="190" y1="185" x2="300" y2="372"'
+    ' gradientUnits="userSpaceOnUse">'
+    '<stop offset="0" stop-color="#FFE08A" stop-opacity="0.9"/>'
+    '<stop offset="1" stop-color="#FFE08A" stop-opacity="0.4"/></linearGradient></defs>'
+    '<rect width="512" height="512" rx="112" fill="#16213E"/>'
+    '<path d="M223 163 L440 372 L160 372 L156 207 Z" fill="url(#usher-logo-g)"/>'
+    '<ellipse cx="300" cy="372" rx="140" ry="70" fill="#F5B83D"/>'
+    '<g transform="rotate(57 190 185)">'
+    '<path d="M154 159 L190 145 L190 225 L154 211 Z" fill="#C9C2EC" stroke="#C9C2EC"'
+    ' stroke-width="8" stroke-linejoin="round"/>'
+    '<rect x="70" y="161" width="92" height="48" rx="12" fill="#EDE9FF"/>'
+    '<rect x="90" y="161" width="8" height="48" fill="#C9C2EC"/>'
+    '<rect x="106" y="161" width="8" height="48" fill="#C9C2EC"/></g>'
+    '<path d="M262 338 L262 406 L348 372 Z" fill="none" stroke="#16213E"'
+    ' stroke-width="11" stroke-linejoin="round"/></svg>'
+)
+_FAVICON = ('<link rel="icon" type="image/svg+xml" '
+            f'href="data:image/svg+xml,{quote(LOGO_SVG)}">')
 
-def _page(title: str, body: str) -> str:
+
+def _page(title: str, body: str, header_actions: str = "") -> str:
+    """Every panel page goes through here, so each gets the logo header.
+    header_actions sits at the right of the header (the settings page's
+    version, theme toggle and log-out)."""
+    brand = LOGO_SVG.replace(
+        "<svg ", '<svg class="brand-logo" aria-hidden="true" ', 1)
     return (
         "<!doctype html>\n"
         f"<html><head><meta charset=\"utf-8\"><title>{_esc(title)} - Usher</title>"
         f"<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-        f"{THEME_BOOT}<style>{CSS}</style></head><body><div class=\"container\">{body}"
+        f"{_FAVICON}{THEME_BOOT}<style>{CSS}</style></head>"
+        f"<body><div class=\"container\">"
+        f"<header class=\"page-head\"><div class=\"brand\">{brand}"
+        f"<span>Usher</span></div>{header_actions}</header>{body}"
         f"</div>{SCRIPT}</body></html>"
     )
 
@@ -1109,7 +1157,7 @@ def _settings_page(
   <label>Passphrase <span class="note">recommended</span></label>
   <input type="password" name="passphrase" placeholder="Encrypts the backup">
   <label><input type="checkbox" name="unencrypted_ok" value="1"> Download unencrypted anyway</label>
-  <button type="submit">Download Backup</button>{marker("backup")}
+  <button type="submit" class="secondary">Download Backup</button>{marker("backup")}
 </form>
 
 <form method="POST" action="/admin/restore" enctype="multipart/form-data">
@@ -1123,14 +1171,14 @@ def _settings_page(
 </form>
 """
 
-    return _page("Admin", f"""
-<div class="topbar">
+    topbar = f"""<div class="topbar">
   <span class="version">Usher v{_esc(USHER_VERSION)}</span>
   <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch theme"></button>
   <form method="POST" action="/admin/logout" class="logout-form">{csrf}
     <button type="submit" class="logout">Log out</button>
   </form>
-</div>
+</div>"""
+    return _page("Admin", f"""
 <div class="tabs">
   <input type="radio" name="tab" id="tab-telegram"{chk('telegram')}>
   <input type="radio" name="tab" id="tab-seerr"{chk('seerr')}>
@@ -1161,7 +1209,7 @@ def _settings_page(
     <div class="tab-content tab-c-account">{account_section}</div>
   </div>
 </div>
-""")
+""", header_actions=topbar)
 
 
 def _webhook_url_from_request(request: web.Request) -> str:
