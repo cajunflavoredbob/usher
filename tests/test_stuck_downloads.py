@@ -667,3 +667,12 @@ async def test_the_admin_tapping_gets_no_ping(fresh_store):
     ctx, _ = await _stuck_fix(fresh_store, user=ADMIN)
     await _tap(ctx, user=ADMIN)
     assert _sent(ctx) == []
+
+
+def test_the_ping_prefix_is_registered_with_the_gate_and_the_app():
+    import inspect
+    from bot import app as bot_app
+    from bot.callback_prefixes import STUCK_PING
+    from bot.shared import _GATE_EXEMPT_PREFIXES
+    assert STUCK_PING in _GATE_EXEMPT_PREFIXES
+    assert "stuck_ping" in inspect.getsource(bot_app._build_app)
