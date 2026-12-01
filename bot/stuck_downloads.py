@@ -280,7 +280,7 @@ def remove_data(app: str, download_id: str) -> Optional[str]:
     return data if len(data.encode("utf-8")) <= CALLBACK_DATA_MAX else None
 
 
-RETRY_WAIT_MAX = 30     # the longest flood wait a send sleeps through, seconds
+RETRY_WAIT_MAX = 30     # the longest a send sleeps before retrying after a flood wait, seconds
 
 
 async def _send(ctx, text: str, url: str = "", reply_to: Optional[int] = None,
