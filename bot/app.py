@@ -145,6 +145,9 @@ from bot.invite_flow import (_INV_KEYS, _invite_conversation,
 from bot.ticket_followup_job import (TICKET_FOLLOWUP_FIRST_DELAY_S,
                                      TICKET_FOLLOWUP_INTERVAL_S,
                                      followup_answer, ticket_followup_job)
+from bot.connection_check_job import (CONNECTION_CHECK_FIRST_DELAY_S,
+                                      CONNECTION_CHECK_INTERVAL_S,
+                                      connection_check_job)
 from bot.share_expiry_job import (SHARE_EXPIRY_FIRST_DELAY_S,
                                   SHARE_EXPIRY_INTERVAL_S,
                                   share_expiry_action, share_expiry_job)
@@ -796,6 +799,12 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
         interval=AUTO_RETRY_INTERVAL_S,
         first=AUTO_RETRY_FIRST_DELAY_S,
         name="auto_retry",
+    )
+    app.job_queue.run_repeating(
+        connection_check_job,
+        interval=CONNECTION_CHECK_INTERVAL_S,
+        first=CONNECTION_CHECK_FIRST_DELAY_S,
+        name="connection_check",
     )
     # Keep autofix bookkeeping tables from growing for the life of the
     # install (also pruned once at startup in _post_init).

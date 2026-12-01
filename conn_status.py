@@ -104,7 +104,7 @@ def current(results: dict, key: str, url: str, secret: str) -> Optional[dict]:
 
 def when_text(item: dict, now: Optional[float] = None) -> str:
     """"tested today 08:12", "tested yesterday" or "tested 3 days ago", worded
-    as "daily check ..." when Usher's daily check ran it."""
+    as "tested by Usher ..." when Usher's daily check ran it."""
     now = time.time() if now is None else now
     then = datetime.fromtimestamp(item["at"])
     today = datetime.fromtimestamp(now).date()
@@ -115,4 +115,4 @@ def when_text(item: dict, now: Optional[float] = None) -> str:
         stamp = f"yesterday {then:%H:%M}"
     else:
         stamp = f"{days} days ago"
-    return f"daily check {stamp}" if item.get("source") == "daily" else f"tested {stamp}"
+    return f"tested by Usher {stamp}" if item.get("source") == "daily" else f"tested {stamp}"

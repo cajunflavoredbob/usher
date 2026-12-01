@@ -323,7 +323,7 @@ async def test_a_test_of_unsaved_values_leaves_the_saved_result_alone(client, mo
 def test_a_daily_check_result_says_so():
     now = time.time()
     item = {"at": int(now), "source": "daily"}
-    assert conn_status.when_text(item, now).startswith("daily check today ")
+    assert conn_status.when_text(item, now).startswith("tested by Usher today ")
     assert conn_status.when_text({**item, "source": "admin"}, now).startswith("tested today ")
     assert conn_status.when_text({**item, "source": "admin", "at": int(now) - 86400}, now).startswith("tested yesterday")
 
@@ -374,6 +374,17 @@ async def test_a_failed_connection_raises_a_banner_with_a_button(client):
     page = html.split("</style>")[1]
     assert (page.index("lede") < page.index('class="banner-bad"')
             < page.index("group-label"))
+
+
+async def test_a_failed_daily_check_raises_the_banner_too(client):
+    s = client.store.settings
+    s.sonarr_url, s.sonarr_api_key = "http://192.0.2.11:8989", KEY
+    _remember(client, "sonarr", ok=False, url="http://192.0.2.11:8989",
+              secret=KEY, source="daily")
+    html = await (await _get(client, "/admin")).text()
+    assert "Sonarr failed its last test." in _text(
+        re.search(r'<div class="banner-bad".*?</a></div>', html, re.S).group(0))
+    assert "tested by Usher today" in _text(_row(html, "sonarr"))
 
 
 @pytest.mark.parametrize("make_stale", ["url", "key", "cleared"])

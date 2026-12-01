@@ -3107,10 +3107,11 @@ async def _ping_plex(url: str, token: str) -> tuple[bool, str]:
 
 
 async def _record_test(store: SettingsStore, key: str, url: str, secret: str,
-                       ok: bool, detail: str, *, persist: bool = True) -> None:
+                       ok: bool, detail: str, *, persist: bool = True,
+                       source: str = "admin") -> None:
     """Remember a Test that really ran against the saved URL and key (recorded
-    as run by the Admin). Nothing is recorded for a connection with no URL or
-    no key, nor for typed values that are not saved yet: such a Test says
+    as run by the Admin, or by the daily check when source says so). Nothing
+    is recorded for a connection with no URL or no key, nor for typed values that are not saved yet: such a Test says
     nothing about the saved settings and must not replace their result. The
     map is replaced, never changed in place, because a save may be reading it
     in a worker thread."""
@@ -3119,7 +3120,7 @@ async def _record_test(store: SettingsStore, key: str, url: str, secret: str,
         return
     results = dict(s.test_results)
     if conn_status.record(results, key, url=url, secret=secret, ok=ok,
-                          detail=detail, source="admin"):
+                          detail=detail, source=source):
         s.test_results = results
         if persist:
             await store.save_async()
