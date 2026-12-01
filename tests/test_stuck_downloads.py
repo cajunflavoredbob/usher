@@ -1350,13 +1350,14 @@ from bot.stuck_downloads import propose_match, stuck_import
 
 def _pfile(n=1, episodes="parsed", **over):
     """A preview file of the pack: parsed to its series and episode, or (name
-    mismatch) to neither."""
+    mismatch, the app tracks the download) to the series only."""
     f = {"path": f"/dl/Show.S01E0{n}.mkv", "quality": {"q": "web"},
          "languages": [{"id": 1}], "releaseGroup": "GRP", "downloadId": "D1",
-         "series": None, "episodes": [], "rejections": []}
+         "series": {"id": 10}, "episodes": [], "rejections": []}
     if episodes == "parsed":
-        f["series"] = {"id": 10}
         f["episodes"] = [{"id": 100 + n, "seasonNumber": 1, "episodeNumber": n}]
+    elif isinstance(episodes, list):
+        f["episodes"] = episodes
     f.update(over)
     return f
 
@@ -1390,6 +1391,11 @@ def test_import_is_offered_when_every_file_resolves(name, recs, preview, button)
     ("no usable files", _single_rec(),
      [_pfile(rejections=[{"reason": "No files found are eligible for import"}])]),
     ("another series", _single_rec(), [_pfile(series={"id": 99})]),
+    ("a file with no series", _single_rec(), [_pfile(series=None)]),
+    ("an episode entry with no id", _pack_recs(),
+     [_pfile(episodes=[{"id": 101}, {}])]),
+    ("an episode entry with id 0", _pack_recs(),
+     [_pfile(episodes=[{"id": 101}, {"id": 0}])]),
     ("two files for one episode", _pack_recs(), [_pfile(1), _pfile(1)]),
     ("an empty preview", _single_rec(), []),
     ("two unparsed files", _pack_recs(),
@@ -1407,7 +1413,7 @@ def test_a_name_mismatch_rejection_does_not_block_the_match():
 
 
 def test_the_movie_match_needs_one_file_for_that_movie():
-    f = {"path": "/dl/film.mkv", "movie": None, "rejections": [],
+    f = {"path": "/dl/film.mkv", "movie": {"id": 7}, "rejections": [],
          "quality": {"q": 1}, "downloadId": "M1"}
     match = propose_match("radarr", 7, [], [f])
     assert match.button == "Import the movie"
@@ -1415,6 +1421,9 @@ def test_the_movie_match_needs_one_file_for_that_movie():
                             "quality": {"q": 1}, "downloadId": "M1"}]
     assert propose_match("radarr", 7, [], [f, dict(f)]) is None
     assert propose_match("radarr", 7, [], [dict(f, movie={"id": 8})]) is None
+    assert propose_match("radarr", 7, [], [dict(f, movie=None)]) is None
+    assert propose_match("radarr", 7, [], [{k: v for k, v in f.items()
+                                            if k != "movie"}]) is None
 
 
 async def _told_importable(store, preview, recs=None):
@@ -1604,7 +1613,7 @@ async def test_a_movie_import_sends_the_movie_match_to_radarr(fresh_store):
     radarr = SimpleNamespace(
         get_queue_records=AsyncMock(return_value=[rec]),
         get_manual_import=AsyncMock(return_value=[
-            {"path": "/dl/film.mkv", "movie": None, "rejections": [],
+            {"path": "/dl/film.mkv", "movie": {"id": 7}, "rejections": [],
              "quality": {"q": 1}, "downloadId": "M1"}]),
         manual_import=AsyncMock())
     ctx = _ctx(fresh_store, radarr=radarr)

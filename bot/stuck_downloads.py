@@ -723,6 +723,10 @@ class _Tap:
                         self.markup)
 
 
+# The verb in a failure line ("Couldn't remove it.") per tap.
+_VERBS = {"stuck_remove": "remove it", "stuck_import": "import it"}
+
+
 async def _admin_tap(update: Update, ctx, *, name: str, prefix_label: str,
                      act) -> None:
     """The shared front of the Stuck download DM buttons: Admin only, the
@@ -791,10 +795,6 @@ async def _admin_tap(update: Update, ctx, *, name: str, prefix_label: str,
         if media_key is not None:
             end_action(ctx, media_key)
         end_action(ctx, key)
-
-
-# The verb in a failure line ("Couldn't remove it.") per tap.
-_VERBS = {"stuck_remove": "remove it", "stuck_import": "import it"}
 
 
 async def stuck_remove(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -882,9 +882,10 @@ def _queue_episode(records: list) -> Optional[dict]:
 def propose_match(app: str, item_id: int, records: list,
                   preview: list) -> Optional[Match]:
     """The match Usher can propose for the import, or None. Offered only when
-    every file of the preview resolves to the title (the preview's own, else
-    the one the queue is for) and, for shows, to at least one episode (the
-    preview's, else for a single-file single-episode grab the queue record's),
+    every file of the preview resolves to the title (its own series or movie
+    id, present and equal to the queue's) and, for shows, to at least one
+    episode (the preview's, else for a single-file single-episode grab the
+    queue record's),
     no episode is claimed by two files, and no rejection is a sample, unpack
     or no-usable-files kind. A movie needs exactly one file."""
     files = [f for f in preview if isinstance(f, dict)]
@@ -897,7 +898,7 @@ def propose_match(app: str, item_id: int, records: list,
             return None
         f = files[0]
         movie = _id_of(f.get("movie"))
-        if movie is not None and movie != item_id:
+        if movie != item_id:
             return None
         return Match("Import the movie", "the movie",
                      [{"path": f["path"], "movieId": item_id, **_carry(f)}])
@@ -906,9 +907,11 @@ def propose_match(app: str, item_id: int, records: list,
     out, taken, eps_all = [], set(), []
     for f in files:
         series = _id_of(f.get("series"))
-        if series is not None and series != item_id:
+        if series != item_id:
             return None
-        eps = [e for e in f.get("episodes") or [] if _id_of(e) is not None]
+        eps = list(f.get("episodes") or [])
+        if any(_id_of(e) is None for e in eps):
+            return None
         if not eps and len(files) == 1:
             single = _queue_episode(records)
             eps = [single] if single else []
