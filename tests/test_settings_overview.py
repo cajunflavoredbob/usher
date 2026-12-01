@@ -19,7 +19,8 @@ CSRF = webui.generate_csrf_token(SECRET, _SESSION.rsplit(".", 1)[-1])
 EM_DASH = chr(0x2014)
 
 TOPIC_PAGES = ("seerr", "plex", "radarr", "sonarr", "tautulli", "sabnzbd",
-               "telegram", "autofix", "tickets", "password", "backup")
+               "telegram", "messages", "alarms", "retries", "autofix",
+               "tickets", "password", "backup")
 # One save route per page that has a form to save (Password and Backup post
 # their own actions).
 SAVE_ROUTES = {
@@ -30,6 +31,9 @@ SAVE_ROUTES = {
     "sabnzbd": {"sabnzbd_url": "http://192.0.2.10:8080"},
     "telegram": {"telegram_bot_token": "123:abc",
                  "admin_telegram_id": "4242"},
+    "messages": {"digest_hour": "6"},
+    "alarms": {"low_disk_percent": "20"},
+    "retries": {"auto_retry_tries": "2"},
     "radarr": {"radarr_url": "http://192.0.2.10:7878"},
     "sonarr": {"sonarr_url": "http://192.0.2.10:8989"},
     "autofix": {"daily_autofix_limit": "5"},
@@ -100,7 +104,8 @@ async def test_the_overview_rows_follow_their_lists(client):
     hrefs = [re.findall(r'href="/admin/(\w+)"', chunk) for chunk in lists]
     assert hrefs == [["seerr", "plex", "radarr", "sonarr", "tautulli",
                       "sabnzbd"],
-                     ["telegram", "autofix", "tickets"],
+                     ["telegram", "messages", "alarms", "retries", "autofix",
+                      "tickets"],
                      ["password", "backup"]]
 
 
@@ -129,12 +134,13 @@ async def test_a_seerr_row_without_a_key_reads_not_set_up(client):
 async def test_feature_rows_show_a_short_summary(client):
     s = client.store.settings
     s.radarr_url, s.radarr_api_key = "http://192.0.2.10:7878", "k"
+    client.store.settings.digest_enabled = True
     html = await (await _get(client, "/admin")).text()
-    tg = re.search(r'<a class="row" href="/admin/telegram">(.*?)</a>',
+    tg = re.search(r'<a class="row" href="/admin/messages">(.*?)</a>',
                    html, re.S).group(1)
     af = re.search(r'<a class="row" href="/admin/autofix">(.*?)</a>',
                    html, re.S).group(1)
-    assert "7 of 7 notifications on" in tg
+    assert "8 of 8 on" in tg
     assert "Movies only" in af
     tk = re.search(r'<a class="row" href="/admin/tickets">(.*?)</a>',
                    html, re.S).group(1)
@@ -146,7 +152,7 @@ async def test_feature_rows_show_a_short_summary(client):
     s.tg_notify_requester = False
     s.sonarr_url, s.sonarr_api_key = "http://192.0.2.10:8989", "k"
     html = await (await _get(client, "/admin")).text()
-    assert "6 of 7 notifications on" in html
+    assert "7 of 8 on" in html
     assert "Movies and episodes" in html
 
 
@@ -227,10 +233,14 @@ async def test_the_old_webhook_save_route_is_gone(client):
 
 
 async def test_the_telegram_and_autofix_pages_still_hold_today_fields(client):
-    tg = await (await _get(client, "/admin/telegram")).text()
-    for name in ("telegram_bot_token", "tg_notify_issues", "digest_hour",
-                 "auto_retry_tries", "alarm_disk", "low_disk_gb"):
-        assert f'name="{name}"' in tg
+    for page, names in (
+            ("telegram", ("telegram_bot_token", "usher_public_url")),
+            ("messages", ("tg_notify_issues", "digest_hour")),
+            ("alarms", ("alarm_disk", "alarm_stuck", "low_disk_gb")),
+            ("retries", ("auto_retry_failed", "auto_retry_tries"))):
+        html = await (await _get(client, f"/admin/{page}")).text()
+        for name in names:
+            assert f'name="{name}"' in html
     af = await (await _get(client, "/admin/autofix")).text()
     for name in ("autofix_allow_all", "allowed_autofix_telegram_ids",
                  "daily_autofix_unlimited", "daily_autofix_limit",
@@ -295,11 +305,10 @@ async def test_saving_one_page_never_changes_another_pages_fields(client, page):
                      "inactive_share_days"},
         "sabnzbd": {"sabnzbd_url", "sabnzbd_api_key", "sabnzbd_boost"},
         "telegram": {
-            "telegram_bot_token", "admin_telegram_id", "usher_public_url",
-            "low_disk_percent", "low_disk_gb", "digest_hour",
-            "digest_enabled", "auto_retry_tries", "auto_retry_failed",
-            "alarm_health", "alarm_disk", "alarm_plex", "alarm_stuck",
-            *webui._NOTIFY_FLAGS},
+            "telegram_bot_token", "admin_telegram_id", "usher_public_url"},
+        "messages": {"digest_hour", "digest_enabled", *webui._NOTIFY_FLAGS},
+        "alarms": {"low_disk_percent", "low_disk_gb", *webui._ALARM_FLAGS},
+        "retries": {"auto_retry_tries", "auto_retry_failed"},
         "radarr": {"radarr_url", "radarr_api_key"},
         "sonarr": {"sonarr_url", "sonarr_api_key"},
         "autofix": {
@@ -327,18 +336,12 @@ async def test_saving_one_page_never_changes_another_pages_fields(client, page):
 
 
 async def test_a_bad_save_keeps_what_the_admin_typed_and_says_what_is_wrong(client):
-    r = await _post(client, "/admin/telegram", {
-        "telegram_bot_token": "", "admin_telegram_id": "4242",
-        "usher_public_url": "https://usher.example.com",
-        "digest_hour": "99", "low_disk_percent": "12", "low_disk_gb": "40",
-        "auto_retry_tries": "2", "tg_notify_issues": "on",
-        "alarm_disk": "on"})
+    r = await _post(client, "/admin/messages", {
+        "digest_hour": "99", "tg_notify_issues": "on"})
     html = await r.text()
     assert r.status == 400
     assert "Digest hour must be a whole number from 0 to 23." in html
     assert 'name="digest_hour" value="99"' in html
-    assert 'name="low_disk_percent" value="12"' in html
-    assert 'value="https://usher.example.com"' in html
     assert 'name="tg_notify_issues" checked' in html
     assert 'name="tg_notify_follows" checked' not in html
     # Nothing was saved.

@@ -6,9 +6,10 @@ Routes (auth middleware covers everything except setup/login):
   POST     /admin/logout
   GET      /admin            -- Settings overview (old ?tab= links redirect)
   GET      /admin/{seerr|plex|radarr|sonarr|tautulli|sabnzbd|telegram|autofix
-           |tickets|password|backup}
+           |messages|alarms|retries|tickets|password|backup}
                              -- one page per topic
-  POST     /admin/telegram | /admin/seerr | /admin/radarr | /admin/sonarr
+  POST     /admin/telegram | /admin/messages | /admin/alarms
+           | /admin/retries | /admin/seerr | /admin/radarr | /admin/sonarr
            | /admin/autofix | /admin/tickets | /admin/sabnzbd
            | /admin/tautulli | /admin/plex
                              -- save one topic page each (the webhook secret
@@ -917,8 +918,17 @@ TOPICS = (
            "Moves downloads Usher starts up the queue",
            "Optional. Bumps downloads this bot triggers up SABnzbd's queue."),
     _Topic("telegram", "Telegram bot", "features",
-           "Bot token, notifications, Digest, retries and alarms",
-           "The bot's identity, and what it sends to Users and to you."),
+           "Bot token, Admin Telegram user ID, admin page address",
+           "The bot's identity: who it is and who runs it."),
+    _Topic("messages", "Messages to Users", "features",
+           "User notifications and the daily Digest",
+           "What Usher sends to Users, and the daily Digest."),
+    _Topic("alarms", "Alarms", "features",
+           "What Usher tells you when something needs attention",
+           "Every alarm Usher sends you, and the low disk limits."),
+    _Topic("retries", "Failed requests", "features",
+           "Automatic retry and number of tries",
+           "What Usher does when a Request fails to download."),
     _Topic("autofix", "Auto-fix", "features",
            "Who can use it, the daily limit, repeats",
            "On a Video, Audio, or Subtitles Ticket, Radarr or Sonarr deletes "
@@ -948,6 +958,7 @@ _NOTIFY_FLAGS = (
     "tg_notify_admin_failed", "tg_notify_issues", "tg_notify_subscriptions",
     "tg_notify_follows", "tg_notify_digest",
 )
+_ALARM_FLAGS = ("alarm_health", "alarm_disk", "alarm_plex", "alarm_stuck")
 
 
 # Row status. Each topic has one function returning (text, level); levels are
@@ -990,8 +1001,33 @@ def _status_sabnzbd(s: Settings):
 def _status_telegram(s: Settings):
     if not s.telegram_bot_token:
         return "Bot token needed", "warning"
-    on = sum(1 for flag in _NOTIFY_FLAGS if getattr(s, flag))
-    return f"{on} of {len(_NOTIFY_FLAGS)} notifications on", "plain"
+    if not s.admin_telegram_id:
+        return "Admin Telegram User ID needed", "warning"
+    return "Set up", "set"
+
+
+def _count_on(s: Settings, flags) -> int:
+    """How many of these boolean settings are on."""
+    return sum(1 for flag in flags if getattr(s, flag))
+
+
+def _status_messages(s: Settings):
+    # Every switch on the page counts: the seven notification classes and
+    # the Digest's own on/off.
+    flags = (*_NOTIFY_FLAGS, "digest_enabled")
+    return f"{_count_on(s, flags)} of {len(flags)} on", "plain"
+
+
+def _status_alarms(s: Settings):
+    on = _count_on(s, _ALARM_FLAGS)
+    return f"{on} of {len(_ALARM_FLAGS)} on", "plain"
+
+
+def _status_retries(s: Settings):
+    if not s.auto_retry_failed:
+        return "Retries off", "plain"
+    n = s.auto_retry_tries
+    return f"Up to {n} {'try' if n == 1 else 'tries'}", "plain"
 
 
 def _status_autofix(s: Settings):
@@ -1024,8 +1060,9 @@ _STATUS = {
     "seerr": _status_seerr, "plex": _status_plex,
     "radarr": _status_radarr, "sonarr": _status_sonarr,
     "tautulli": _status_tautulli, "sabnzbd": _status_sabnzbd,
-    "telegram": _status_telegram, "autofix": _status_autofix,
-    "tickets": _status_tickets,
+    "telegram": _status_telegram, "messages": _status_messages,
+    "alarms": _status_alarms, "retries": _status_retries,
+    "autofix": _status_autofix, "tickets": _status_tickets,
     "password": _status_password, "backup": _status_backup,
 }
 
@@ -1199,6 +1236,20 @@ def _form_telegram(c: _Ctx) -> str:
   <input type="text" name="usher_public_url" value="{_esc(v.text("usher_public_url"))}" placeholder="http://192.0.2.15:8765 or https://usher.example.com">
   <div class="note">Linked in the bot's startup DM.</div>
 
+  <div class="btn-row divided">
+    <button type="button" class="test-btn" data-test="telegram" data-form="telegram-form">Test</button>
+    <button type="submit">Save</button>{c.marker("telegram")}
+    <span class="test-detail" data-detail="telegram"></span>
+  </div>
+</form>
+"""
+
+
+def _form_messages(c: _Ctx) -> str:
+    v = c.v
+    return f"""
+<form id="messages-form" method="POST" action="/admin/messages">
+  {c.csrf}
   <h2>Notifications</h2>
   <div class="note">Off silences that class for everyone. Missed events are not replayed.</div>
   <label class="inline-check"><input type="checkbox" name="tg_notify_requester"{v.checked("tg_notify_requester")}> Request updates to requesters</label>
@@ -1215,13 +1266,18 @@ def _form_telegram(c: _Ctx) -> str:
   <label>Digest hour <span class="note">0 to 23, the server's local time</span></label>
   <input type="text" name="digest_hour" value="{_esc(v.text("digest_hour"))}" inputmode="numeric" pattern="[0-9]+" required>
 
-  <h2>Failed Requests</h2>
-  <div class="note">When a Request fails to download, Usher retries it in Seerr by itself after 1 hour, then 6 hours, then every 24 hours, and stops as soon as it is no longer failed. The Requester is told when the next try is, and again if every try failed.</div>
-  <label class="inline-check"><input type="checkbox" name="auto_retry_failed"{v.checked("auto_retry_failed")}> Retry failed Requests automatically</label>
-  <label>Number of tries <span class="note">1 to 5</span></label>
-  <input type="text" name="auto_retry_tries" value="{_esc(v.text("auto_retry_tries"))}" inputmode="numeric" pattern="[0-9]+" required>
+  <div class="btn-row divided">
+    <button type="submit">Save</button>{c.marker("messages")}
+  </div>
+</form>
+"""
 
-  <h2>Alarms</h2>
+
+def _form_alarms(c: _Ctx) -> str:
+    v = c.v
+    return f"""
+<form id="alarms-form" method="POST" action="/admin/alarms">
+  {c.csrf}
   <div class="note">DMs to the admin when something needs attention, checked every 5 minutes, once for each new problem and once when it clears.</div>
   <label class="inline-check"><input type="checkbox" name="alarm_health"{v.checked("alarm_health")}> Radarr and Sonarr health warnings and errors</label>
   <label class="inline-check"><input type="checkbox" name="alarm_disk"{v.checked("alarm_disk")}> Low disk space</label>
@@ -1233,9 +1289,24 @@ def _form_telegram(c: _Ctx) -> str:
   <input type="text" name="low_disk_gb" value="{_esc(v.text("low_disk_gb"))}" inputmode="numeric" pattern="[0-9]+" required>
 
   <div class="btn-row divided">
-    <button type="button" class="test-btn" data-test="telegram" data-form="telegram-form">Test</button>
-    <button type="submit">Save</button>{c.marker("telegram")}
-    <span class="test-detail" data-detail="telegram"></span>
+    <button type="submit">Save</button>{c.marker("alarms")}
+  </div>
+</form>
+"""
+
+
+def _form_retries(c: _Ctx) -> str:
+    v = c.v
+    return f"""
+<form id="retries-form" method="POST" action="/admin/retries">
+  {c.csrf}
+  <div class="note">When a Request fails to download, Usher retries it in Seerr by itself after 1 hour, then 6 hours, then every 24 hours, and stops as soon as it is no longer failed. The Requester is told when the next try is, and again if every try failed.</div>
+  <label class="inline-check"><input type="checkbox" name="auto_retry_failed"{v.checked("auto_retry_failed")}> Retry failed Requests automatically</label>
+  <label>Number of tries <span class="note">1 to 5</span></label>
+  <input type="text" name="auto_retry_tries" value="{_esc(v.text("auto_retry_tries"))}" inputmode="numeric" pattern="[0-9]+" required>
+
+  <div class="btn-row divided">
+    <button type="submit">Save</button>{c.marker("retries")}
   </div>
 </form>
 """
@@ -1383,6 +1454,8 @@ _FORMS = {
     "seerr": _form_seerr, "plex": _form_plex, "radarr": _form_radarr,
     "sonarr": _form_sonarr, "tautulli": _form_tautulli,
     "sabnzbd": _form_sabnzbd, "telegram": _form_telegram,
+    "messages": _form_messages, "alarms": _form_alarms,
+    "retries": _form_retries,
     "autofix": _form_autofix, "tickets": _form_tickets,
     "password": _form_password,
     "backup": _form_backup,
@@ -2063,7 +2136,23 @@ def _csrf_check_or_403(request: web.Request, form) -> Optional[web.Response]:
     return None
 
 
+def _whole_number(form, s: Settings, name: str, label: str,
+                  low: int, high: Optional[int]):
+    """(value, error). A field that was not sent keeps its saved value."""
+    if form.get(name) is None:
+        return getattr(s, name), ""
+    try:
+        value = int(str(form.get(name)).strip())
+        if value < low or (high is not None and value > high):
+            raise ValueError
+    except ValueError:
+        bound = f" from {low} to {high}" if high is not None else ""
+        return None, f"{label} must be a whole number{bound}."
+    return value, ""
+
+
 async def telegram_post(request: web.Request) -> web.Response:
+    """The Telegram bot page: the only page whose save can restart Usher."""
     store: SettingsStore = request.app["settings_store"]
     form = await request.post()
     csrf_resp = _csrf_check_or_403(request, form)
@@ -2092,45 +2181,71 @@ async def telegram_post(request: web.Request) -> web.Response:
     if url_err:
         return _topic_error(request, "telegram",
                             f"Usher Admin UI URL: {url_err}", form)
-    thresholds = {}
-    for name, label, top in (("low_disk_percent", "Low disk percent", 100),
-                             ("low_disk_gb", "Low disk GB", None),
-                             ("digest_hour", "Digest hour", 23),
-                             ("auto_retry_tries", "Number of tries", 5)):
-        if form.get(name) is None:   # field not sent: keep the saved value
-            thresholds[name] = getattr(s, name)
-            continue
-        raw = str(form.get(name)).strip()
-        low = 1 if name == "auto_retry_tries" else 0
-        try:
-            v = int(raw)
-            if v < low or (top is not None and v > top):
-                raise ValueError
-        except ValueError:
-            bound = f" from {low} to {top}" if top is not None else ""
-            return _topic_error(
-                request, "telegram",
-                f"{label} must be a whole number{bound}.", form)
-        thresholds[name] = v
     s.telegram_bot_token = token
     s.admin_telegram_id = admin_tg
     s.usher_public_url = public_url
-    s.low_disk_percent = thresholds["low_disk_percent"]
-    s.low_disk_gb = thresholds["low_disk_gb"]
-    s.digest_hour = thresholds["digest_hour"]
-    s.digest_enabled = form.get("digest_enabled") is not None
-    s.auto_retry_tries = thresholds["auto_retry_tries"]
-    s.auto_retry_failed = form.get("auto_retry_failed") is not None
-    for flag in ("alarm_health", "alarm_disk", "alarm_plex", "alarm_stuck"):
-        setattr(s, flag, form.get(flag) is not None)
-    for flag in _NOTIFY_FLAGS:
-        setattr(s, flag, form.get(flag) is not None)
     restart_needed = (token != _orig_token) or (admin_tg != _orig_admin)
     return await _save_and_render(
         request, topic="telegram",
         success_msg=("Saved. Container restarting in ~2s to apply the new Telegram identity."
                      if restart_needed else "Saved."),
     )
+
+
+async def messages_post(request: web.Request) -> web.Response:
+    """Messages to Users: the notification switches and the Digest."""
+    store: SettingsStore = request.app["settings_store"]
+    form = await request.post()
+    csrf_resp = _csrf_check_or_403(request, form)
+    if csrf_resp is not None:
+        return csrf_resp
+    s = store.settings
+    hour, err = _whole_number(form, s, "digest_hour", "Digest hour", 0, 23)
+    if err:
+        return _topic_error(request, "messages", err, form)
+    s.digest_hour = hour
+    s.digest_enabled = form.get("digest_enabled") is not None
+    for flag in _NOTIFY_FLAGS:
+        setattr(s, flag, form.get(flag) is not None)
+    return await _save_and_render(request, topic="messages")
+
+
+async def alarms_post(request: web.Request) -> web.Response:
+    """Alarms: every alarm switch and the low disk limits."""
+    store: SettingsStore = request.app["settings_store"]
+    form = await request.post()
+    csrf_resp = _csrf_check_or_403(request, form)
+    if csrf_resp is not None:
+        return csrf_resp
+    s = store.settings
+    values = {}
+    for name, label, top in (("low_disk_percent", "Low disk percent", 100),
+                             ("low_disk_gb", "Low disk GB", None)):
+        values[name], err = _whole_number(form, s, name, label, 0, top)
+        if err:
+            return _topic_error(request, "alarms", err, form)
+    s.low_disk_percent = values["low_disk_percent"]
+    s.low_disk_gb = values["low_disk_gb"]
+    for flag in _ALARM_FLAGS:
+        setattr(s, flag, form.get(flag) is not None)
+    return await _save_and_render(request, topic="alarms")
+
+
+async def retries_post(request: web.Request) -> web.Response:
+    """Failed requests: automatic retry on or off and the number of tries."""
+    store: SettingsStore = request.app["settings_store"]
+    form = await request.post()
+    csrf_resp = _csrf_check_or_403(request, form)
+    if csrf_resp is not None:
+        return csrf_resp
+    s = store.settings
+    tries, err = _whole_number(form, s, "auto_retry_tries",
+                               "Number of tries", 1, 5)
+    if err:
+        return _topic_error(request, "retries", err, form)
+    s.auto_retry_tries = tries
+    s.auto_retry_failed = form.get("auto_retry_failed") is not None
+    return await _save_and_render(request, topic="retries")
 
 
 async def seerr_post(request: web.Request) -> web.Response:
@@ -3180,6 +3295,9 @@ def attach_webui(
     for topic in TOPICS:
         app.router.add_get(f"/admin/{topic.key}", _make_topic_get(topic.key))
     app.router.add_post("/admin/telegram", telegram_post)
+    app.router.add_post("/admin/messages", messages_post)
+    app.router.add_post("/admin/alarms", alarms_post)
+    app.router.add_post("/admin/retries", retries_post)
     app.router.add_post("/admin/seerr", seerr_post)
     app.router.add_post("/admin/radarr", radarr_post)
     app.router.add_post("/admin/sonarr", sonarr_post)

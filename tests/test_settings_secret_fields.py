@@ -373,11 +373,11 @@ async def test_tautulli_test_reports_version_and_error(client, monkeypatch):
     assert not body["ok"] and "Invalid apikey" in body["detail"]
 
 
-# Alarms block on the Telegram tab
+# Alarms page
 
-async def test_telegram_save_stores_alarm_switches_and_thresholds(client):
-    r = await _post(client, "/admin/telegram",
-                    {"admin_telegram_id": "4242", "alarm_disk": "on",
+async def test_alarms_save_stores_alarm_switches_and_thresholds(client):
+    r = await _post(client, "/admin/alarms",
+                    {"alarm_disk": "on",
                      "low_disk_percent": "15", "low_disk_gb": "100"})
     assert r.status == 200
     s = client.store.settings
@@ -388,9 +388,9 @@ async def test_telegram_save_stores_alarm_switches_and_thresholds(client):
 @pytest.mark.parametrize("field,bad", [("low_disk_percent", "101"),
                                        ("low_disk_percent", "x"),
                                        ("low_disk_gb", "-1")])
-async def test_telegram_save_refuses_bad_disk_thresholds(client, field, bad):
-    r = await _post(client, "/admin/telegram",
-                    {"admin_telegram_id": "4242", field: bad})
+async def test_alarms_save_refuses_bad_disk_thresholds(client, field, bad):
+    r = await _post(client, "/admin/alarms",
+                    {field: bad})
     assert r.status == 400
     assert client.store.settings.low_disk_percent == 10
     assert client.store.settings.low_disk_gb == 0
@@ -403,12 +403,12 @@ def test_alarm_settings_default_on_with_10_percent_and_gb_limit_off():
         == (True, True, 10, 0)
 
 
-async def test_telegram_save_stores_the_plex_alarm_switch(client):
-    r = await _post(client, "/admin/telegram",
-                    {"admin_telegram_id": "4242", "alarm_plex": "on"})
+async def test_alarms_save_stores_the_plex_alarm_switch(client):
+    r = await _post(client, "/admin/alarms",
+                    {"alarm_plex": "on"})
     assert r.status == 200
     assert client.store.settings.alarm_plex is True
-    r = await _post(client, "/admin/telegram", {"admin_telegram_id": "4242"})
+    r = await _post(client, "/admin/alarms", {})
     assert client.store.settings.alarm_plex is False
 
 
@@ -417,22 +417,22 @@ def test_plex_alarm_defaults_on():
     assert Settings.from_dict({}).alarm_plex is True
 
 
-async def test_telegram_save_stores_the_stuck_alarm_switch(client):
-    r = await _post(client, "/admin/telegram",
-                    {"admin_telegram_id": "4242", "alarm_stuck": "on"})
+async def test_alarms_save_stores_the_stuck_alarm_switch(client):
+    r = await _post(client, "/admin/alarms",
+                    {"alarm_stuck": "on"})
     assert r.status == 200
     assert client.store.settings.alarm_stuck is True
-    r = await _post(client, "/admin/telegram", {"admin_telegram_id": "4242"})
+    r = await _post(client, "/admin/alarms", {})
     assert client.store.settings.alarm_stuck is False
 
 
 async def test_the_stuck_alarm_checkbox_renders_checked_or_not(client):
     client.store.settings.alarm_stuck = True
-    html = await (await client.get("/admin/telegram",
+    html = await (await client.get("/admin/alarms",
                                    cookies=_cookies())).text()
     assert 'name="alarm_stuck" checked' in html
     client.store.settings.alarm_stuck = False
-    html = await (await client.get("/admin/telegram",
+    html = await (await client.get("/admin/alarms",
                                    cookies=_cookies())).text()
     assert 'name="alarm_stuck"' in html and 'name="alarm_stuck" checked' not in html
 
