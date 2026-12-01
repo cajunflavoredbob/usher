@@ -377,6 +377,16 @@ class SonarrClient:
         return json_or_raise(r, service=_SERVICE, what="queue details",
                              expect=list) or []
 
+    async def remove_queue_records(self, ids: list) -> None:
+        """Remove queue records in one call: remove from the download client,
+        blocklist the release, and let the app search again (skipRedownload
+        off). One call covers every record a season pack spreads across."""
+        await execute(self._client, "DELETE", "/queue/bulk",
+                      service=_SERVICE,
+                      params={"removeFromClient": "true", "blocklist": "true",
+                              "skipRedownload": "false"},
+                      json={"ids": list(ids)})
+
     async def get_queue_progress(self, series_id: int,
                                  episode_ids: "list[int] | None" = None):
         """Download progress for a series' queue records (optionally only

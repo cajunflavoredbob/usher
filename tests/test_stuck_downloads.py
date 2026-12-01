@@ -166,7 +166,7 @@ async def test_dm_after_fifteen_minutes_with_details_and_page_button(fresh_store
     assert "Show S01E01" in text and "Show.S01.1080p-GRP" in text
     assert "Show.S01E01.mkv" in text
     assert "&lt;matching&gt;" in text and "<matching>" not in text
-    button = call.kwargs["reply_markup"].inline_keyboard[0][0]
+    button = call.kwargs["reply_markup"].inline_keyboard[-1][0]
     assert button.url == "http://sonarr.test/series/show-slug"
 
 
@@ -238,7 +238,7 @@ async def test_movie_fix_uses_radarr_and_links_the_movie_page(fresh_store):
     await check_stuck(ctx, NOW)
     (call,) = _sent(ctx)
     assert "Radarr" in call.kwargs["text"]
-    assert call.kwargs["reply_markup"].inline_keyboard[0][0].url == \
+    assert call.kwargs["reply_markup"].inline_keyboard[-1][0].url == \
         "http://radarr.test/movie/555"
     radarr.get_queue_records.assert_awaited_with(7)
 
@@ -748,7 +748,7 @@ async def test_a_stuck_download_for_a_request_card_dms_the_admin_once(fresh_stor
     assert "Show - Season 2" in call.kwargs["text"]
     (row,) = await fresh_store.list_stuck_downloads()
     assert (row.card_id, row.fix_id, row.admin_msg_id) == (cid, 0, 500)
-    assert call.kwargs["reply_markup"].inline_keyboard[0][0].url == \
+    assert call.kwargs["reply_markup"].inline_keyboard[-1][0].url == \
         "http://sonarr.test/series/show-slug"
 
 
@@ -1005,3 +1005,243 @@ async def test_a_row_moves_to_the_live_card_when_its_owner_card_ends(
     await check_stuck(ctx, NOW + 10 * MIN)
     (call,) = _sent(ctx)
     assert "Cleared" in call.kwargs["text"] and "no longer watched" not in call.kwargs["text"]
+
+
+# --- Remove, block and search again ------------------------------------------
+
+from bot.stuck_downloads import stuck_remove
+
+
+@pytest.mark.parametrize("cls,url", [
+    (SonarrClient, "http://sonarr.test"),
+    (RadarrClient, "http://radarr.test")])
+async def test_clients_bulk_delete_with_remove_and_blocklist_on_skip_redownload_off(
+        cls, url):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json={})
+
+    c = cls(url, "k")
+    c._client = httpx.AsyncClient(base_url=f"{url}/api/v3",
+                                  transport=httpx.MockTransport(handler))
+    await c.remove_queue_records([11, 12, 13])
+    (req,) = seen
+    assert req.method == "DELETE" and req.url.path == "/api/v3/queue/bulk"
+    assert dict(req.url.params) == {"removeFromClient": "true",
+                                    "blocklist": "true",
+                                    "skipRedownload": "false"}
+    assert json.loads(req.content) == {"ids": [11, 12, 13]}
+    await c.close()
+
+
+def _pack_recs(**over):
+    return [_rec(seriesId=10, episodeId=e, id=1000 + e,
+                 series={"titleSlug": "show-slug", "tmdbId": 321}, **over)
+            for e in (101, 102, 103)]
+
+
+async def _told_pack(store, recs=None):
+    """A Fix whose season pack the Admin was told is stuck, and the fake app."""
+    await _tv_fix(store, expected=[101, 102, 103])
+    sonarr = _sonarr(recs if recs is not None else _pack_recs())
+    sonarr.remove_queue_records = AsyncMock()
+    ctx = _ctx(store, sonarr=sonarr)
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    (call,) = _sent(ctx)
+    ctx.bot.send_message.reset_mock()
+    sonarr.get_queue_records.reset_mock()
+    return ctx, sonarr, call
+
+
+async def _remove_tap(ctx, user=ADMIN, data="stkr:s:D1", with_button=True):
+    upd = make_update(callback_data=data, user_id=user)
+    msg = upd.callback_query.message
+    msg.text_html = "⚠️ <b>Stuck download</b> (Sonarr)\nShow S01E01"
+    if with_button:
+        msg.reply_markup = InlineKeyboardMarkup([
+            [InlineKeyboardButton("Remove", callback_data=data)],
+            [InlineKeyboardButton("Open in the app", url="http://sonarr.test/s")]])
+    await stuck_remove(upd, ctx)
+    return upd.callback_query
+
+
+def _cb(edit):
+    return [b.callback_data for row in edit["reply_markup"].inline_keyboard
+            for b in row]
+
+
+async def test_the_stuck_dm_offers_remove_above_the_page_link(fresh_store):
+    _, _, call = await _told_pack(fresh_store)
+    rows = call.kwargs["reply_markup"].inline_keyboard
+    assert rows[0][0].callback_data == "stkr:s:D1"
+    assert "Remove, block and search again" in rows[0][0].text
+    assert rows[1][0].url == "http://sonarr.test/series/show-slug"
+
+
+async def test_a_download_id_too_long_for_a_button_leaves_it_off(fresh_store):
+    await _tv_fix(fresh_store)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_sonarr_rec(did="X" * 80)]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    (call,) = _sent(ctx)
+    assert [b.url for row in call.kwargs["reply_markup"].inline_keyboard
+            for b in row] == ["http://sonarr.test/series/show-slug"]
+
+
+async def test_the_tap_removes_every_record_of_the_download_in_one_call(fresh_store):
+    ctx, sonarr, _ = await _told_pack(fresh_store)
+    sonarr.get_queue_records.return_value = _pack_recs() + [
+        _rec(seriesId=10, episodeId=104, id=2000, did="OTHER")]
+    q = await _remove_tap(ctx)
+    sonarr.remove_queue_records.assert_awaited_once_with([1101, 1102, 1103])
+    (edit,) = q.edits
+    assert "Removed it, blocked that release" in edit["text"]
+    assert "Stuck download" in edit["text"]
+    # the action button is gone, the page link stays
+    kb = edit["reply_markup"].inline_keyboard
+    assert [b.url for row in kb for b in row] == ["http://sonarr.test/s"]
+
+
+async def test_a_failed_remove_says_so_and_keeps_the_buttons(fresh_store):
+    ctx, sonarr, _ = await _told_pack(fresh_store)
+    sonarr.remove_queue_records.side_effect = RuntimeError("boom")
+    q = await _remove_tap(ctx)
+    (edit,) = q.edits
+    assert "Couldn't remove it" in edit["text"]
+    assert _cb(edit) == ["stkr:s:D1", None]
+    # the Admin can try again
+    sonarr.remove_queue_records.side_effect = None
+    q = await _remove_tap(ctx)
+    assert "Removed it" in q.edits[0]["text"]
+    assert "Couldn't remove it" not in q.edits[0]["text"]
+
+
+async def test_a_failed_queue_read_also_keeps_the_buttons(fresh_store):
+    ctx, sonarr, _ = await _told_pack(fresh_store)
+    sonarr.get_queue_records.side_effect = RuntimeError("down")
+    q = await _remove_tap(ctx)
+    sonarr.remove_queue_records.assert_not_awaited()
+    assert "Couldn't remove it" in q.edits[0]["text"]
+    assert "stkr:s:D1" in _cb(q.edits[0])
+
+
+async def test_a_running_fix_on_the_title_makes_the_tap_say_so(fresh_store):
+    from bot.shared import end_action, media_action_key, try_begin_action
+    ctx, sonarr, _ = await _told_pack(fresh_store)
+    key = media_action_key({"type": "tv", "tmdb_id": 321})
+    assert try_begin_action(ctx, key)             # a Fix holds the title
+    q = await _remove_tap(ctx)
+    sonarr.remove_queue_records.assert_not_awaited()
+    assert "already running" in q.edits[0]["text"]
+    assert "stkr:s:D1" in _cb(q.edits[0])
+    end_action(ctx, key)
+    await _remove_tap(ctx)                        # free again: it runs
+    sonarr.remove_queue_records.assert_awaited_once()
+    assert try_begin_action(ctx, key)             # and the tap let go of it
+
+
+async def test_the_tap_holds_the_title_guard_while_it_deletes(fresh_store):
+    from bot.shared import media_action_key
+    ctx, sonarr, _ = await _told_pack(fresh_store)
+    key = media_action_key({"type": "tv", "tmdb_id": 321})
+    held = []
+
+    async def delete(ids):
+        held.append(key in ctx.bot_data["inflight_actions"])
+
+    sonarr.remove_queue_records.side_effect = delete
+    await _remove_tap(ctx)
+    assert held == [True]
+
+
+async def test_a_double_tap_runs_once(fresh_store):
+    import asyncio
+    ctx, sonarr, _ = await _told_pack(fresh_store)
+    gate = asyncio.Event()
+
+    async def slow(ids):
+        await gate.wait()
+
+    sonarr.remove_queue_records.side_effect = slow
+    first = asyncio.create_task(_remove_tap(ctx))
+    await asyncio.sleep(0.05)
+    second = await _remove_tap(ctx)
+    assert second.answers[-1][0] == "Already working on that."
+    gate.set()
+    await first
+    sonarr.remove_queue_records.assert_awaited_once()
+
+
+async def test_a_tap_after_the_download_cleared_says_so_and_does_nothing(fresh_store):
+    ctx, sonarr, _ = await _told_pack(fresh_store)
+    sonarr.get_queue_records.return_value = []
+    q = await _remove_tap(ctx)
+    sonarr.remove_queue_records.assert_not_awaited()
+    assert "already cleared" in q.edits[0]["text"]
+    assert _cb(q.edits[0]) == [None]
+
+
+async def test_a_tap_when_the_record_is_no_longer_flagged_does_nothing(fresh_store):
+    ctx, sonarr, _ = await _told_pack(fresh_store)
+    sonarr.get_queue_records.return_value = _pack_recs(
+        trackedDownloadStatus="ok", trackedDownloadState="importing")
+    q = await _remove_tap(ctx)
+    sonarr.remove_queue_records.assert_not_awaited()
+    assert "already cleared" in q.edits[0]["text"]
+
+
+async def test_a_tap_after_the_row_is_gone_says_cleared(fresh_store):
+    ctx, sonarr, _ = await _told_pack(fresh_store)
+    await fresh_store.delete_stuck_download("sonarr", "D1")
+    q = await _remove_tap(ctx)
+    sonarr.get_queue_records.assert_not_awaited()
+    sonarr.remove_queue_records.assert_not_awaited()
+    assert "already cleared" in q.edits[0]["text"]
+
+
+async def test_only_the_admin_can_use_it(fresh_store):
+    ctx, sonarr, _ = await _told_pack(fresh_store)
+    q = await _remove_tap(ctx, user=REPORTER)
+    assert q.answers[-1][0] == "Admin only."
+    sonarr.get_queue_records.assert_not_awaited()
+    sonarr.remove_queue_records.assert_not_awaited()
+    assert q.edits == []
+
+
+async def test_a_tap_on_a_message_without_the_button_is_ignored(fresh_store):
+    ctx, sonarr, _ = await _told_pack(fresh_store)
+    q = await _remove_tap(ctx, with_button=False)
+    sonarr.remove_queue_records.assert_not_awaited()
+    assert q.edits == []
+
+
+async def test_a_movie_tap_uses_radarr_and_the_movie_guard(fresh_store):
+    from bot.shared import media_action_key, try_begin_action
+    await _movie_fix(fresh_store)
+    rec = _rec(movieId=7, did="M1", id=77, movie={"tmdbId": 555})
+    radarr = SimpleNamespace(get_queue_records=AsyncMock(return_value=[rec]),
+                             remove_queue_records=AsyncMock())
+    ctx = _ctx(fresh_store, radarr=radarr)
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    assert _sent(ctx)[0].kwargs["reply_markup"].inline_keyboard[0][0] \
+        .callback_data == "stkr:r:M1"
+    key = media_action_key({"type": "movie", "tmdb_id": 555})
+    assert try_begin_action(ctx, key)
+    q = await _remove_tap(ctx, data="stkr:r:M1")
+    assert "already running" in q.edits[0]["text"]
+    ctx.bot_data["inflight_actions"].discard(key)
+    await _remove_tap(ctx, data="stkr:r:M1")
+    radarr.remove_queue_records.assert_awaited_once_with([77])
+
+
+def test_the_remove_prefix_is_registered_with_the_gate_and_the_app():
+    import inspect
+    from bot import app as bot_app
+    from bot.callback_prefixes import STUCK_REMOVE
+    from bot.shared import _GATE_EXEMPT_PREFIXES
+    assert STUCK_REMOVE in _GATE_EXEMPT_PREFIXES
+    assert "stuck_remove" in inspect.getsource(bot_app._build_app)

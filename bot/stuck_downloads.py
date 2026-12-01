@@ -21,7 +21,11 @@ The DM names Sonarr or Radarr: it goes to the Admin only.
 The holder of the Progress card (Fix or Request) is told too: its card shows a plain
 "needs the Admin" line (see `card_state`) and, unless the holder is the Admin,
 a "Ping the Admin" button that sends the Admin a short reminder replying to the
-Stuck download DM, at most once per 24 hours per user per Stuck download."""
+Stuck download DM, at most once per 24 hours per user per Stuck download.
+
+The Admin's DM carries "Remove, block and search again" (see `stuck_remove`):
+one tap removes every queue record of the download, blocklists the release
+and lets the app search again."""
 from __future__ import annotations
 
 import html
@@ -36,10 +40,13 @@ from telegram import (InlineKeyboardButton, InlineKeyboardMarkup,
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
-from bot.callback_prefixes import STUCK_PING
+from bot.callback_prefixes import STUCK_PING, STUCK_REMOVE
 from bot.hub import keyboard_callbacks
 from bot.htmlcap import cap_html, clip
-from bot.shared import end_action, try_begin_action
+from bot.request_admin import _FAILURE_MARK, _base_text, _link_only
+from bot.shared import end_action, media_action_key, try_begin_action
+from bot.tickets import require_admin
+from http_util import user_friendly_message
 
 logger = logging.getLogger("usher")
 
@@ -50,6 +57,7 @@ FLAGGED_STATES = ("importpending", "importblocked")
 APP_LABELS = {"radarr": "Radarr", "sonarr": "Sonarr"}
 MAX_STATUS_LINES = 8
 PING_WINDOW = timedelta(hours=24)
+REMOVE_LABEL = "🗑 Remove, block and search again"
 CALLBACK_DATA_MAX = 64      # bytes, Telegram's limit on a button's callback_data
 
 # What the holder of a Progress card (Request or Fix) reads while its download is stuck.
@@ -260,9 +268,18 @@ def _page_url(ctx, app: str, records: list[dict]) -> str:
 
 # --- Sending -----------------------------------------------------------------
 
-async def _send(ctx, text: str, url: str = "", reply_to: Optional[int] = None):
+def remove_data(app: str, download_id: str) -> Optional[str]:
+    """The callback_data of "Remove, block and search again", or None when
+    the download id would not fit in a button."""
+    data = f"{STUCK_REMOVE}:{app[:1]}:{download_id}"
+    return data if len(data.encode("utf-8")) <= CALLBACK_DATA_MAX else None
+
+
+async def _send(ctx, text: str, url: str = "", reply_to: Optional[int] = None,
+                remove: Optional[str] = None):
     """DM the Admin; the Message, or None when the send failed (the next
-    check retries). A button the send rejects is dropped and sent again."""
+    check retries). A button the send rejects is dropped and sent again:
+    first the link, then the remove button."""
     try:
         admin_id = ctx.bot_data.get("admin_id")
         if not admin_id:
@@ -273,10 +290,15 @@ async def _send(ctx, text: str, url: str = "", reply_to: Optional[int] = None):
         if reply_to and reply_to > 0:
             kwargs["reply_parameters"] = ReplyParameters(
                 message_id=reply_to, allow_sending_without_reply=True)
+        remove_row = ([InlineKeyboardButton(REMOVE_LABEL, callback_data=remove)]
+                      if remove else None)
         attempts = []
         if url:
-            attempts.append(InlineKeyboardMarkup(
-                [[InlineKeyboardButton("Open in the app", url=url)]]))
+            rows = ([remove_row] if remove_row else []) + [
+                [InlineKeyboardButton("Open in the app", url=url)]]
+            attempts.append(InlineKeyboardMarkup(rows))
+        if remove_row:
+            attempts.append(InlineKeyboardMarkup([remove_row]))
         attempts.append(None)
     except Exception:
         logger.exception("Stuck download DM could not be built")
@@ -451,7 +473,8 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
             text = stuck_text(key[0], row.label, row.who, row.release,
                               entry["records"])
             sent = await _send(ctx, text,
-                               url=_page_url(ctx, key[0], entry["records"]))
+                               url=_page_url(ctx, key[0], entry["records"]),
+                               remove=remove_data(key[0], key[1]))
             if sent is None:
                 continue
             got = getattr(sent, "message_id", None)
@@ -602,4 +625,107 @@ async def stuck_ping(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         except TelegramError as exc:
             logger.debug("callback answer failed", exc_info=exc)
     finally:
+        end_action(ctx, key)
+
+
+# --- Remove, block and search again -----------------------------------------
+
+def _guard_key(app: str, item_id: int, records: list[dict]) -> str:
+    """The per-media key Fixes take (`media_action_key`), from the title's
+    TMDb id the queue records carry; the app's own id when they carry none."""
+    kind = "movie" if app == "radarr" else "tv"
+    holder = "movie" if app == "radarr" else "series"
+    tmdb = next((r[holder]["tmdbId"] for r in records
+                 if isinstance(r.get(holder), dict)
+                 and r[holder].get("tmdbId")), None)
+    return media_action_key({"type": kind, "tmdb_id": tmdb or f"{app}-{item_id}"})
+
+
+async def stuck_remove(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """The Admin tapped "Remove, block and search again" on a Stuck download
+    DM: delete every queue record sharing the downloadId in one call (remove
+    from the client, blocklist, search again), then edit the DM with the
+    outcome. A failure keeps the buttons for another try; a download that is
+    no longer flagged is reported as cleared and left alone."""
+    q = update.callback_query
+    parts = (q.data or "").split(":", 2)
+    if len(parts) != 3 or parts[1] not in ("s", "r") or not parts[2]:
+        await q.answer()
+        logger.warning("Unparseable callback data: %r", q.data)
+        return
+    if not await require_admin(q, ctx, action_label="stuck_remove"):
+        return
+    # Only a tap on a message that really offers this button counts.
+    if q.data not in keyboard_callbacks(q.message):
+        await q.answer()
+        return
+    app = {"s": "sonarr", "r": "radarr"}[parts[1]]
+    download_id = parts[2]
+    key = f"stkremove:{app}:{download_id}"
+    if not try_begin_action(ctx, key):
+        await q.answer("Already working on that.")
+        return
+    media_key = None
+    try:
+        # Ack before any network work; the outcome rides the message edit.
+        await q.answer()
+        base = _base_text(q.message)
+        markup = getattr(q.message, "reply_markup", None)
+        done = _link_only(markup)
+
+        async def edit(note: str, keep) -> None:
+            try:
+                await q.edit_message_text(
+                    f"{base}\n\n{note}", parse_mode="HTML",
+                    disable_web_page_preview=True, reply_markup=keep)
+            except Exception:
+                logger.exception("Couldn't edit the Stuck download DM")
+
+        async def fail(reason: str) -> None:
+            # The buttons stay so the Admin can tap again.
+            await edit(f"{_FAILURE_MARK}remove it. {html.escape(reason)}", markup)
+
+        store = ctx.bot_data["store"]
+        row = next((r for r in await store.list_stuck_downloads()
+                    if (r.app, r.download_id) == (app, download_id)), None)
+        if row is None or row.cleared:
+            await edit("ℹ️ This one already cleared. Nothing was done.", done)
+            return
+        client = ctx.bot_data.get(app)
+        if client is None:
+            await fail(f"{APP_LABELS[app]} isn't set up.")
+            return
+        try:
+            records = [r for r in await client.get_queue_records(row.arr_item_id)
+                       if isinstance(r, dict) and r.get("downloadId") == download_id]
+        except Exception as exc:
+            logger.exception("Stuck download remove: queue read failed")
+            await fail(user_friendly_message(exc, admin=True))
+            return
+        if not any(is_flagged(r) for r in records):
+            await edit("ℹ️ This one already cleared. Nothing was done.", done)
+            return
+        media_key = _guard_key(app, row.arr_item_id, records)
+        if not try_begin_action(ctx, media_key):
+            media_key = None
+            await edit(f"⏳ A fix for {html.escape(clip(row.label))} is already "
+                       "running. Try again when it finishes.", markup)
+            return
+        ids = [r["id"] for r in records if isinstance(r.get("id"), int)]
+        if not ids:
+            await fail("The queue records have no ids.")
+            return
+        try:
+            await client.remove_queue_records(ids)
+        except Exception as exc:
+            logger.exception("Stuck download remove failed")
+            await fail(user_friendly_message(exc, admin=True))
+            return
+        logger.info("Admin removed and blocklisted stuck download %s %s",
+                    app, download_id)
+        await edit("🗑 Removed it, blocked that release and started a search "
+                   "for another.", done)
+    finally:
+        if media_key is not None:
+            end_action(ctx, media_key)
         end_action(ctx, key)
