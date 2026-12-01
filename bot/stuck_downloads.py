@@ -30,16 +30,19 @@ file (see `propose_match`) it also carries an Import button that names the
 match; the tap re-reads the app's preview and imports those files."""
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import math
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Collection, Mapping, Optional
 
 from telegram import (InlineKeyboardButton, InlineKeyboardMarkup,
                       ReplyParameters, Update)
-from telegram.error import TelegramError
+from telegram.error import (BadRequest, NetworkError, RetryAfter,
+                            TelegramError, TimedOut)
 from telegram.ext import ContextTypes
 
 from bot.callback_prefixes import STUCK_IMPORT, STUCK_PING, STUCK_REMOVE
@@ -277,13 +280,17 @@ def remove_data(app: str, download_id: str) -> Optional[str]:
     return data if len(data.encode("utf-8")) <= CALLBACK_DATA_MAX else None
 
 
+RETRY_WAIT_MAX = 30     # the longest flood wait a send sleeps through, seconds
+
+
 async def _send(ctx, text: str, url: str = "", reply_to: Optional[int] = None,
                 remove: Optional[str] = None,
                 importing: Optional[tuple[str, str]] = None):
     """DM the Admin; the Message, or None when the send failed (the next
     check retries). `importing` is the Import button's (text, callback_data).
-    A button the send rejects is dropped and sent again: first the link, then
-    the action buttons."""
+    A button Telegram rejects is dropped and sent again: first the link, then
+    the action buttons. Other errors never change the keyboard (see
+    `_try_send`)."""
     try:
         admin_id = ctx.bot_data.get("admin_id")
         if not admin_id:
@@ -312,13 +319,44 @@ async def _send(ctx, text: str, url: str = "", reply_to: Optional[int] = None,
         logger.exception("Stuck download DM could not be built")
         return None
     for markup in attempts:
+        sent, rejected = await _try_send(ctx, markup, kwargs)
+        if sent is not None or not rejected:
+            return sent
+    return None
+
+
+async def _try_send(ctx, markup, kwargs):
+    """(Message or None, rejected). `rejected` is True only when Telegram
+    refused the message itself (a bad button, bad markup), so the caller may
+    try a plainer keyboard. A flood wait (Telegram refused it, nothing was
+    sent) is retried once with the same keyboard. A timeout or dropped
+    connection is not retried here because the DM may have gone out, and a
+    resend would risk a duplicate: the next check retries."""
+    for attempt in range(2):
         try:
             if markup is not None:
-                return await ctx.bot.send_message(reply_markup=markup, **kwargs)
-            return await ctx.bot.send_message(**kwargs)
+                return await ctx.bot.send_message(reply_markup=markup,
+                                                  **kwargs), False
+            return await ctx.bot.send_message(**kwargs), False
+        except BadRequest:
+            logger.exception("Stuck download DM rejected")
+            return None, True
+        except RetryAfter as exc:
+            logger.warning("Stuck download DM flood wait: %s", exc)
+            if attempt:
+                return None, False
+            wait = getattr(exc, "retry_after", 1)
+            if isinstance(wait, timedelta):
+                wait = wait.total_seconds()
+            await asyncio.sleep(min(max(float(wait), 0.0), RETRY_WAIT_MAX))
+        except (TimedOut, NetworkError) as exc:
+            logger.warning("Stuck download DM not confirmed (it may have gone "
+                           "out): %s", exc)
+            return None, False
         except Exception:
             logger.exception("Stuck download DM failed")
-    return None
+            return None, False
+    return None, False
 
 
 async def _who(ctx, user_id: int) -> str:
@@ -522,7 +560,7 @@ async def status_lines(ctx) -> list[str]:
 # --- The Progress card -------------------------------------------------------
 
 async def card_state(ctx, fix) -> Optional[tuple[str, Optional[InlineKeyboardButton]]]:
-    """What a Fix's Progress card shows while its download is stuck: (the
+    """What a Fix's or Request's Progress card shows while its download is stuck: (the
     line, the Ping the Admin button or None), or None when nothing is stuck.
     Stuck means the Admin has been told and no cleared note is due. The button
     is left off for the Admin's own Fix (they already have the DM), and when
@@ -692,6 +730,35 @@ async def _removed(client, item_id: int, download_id: str) -> bool:
         return False
 
 
+async def _download_in_queue(client, download_id: str) -> list[dict]:
+    """Every record of the download in the app's whole queue."""
+    read = getattr(client, "get_all_queue_records", None)
+    if read is None:
+        raise RuntimeError("The app can't list its whole queue.")
+    return [r for r in await read()
+            if isinstance(r, dict) and r.get("downloadId") == download_id]
+
+
+def _row_from_records(app: str, download_id: str, records: list[dict]):
+    """A stand-in for the stored row, built from the flagged queue records;
+    None when none is flagged or they do not say which title they are for."""
+    for rec in records:
+        if not is_flagged(rec):
+            continue
+        obj = rec.get("series" if app == "sonarr" else "movie")
+        obj = obj if isinstance(obj, dict) else {}
+        item = _id_of({"id": rec.get("seriesId" if app == "sonarr"
+                                     else "movieId")}) or _id_of(obj)
+        if item is None:
+            continue
+        return SimpleNamespace(
+            app=app, download_id=download_id, arr_item_id=item, fix_id=0,
+            card_id=0, cleared=False, admin_msg_id=0, who="",
+            label=str(obj.get("title") or rec.get("title") or "this download"),
+            release=str(rec.get("title") or ""))
+    return None
+
+
 # --- The Admin's taps (Remove, block and search again; Import) ---------------
 
 @dataclass
@@ -762,27 +829,31 @@ async def _admin_tap(update: Update, ctx, *, name: str, prefix_label: str,
         store = ctx.bot_data["store"]
         row = next((r for r in await store.list_stuck_downloads()
                     if (r.app, r.download_id) == (app, download_id)), None)
-        if row is None or row.cleared:
-            await tap.edit("ℹ️ This one already cleared. Nothing was done.",
-                           tap.done)
-            return
-        tap.row = row
         tap.client = ctx.bot_data.get(app)
         if tap.client is None:
             await tap.fail(f"{APP_LABELS[app]} isn't set up.", _VERBS[name])
             return
         try:
-            tap.records = [
-                r for r in await tap.client.get_queue_records(row.arr_item_id)
-                if isinstance(r, dict) and r.get("downloadId") == download_id]
+            if row is None or row.cleared:
+                # Usher's note is gone (the Fix or Request timed out, or the
+                # switch was turned off), but the server may still hold the
+                # download: look for it in the whole queue.
+                tap.records = await _download_in_queue(tap.client, download_id)
+                row = _row_from_records(app, download_id, tap.records)
+            else:
+                tap.records = [
+                    r for r in await tap.client.get_queue_records(
+                        row.arr_item_id)
+                    if isinstance(r, dict) and r.get("downloadId") == download_id]
         except Exception as exc:
             logger.exception("Stuck download %s: queue read failed", name)
             await tap.fail(user_friendly_message(exc, admin=True), _VERBS[name])
             return
-        if not any(is_flagged(r) for r in tap.records):
+        if row is None or not any(is_flagged(r) for r in tap.records):
             await tap.edit("ℹ️ This one already cleared. Nothing was done.",
                            tap.done)
             return
+        tap.row = row
         media_key = await _guard_key(ctx, store, row, tap.records)
         if not try_begin_action(ctx, media_key):
             media_key = None

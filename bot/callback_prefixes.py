@@ -125,7 +125,7 @@ ASK_ADMIN: Final = "askadm"           # askadm:<ticket_id> "Ask the Admin to try
                                       # different release" (global handler)
 
 STUCK_PING: Final = "stkp"            # stkp:<s|r>:<downloadId> "Ping the Admin" on a
-                                      # Fix Progress card with a Stuck download
+                                      # Fix or Request Progress card with a Stuck download
                                       # (global handler, gate-exempt)
 STUCK_REMOVE: Final = "stkr"          # stkr:<s|r>:<downloadId> "Remove, block and
                                       # search again" on the Admin's Stuck download

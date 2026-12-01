@@ -104,6 +104,15 @@ class RadarrClient:
         return json_or_raise(r, service=_SERVICE, what="queue details",
                              expect=list) or []
 
+    async def get_all_queue_records(self) -> list:
+        """Every raw queue record of the app, with the same fields as
+        `get_queue_records` (used to find a download whose title is not
+        known)."""
+        r = await execute(self._client, "GET", "/queue/details",
+                          service=_SERVICE, params={"includeMovie": "true"})
+        return json_or_raise(r, service=_SERVICE, what="queue details",
+                             expect=list) or []
+
     async def remove_queue_records(self, ids: list) -> None:
         """Remove queue records in one call: remove from the download client,
         blocklist the release, and let the app search again (skipRedownload

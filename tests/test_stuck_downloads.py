@@ -82,6 +82,27 @@ def test_a_download_not_flagged_this_check_loses_its_clock():
 
 # --- clients -----------------------------------------------------------------
 
+@pytest.mark.parametrize("cls,url,extra", [
+    (SonarrClient, "http://sonarr.test", "includeSeries"),
+    (RadarrClient, "http://radarr.test", "includeMovie")])
+async def test_clients_read_the_whole_queue(cls, url, extra):
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json=[{"downloadId": "x"}])
+
+    c = cls(url, "k")
+    c._client = httpx.AsyncClient(base_url=f"{url}/api/v3",
+                                  transport=httpx.MockTransport(handler))
+    assert await c.get_all_queue_records() == [{"downloadId": "x"}]
+    assert seen[0].url.path == "/api/v3/queue/details"
+    assert seen[0].url.params[extra] == "true"
+    assert "seriesId" not in seen[0].url.params
+    assert "movieId" not in seen[0].url.params
+    await c.close()
+
+
 @pytest.mark.parametrize("cls,url,param,extra", [
     (SonarrClient, "http://sonarr.test", "seriesId", "includeSeries"),
     (RadarrClient, "http://radarr.test", "movieId", "includeMovie")])
@@ -1193,13 +1214,43 @@ async def test_a_tap_when_the_record_is_no_longer_flagged_does_nothing(fresh_sto
     assert "already cleared" in q.edits[0]["text"]
 
 
-async def test_a_tap_after_the_row_is_gone_says_cleared(fresh_store):
+async def test_a_tap_after_the_row_is_gone_and_the_queue_is_empty_says_cleared(fresh_store):
     ctx, sonarr, _ = await _told_pack(fresh_store)
     await fresh_store.delete_stuck_download("sonarr", "D1")
+    sonarr.get_all_queue_records = AsyncMock(return_value=[])
     q = await _remove_tap(ctx)
-    sonarr.get_queue_records.assert_not_awaited()
+    sonarr.get_all_queue_records.assert_awaited_once()
     sonarr.remove_queue_records.assert_not_awaited()
     assert "already cleared" in q.edits[0]["text"]
+
+
+async def test_a_tap_after_the_row_is_gone_still_removes_a_download_the_queue_holds(fresh_store):
+    ctx, sonarr, _ = await _told_pack(fresh_store)
+    await fresh_store.delete_stuck_download("sonarr", "D1")     # Fix timed out
+    other = _rec(did="D2", seriesId=10, id=999, series={"titleSlug": "show-slug"})
+    sonarr.get_all_queue_records = AsyncMock(
+        return_value=_pack_recs() + [other])
+    q = await _remove_tap(ctx)
+    sonarr.remove_queue_records.assert_awaited_once_with([1101, 1102, 1103])
+    assert "Removed it" in q.edits[0]["text"]
+
+
+async def test_a_tap_on_a_cleared_row_also_looks_in_the_whole_queue(fresh_store):
+    ctx, sonarr, _ = await _told_pack(fresh_store)
+    await fresh_store.mark_stuck_cleared("sonarr", "D1")
+    sonarr.get_all_queue_records = AsyncMock(return_value=_pack_recs())
+    await _remove_tap(ctx)
+    sonarr.remove_queue_records.assert_awaited_once()
+
+
+async def test_a_failed_whole_queue_read_is_an_error_not_cleared(fresh_store):
+    ctx, sonarr, _ = await _told_pack(fresh_store)
+    await fresh_store.delete_stuck_download("sonarr", "D1")
+    sonarr.get_all_queue_records = AsyncMock(side_effect=RuntimeError("down"))
+    q = await _remove_tap(ctx)
+    sonarr.remove_queue_records.assert_not_awaited()
+    assert "already cleared" not in q.edits[0]["text"]
+    assert "Couldn't remove it" in q.edits[0]["text"]
 
 
 async def test_only_the_admin_can_use_it(fresh_store):
@@ -1593,6 +1644,7 @@ async def test_an_import_tap_after_the_download_cleared_says_so(fresh_store):
     sonarr.manual_import.assert_not_awaited()
     assert "already cleared" in q.edits[0]["text"]
     await fresh_store.delete_stuck_download("sonarr", "D1")        # row gone too
+    sonarr.get_all_queue_records = AsyncMock(return_value=[])
     q = await _import_tap(ctx)
     assert "already cleared" in q.edits[0]["text"]
     sonarr.manual_import.assert_not_awaited()
@@ -1662,3 +1714,77 @@ def test_the_import_prefix_is_registered_with_the_gate_and_the_app():
     from bot.shared import _GATE_EXEMPT_PREFIXES
     assert STUCK_IMPORT in _GATE_EXEMPT_PREFIXES
     assert "stuck_import" in inspect.getsource(bot_app._build_app)
+
+
+# --- sending: which errors change the keyboard --------------------------------
+
+async def _first_dm(store, ctx):
+    await _tv_fix(store, expected=[101, 102, 103])
+    ctx.bot_data["sonarr"].get_queue_records.return_value = _pack_recs()
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+
+
+def _markups(ctx):
+    return [c.kwargs.get("reply_markup") for c in _sent(ctx)]
+
+
+async def test_a_rejected_button_falls_back_to_a_plainer_keyboard(fresh_store):
+    from telegram.error import BadRequest
+    ctx = _ctx(fresh_store)
+    results = [BadRequest("Button_url_invalid"),
+               SimpleNamespace(message_id=501)]
+    ctx.bot.send_message = AsyncMock(side_effect=results)
+    await _first_dm(fresh_store, ctx)
+    marks = _markups(ctx)
+    assert len(marks) == 2
+    assert any(b.url for row in marks[0].inline_keyboard for b in row)
+    assert not any(b.url for row in marks[1].inline_keyboard for b in row)
+    assert (await fresh_store.list_stuck_downloads())[0].admin_msg_id == 501
+
+
+async def test_a_flood_wait_retries_the_same_keyboard(fresh_store, monkeypatch):
+    from telegram.error import RetryAfter
+    sleeps = []
+
+    async def fake_sleep(n):
+        sleeps.append(n)
+
+    monkeypatch.setattr(stuck_downloads.asyncio, "sleep", fake_sleep)
+    ctx = _ctx(fresh_store)
+    ctx.bot.send_message = AsyncMock(side_effect=[
+        RetryAfter(3), SimpleNamespace(message_id=502)])
+    await _first_dm(fresh_store, ctx)
+    marks = _markups(ctx)
+    assert len(marks) == 2
+    assert marks[0].to_dict() == marks[1].to_dict()
+    assert sleeps == [3]
+    assert (await fresh_store.list_stuck_downloads())[0].admin_msg_id == 502
+
+
+async def test_a_dropped_connection_is_not_resent_in_the_same_check(fresh_store):
+    from telegram.error import NetworkError
+    ctx = _ctx(fresh_store)
+    ctx.bot.send_message = AsyncMock(side_effect=NetworkError("reset"))
+    await _first_dm(fresh_store, ctx)
+    assert len(_sent(ctx)) == 1
+    assert (await fresh_store.list_stuck_downloads())[0].admin_msg_id is None
+
+
+async def test_a_timeout_does_not_resend_in_the_same_check(fresh_store):
+    from telegram.error import TimedOut
+    ctx = _ctx(fresh_store)
+    ctx.bot.send_message = AsyncMock(side_effect=TimedOut("slow"))
+    await _first_dm(fresh_store, ctx)
+    # one attempt, never a plainer-keyboard duplicate
+    assert len(_sent(ctx)) == 1
+    assert all(m.to_dict() == _markups(ctx)[0].to_dict() for m in _markups(ctx))
+    assert (await fresh_store.list_stuck_downloads())[0].admin_msg_id is None
+
+
+async def test_a_forbidden_error_does_not_try_other_keyboards(fresh_store):
+    from telegram.error import Forbidden
+    ctx = _ctx(fresh_store)
+    ctx.bot.send_message = AsyncMock(side_effect=Forbidden("blocked"))
+    await _first_dm(fresh_store, ctx)
+    assert len(_sent(ctx)) == 1        # one attempt, not one per keyboard

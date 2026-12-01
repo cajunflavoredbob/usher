@@ -897,7 +897,7 @@ def _settings_page(
   <label class="inline-check"><input type="checkbox" name="alarm_health"{alarm_health_chk}> Radarr and Sonarr health warnings and errors</label>
   <label class="inline-check"><input type="checkbox" name="alarm_disk"{alarm_disk_chk}> Low disk space</label>
   <label class="inline-check"><input type="checkbox" name="alarm_plex"{alarm_plex_chk}> Plex server offline (after two failed checks in a row)</label>
-  <label class="inline-check"><input type="checkbox" name="alarm_stuck"{alarm_stuck_chk}> Downloads from a Fix that need your help to finish (stuck for 15 minutes)</label>
+  <label class="inline-check"><input type="checkbox" name="alarm_stuck"{alarm_stuck_chk}> Downloads from a Fix or a Request that need your help to finish (stuck for 15 minutes)</label>
   <label>Alarm when a disk has less free space than <span class="note">percent, whichever is hit first</span></label>
   <input type="text" name="low_disk_percent" value="{int(s.low_disk_percent)}" inputmode="numeric" pattern="[0-9]+" required>
   <label>or less than <span class="note">GB, 0 turns the GB limit off</span></label>

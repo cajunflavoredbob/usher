@@ -121,7 +121,7 @@ class Settings:
     alarm_health: bool = True
     alarm_disk: bool = True
     alarm_plex: bool = True                # the Plex server going offline
-    alarm_stuck: bool = True               # a Fix's download stuck needing the Admin
+    alarm_stuck: bool = True               # a Fix or Request download stuck needing the Admin
     low_disk_percent: int = DEFAULT_LOW_DISK_PERCENT
     low_disk_gb: int = DEFAULT_LOW_DISK_GB
     allowed_autofix_telegram_ids: list[int] = field(default_factory=list)
