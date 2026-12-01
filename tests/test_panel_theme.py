@@ -111,6 +111,17 @@ def test_dark_is_the_default_and_old_theme_names_are_gone():
     assert _token_blocks(webui.CSS)["light"]["--bg"] == "#f3f2f9"
 
 
+def test_the_light_glow_over_the_light_background_is_lavender_not_cream():
+    t = _token_blocks(webui.CSS)["light"]
+    r, g, b, a = (float(v) for v in re.fullmatch(
+        r"rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\s*\)",
+        t["--glow"]).groups())
+    bg = [int(t["--bg"][i:i + 2], 16) for i in (1, 3, 5)]
+    over = [a * c + (1 - a) * base for c, base in zip((r, g, b), bg)]
+    # Cream or beige has red above blue; lavender has blue at least as high.
+    assert over[2] >= over[0] and over[2] > over[1], over
+
+
 def test_status_colours_are_separate_from_gold():
     for theme, t in _token_blocks(webui.CSS).items():
         assert t["--accent"] == "#f5b83d", theme

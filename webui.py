@@ -458,7 +458,7 @@ CSS = """
   --on-status: #ffffff;
   --warn-bg: #fdf1dc;
   --link: #5446a6;
-  --glow: rgba(245, 184, 61, 0.16);
+  --glow: rgba(201, 194, 236, 0.45);
 }
 body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
        background: radial-gradient(circle at 0 0, var(--glow), transparent 55%) var(--bg);
