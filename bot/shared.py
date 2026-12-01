@@ -914,14 +914,15 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     #    ahead, so the 6 hour window would always have closed). The handler is
     #    Admin-only and DM-only, and re-reads the Share's expiry row; Remove now
     #    only opens a confirm (its Remove and Keep are exempt too).
-    #  - Ping the Admin (stkp) and Remove, block and search again (stkr) sit
-    #    on Stuck download DMs and Progress cards, which are not recorded and
-    #    can be days old. Ping only sends the Admin a reminder, at most once
-    #    a day per user per download, and checks the tapped message carries
-    #    the button and the tapper holds the Fix or Request. Remove is
-    #    Admin-only and re-reads the queue and the flagged row: it removes
-    #    only records still flagged for that downloadId, and otherwise says
-    #    the download cleared and does nothing.
+    #  - Ping the Admin (stkp) sits on Progress cards and Remove, block and
+    #    search again (stkr) on the Admin's Stuck download DM; neither message
+    #    is recorded and either can be days old. Ping only sends the Admin a
+    #    reminder, at most once a day per user per download, and checks the
+    #    tapped message carries the button and the tapper holds the Fix or
+    #    Request. Remove is Admin-only and re-reads the queue and the flagged
+    #    row: it removes every record of that downloadId, and only when at
+    #    least one is still flagged; otherwise it says the download cleared
+    #    and does nothing.
     #  - History, Reply, Fix and Close sit on Ticket DMs and cards. History is
     #    read-only and Reply only opens a prompt (Seerr decides with the
     #    tapper's own token whether the comment lands); Fix and Close are
