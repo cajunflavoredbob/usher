@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.22.0] - 2026-12-01
+
+### Added
+
+- **Stuck downloads**: when Radarr or Sonarr says a download from a Fix, or from a Request made in Usher, needs manual help for 15 minutes, the Admin gets one DM about it with a link to the app's page, and another when it clears. The 5-minute alarm check does this, with its own switch on the panel's Alarms page, and /status lists the Stuck downloads. The Progress card of the Fix or Request says the download is stuck and shows a Ping the Admin button, which sends the Admin a short reminder at most once a day per person per download. The card goes back to normal once the download clears.
+- **Remove, block and search again** on the Stuck download DM: one tap removes every queue record of that download from the download client, blocklists it and searches again, and the DM is edited with the outcome.
+- **Import** on the Stuck download DM, when Usher can tell what the files are: the button names the match, such as "Import as S02E05", "Import 8 episodes" or "Import the movie". A tap checks the match again first and imports only when it has not changed.
+- **Connection status in the web admin panel**: each connection remembers its last Test: passed or failed, the detail line, when, and whether the Admin or the daily check ran it. The overview shows OK, Failed, Not tested yet, Not tested since the change or Not set up for each one, and a banner when a connection is failing now. Saving a connection runs its Test. Usher also tests every set-up connection once a day, starting shortly after startup, and sends no message about it. A Test stops after 20 seconds and then says the service did not answer.
+- **Restart warning**: the Telegram bot page warns, and relabels Save as "Save and restart", while the bot token or the Admin's Telegram user ID differs from the saved value.
+
+### Changed
+
+- **Web admin panel layout**: `/admin` opens on a Settings overview of three lists: Connections, What Usher does and Account. Each list has one row per topic with its status or a summary. Each topic has its own page and its own Save: Seerr, Plex, Radarr, Sonarr, Tautulli, SABnzbd, Telegram bot, Messages to Users, Alarms, Failed requests, Auto-fix, Tickets, Password, and Backup and restore. The webhook secret and its Test are on the Seerr page now. Radarr and Sonarr are separate connections, each with its own Test. A save that fails keeps what was typed, except secrets. Old `?tab=` links open the page that now holds that form.
+- **First-time setup** is a 3-step wizard for the panel account, the Telegram bot and Seerr, with a progress bar and a Test for Seerr. Without JavaScript all three steps show on one page.
+- **Panel look**: new dark and light themes taken from the logo, and the logo in every page header and as the favicon. A saved light theme stays light.
+
 ## [0.21.0] - 2026-11-28
 
 ### Added
