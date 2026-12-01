@@ -26,6 +26,22 @@ def _fast_hash(pw: str) -> str:
     return f"pbkdf2_sha256$1000${salt.hex()}${h.hex()}"
 
 
+class _CountingLock(asyncio.Lock):
+    """The panel's login lock, counting how many requests have reached it, so
+    a test can wait for them instead of sleeping."""
+    attempts = 0
+
+    async def acquire(self):
+        self.attempts += 1
+        return await super().acquire()
+
+
+async def _until_reached(lock: _CountingLock, n: int) -> None:
+    async with asyncio.timeout(10):
+        while lock.attempts < n:
+            await asyncio.sleep(0.001)
+
+
 @pytest.fixture
 async def env(tmp_path, monkeypatch):
     monkeypatch.delenv("USHER_WEBHOOK_SECRET", raising=False)
@@ -43,6 +59,8 @@ async def env(tmp_path, monkeypatch):
         db_path=data_dir / "mappings.sqlite",
         enc_key_path=data_dir / "encryption.key",
     )
+    lock = _CountingLock()
+    app["login_lock"] = lock
     # A slow verify makes the parallel requests overlap, as a real 600k
     # iteration PBKDF2 does.
     real = webui.verify_password
@@ -53,6 +71,7 @@ async def env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(webui, "verify_password", slow)
     async with TestClient(TestServer(app)) as c:
+        c.lock = lock  # type: ignore[attr-defined]
         yield c, store
 
 
@@ -78,7 +97,9 @@ async def test_a_right_guess_in_a_burst_after_the_limit_gets_429(env):
     client, store = env
     old_hash = store.settings.admin.password_hash
     tasks = [asyncio.create_task(_post(client, f"wrong-{i}")) for i in range(5)]
-    await asyncio.sleep(0.01)
+    # The right guess is sent only once all five wrong ones are at the lock,
+    # so it always queues behind them (the lock serves waiters in order).
+    await _until_reached(client.lock, 5)
     right = asyncio.create_task(_post(client, REAL_PW))
     resps = await asyncio.gather(*tasks)
     assert [r.status for r in resps] == [400] * 5
