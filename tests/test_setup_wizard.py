@@ -225,7 +225,9 @@ async def test_overview_says_the_webhook_is_not_set_up_after_setup(client):
     await client.post("/admin/setup", data=data, cookies={"usher_csrf": csrf})
     s = client.settings_store.settings
     assert s.webhook_pending is True
-    assert webui._status_seerr(s) == ("Set up, webhook not set up", "warning")
+    st = webui._status_seerr(s)
+    assert (st.text, st.level) == (
+        "Not tested yet, webhook not set up", "warning")
     # Survives a reload from disk.
     reloaded = webui.SettingsStore(client.settings_store.path)
     assert reloaded.settings.webhook_pending is True
@@ -235,4 +237,5 @@ async def test_an_existing_install_does_not_show_a_webhook_warning(client):
     s = client.settings_store.settings
     s.seerr_url, s.seerr_api_key = "http://192.0.2.10:5056", "k"
     assert s.webhook_pending is False
-    assert webui._status_seerr(s) == ("Set up", "set")
+    st = webui._status_seerr(s)
+    assert (st.text, st.level) == ("Not tested yet", "set")

@@ -26,6 +26,7 @@ from typing import Optional
 
 import httpx
 
+import conn_status
 from former_name import legacy_env, legacy_key
 from fsutil import atomic_write_bytes
 
@@ -150,6 +151,9 @@ class Settings:
     # Seerr. Cleared when the Admin saves the Seerr page. Installs that
     # existed before it default to False, so they show no warning.
     webhook_pending: bool = False
+    # Each connection's last Test (see conn_status.py): kept here so it
+    # survives a restart and rides along in backups. Holds no secret.
+    test_results: dict = field(default_factory=dict)
     admin: AdminAccount = field(default_factory=AdminAccount)
 
     def to_dict(self) -> dict:
@@ -254,6 +258,7 @@ class Settings:
             webhook_secret=data.get("webhook_secret", "") or "",
             seerr_new_plex_login_ack=bool(data.get("seerr_new_plex_login_ack")),
             webhook_pending=bool(data.get("webhook_pending")),
+            test_results=conn_status.clean(data.get("test_results")),
             admin=AdminAccount(
                 username=admin_data.get("username", "") or "",
                 password_hash=admin_data.get("password_hash", "") or "",

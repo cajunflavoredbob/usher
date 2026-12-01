@@ -115,8 +115,8 @@ async def test_connection_rows_say_set_up_or_not_and_seerr_is_required(client):
     html = await (await _get(client, "/admin")).text()
     row = {k: re.search(rf'<a class="row" href="/admin/{k}">(.*?)</a>',
                         html, re.S).group(1) for k in TOPIC_PAGES}
-    assert "Required" in row["seerr"] and "Set up" in row["seerr"]
-    assert "Required" not in row["plex"] and "Set up" in row["plex"]
+    assert "Required" in row["seerr"] and "Not tested yet" in row["seerr"]
+    assert "Required" not in row["plex"] and "Not tested yet" in row["plex"]
     assert "Not set up" in row["tautulli"]
     assert "Not set up" in row["sabnzbd"]
     # Status is a word as well as a colour.

@@ -72,3 +72,20 @@ async def fresh_store(tmp_db_path: Path, fresh_token_crypto):
     """A UserStore on a fresh tmp DB with a fresh key. Schema is initialized."""
     from store import UserStore
     return UserStore(tmp_db_path, crypto=fresh_token_crypto)
+
+
+@pytest.fixture(autouse=True)
+def _no_network_test_on_save(request, monkeypatch):
+    """A panel save now Tests its connection. Tests that save a URL and key
+    must not reach out: stub the save-time Test to do nothing, unless the
+    test asks for the real one with the `real_test_on_save` marker."""
+    if request.node.get_closest_marker("real_test_on_save"):
+        yield
+        return
+    mod = __import__("webui")
+
+    async def _skip(store, key):
+        return None
+
+    monkeypatch.setattr(mod, "_test_saved", _skip)
+    yield

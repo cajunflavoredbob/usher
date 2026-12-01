@@ -145,6 +145,7 @@ def test_text_pairs_meet_wcag_aa(theme):
         ("--green", "--surface"), ("--red", "--surface"),
         ("--warning", "--surface"), ("--warning", "--warn-bg"),
         ("--fg", "--warn-bg"),
+        ("--red", "--bad-bg"), ("--fg", "--bad-bg"),
     ]
     for fg, bg in pairs:
         assert _contrast(t[fg], t[bg]) >= 4.5, (theme, fg, bg)

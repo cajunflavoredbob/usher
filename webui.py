@@ -50,6 +50,7 @@ from urllib.parse import quote
 import httpx
 from aiohttp import web
 
+import conn_status
 from auth_util import (
     CSRF_FORM_FIELD,
     MAX_USERNAME_CHARS,
@@ -439,6 +440,7 @@ CSS = """
   --warning: #ffb36b;
   --on-status: #0d1424;
   --warn-bg: #2b2420;
+  --bad-bg: #2c1c26;
   --link: #ffd27a;
   --glow: rgba(255, 224, 138, 0.10);
 }
@@ -465,6 +467,7 @@ CSS = """
   --warning: #8f4f00;
   --on-status: #ffffff;
   --warn-bg: #fdf1dc;
+  --bad-bg: #fbe9e7;
   --link: #5446a6;
   --glow: rgba(201, 194, 236, 0.45);
 }
@@ -560,6 +563,8 @@ code { background: var(--code-bg); padding: 2px 6px; border-radius: 3px; font-si
 .row-status { display: flex; align-items: center; gap: 7px; font-size: 14px;
               text-align: right; color: var(--muted); overflow-wrap: anywhere;
               min-width: 0; }
+.row-st-text { display: flex; flex-direction: column; align-items: flex-end; }
+.row-when { color: var(--muted); font-size: 12px; }
 .row-status .dot { width: 9px; height: 9px; border-radius: 50%; flex: none;
                    box-sizing: border-box; background: currentColor; }
 .st-plain .dot { display: none; }
@@ -568,6 +573,33 @@ code { background: var(--code-bg); padding: 2px 6px; border-radius: 3px; font-si
 .st-warning { color: var(--warning); }
 .st-ok { color: var(--green); }
 .st-failed { color: var(--red); }
+/* Failure banner (under the lede) and the Relies on labels. */
+.banner-bad { display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+              background: var(--bad-bg); border: 1px solid var(--red);
+              color: var(--fg); padding: 12px 14px; border-radius: 6px;
+              margin-bottom: 12px; font-size: 14px; line-height: 1.5; }
+.banner-text { flex: 1; min-width: 220px; }
+.banner-lead { color: var(--red); }
+.btn-bad { background: var(--red); color: var(--on-status); font-weight: 600;
+           text-decoration: none; padding: 8px 16px; border-radius: 4px;
+           text-align: center; }
+.btn-bad:hover { opacity: 0.85; }
+.btn-bad:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
+.relies { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+          margin: 0 0 12px 0; }
+.relies-label { color: var(--label); font-size: 13px; font-weight: 700; }
+.pill { display: inline-flex; align-items: center; gap: 6px; color: var(--fg);
+        border: 1px solid var(--border); background: var(--surface);
+        border-radius: 999px; padding: 3px 12px; font-size: 13px;
+        text-decoration: none; }
+.pill:hover { background: var(--surface-2); }
+.pill:focus-visible { outline: 3px solid var(--link); outline-offset: 2px; }
+.pill-dot { width: 9px; height: 9px; border-radius: 50%; flex: none;
+            box-sizing: border-box; background: currentColor; }
+.pill-dot.st-notset { background: none; border: 2px solid currentColor; }
+.relies-note { border-left: 3px solid var(--red); background: var(--bad-bg);
+               padding: 8px 12px; margin: 0 0 12px 0; border-radius: 0 4px 4px 0;
+               font-size: 14px; }
 .chev { width: 8px; height: 8px; flex: none; box-sizing: border-box;
         border-top: 2px solid var(--muted); border-right: 2px solid var(--muted);
         transform: rotate(45deg); margin-left: 2px; }
@@ -644,6 +676,8 @@ input.locked { opacity: 0.5; background: var(--input-locked-bg); cursor: not-all
   .row { gap: 10px; padding: 10px 12px; }
   .row-desc { display: none; }
   .row-status { font-size: 13px; }
+  .row-when { display: none; }
+  .btn-bad { width: 100%; box-sizing: border-box; }
   input[type="text"], input[type="password"], input[type="file"], textarea {
     font-size: 16px; }
   .btn-row { gap: 8px; }
@@ -884,6 +918,8 @@ class _Topic:
     blurb: str
     lede: str
     required: bool = False
+    # What stops working when this connection fails, for the overview banner.
+    affects: str = ""
 
 
 GROUPS = (
@@ -896,27 +932,35 @@ TOPICS = (
     _Topic("seerr", "Seerr", "connections",
            "Takes requests, sends Usher events",
            "Where Usher sends requests, and where Seerr sends events back to "
-           "Usher.", required=True),
+           "Usher.", required=True,
+           affects="Requests, Tickets and Seerr's events to Usher may not "
+                   "work."),
     _Topic("plex", "Plex server", "connections",
            "Finds a title's files and asks Plex to scan",
            "Optional. Connects Usher to your Plex server itself, so it can "
            "look up a title's files and ask Plex to scan. Leave both fields "
-           "empty and Usher works as before."),
+           "empty and Usher works as before.",
+           affects="Usher cannot look up a title's files or ask Plex to "
+                   "scan."),
     _Topic("radarr", "Radarr", "connections",
            "Deletes a movie's bad file and searches again",
            "Optional. Lets Auto-fix delete a movie's file and search for a "
-           "replacement."),
+           "replacement.",
+           affects="Auto-fix cannot fix movies."),
     _Topic("sonarr", "Sonarr", "connections",
            "Deletes an episode's bad file and searches again",
            "Optional. Lets Auto-fix delete an episode's file and search for a "
-           "replacement."),
+           "replacement.",
+           affects="Auto-fix cannot fix episodes."),
     _Topic("tautulli", "Tautulli", "connections",
            "Watch stats and playback details",
            "Optional. Lets Usher show watch stats and playback details. Every "
-           "Tautulli feature stays hidden until it is linked."),
+           "Tautulli feature stays hidden until it is linked.",
+           affects="Watch stats and playback details may be missing."),
     _Topic("sabnzbd", "SABnzbd", "connections",
            "Moves downloads Usher starts up the queue",
-           "Optional. Bumps downloads this bot triggers up SABnzbd's queue."),
+           "Optional. Bumps downloads this bot triggers up SABnzbd's queue.",
+           affects="Downloads Usher starts will not be moved up the queue."),
     _Topic("telegram", "Telegram bot", "features",
            "Bot token, Admin Telegram user ID, admin page address",
            "The bot's identity: who it is and who runs it."),
@@ -961,49 +1005,90 @@ _NOTIFY_FLAGS = (
 _ALARM_FLAGS = ("alarm_health", "alarm_disk", "alarm_plex", "alarm_stuck")
 
 
-# Row status. Each topic has one function returning (text, level); levels are
-# "set", "notset", "warning" and "plain" (a summary, no dot), and the later
-# remembered-Test work adds "ok" and "failed". The overview and any later
-# "Relies on" label read the same function, so a fact never reads two ways.
-def _connection_status(url: str, key: str, *, required: bool = False):
-    if url and key:
-        return "Set up", "set"
-    return "Not set up", ("warning" if required else "notset")
+# Row status. Each topic has one function returning a _Status: a short text, a
+# level and, for a connection with a remembered Test, a muted "when" line.
+# Levels are "ok", "failed", "warning", "set" (a dot, nothing to report),
+# "notset" (a ring) and "plain" (a summary, no dot). The overview, its failure
+# banner and the Relies on labels all read these functions, so a fact never
+# reads two ways. None of them runs a Test: they read what was remembered.
+@dataclass(frozen=True)
+class _Status:
+    text: str
+    level: str
+    when: str = ""
 
 
-def _status_seerr(s: Settings):
-    text, level = _connection_status(s.seerr_url, s.seerr_api_key, required=True)
-    if level == "set" and s.webhook_pending:
-        return "Set up, webhook not set up", "warning"
-    return text, level
+# The settings fields holding each connection's URL and key.
+_CONN_FIELDS = {
+    "seerr": ("seerr_url", "seerr_api_key"),
+    "plex": ("plex_server_url", "plex_server_token"),
+    "radarr": ("radarr_url", "radarr_api_key"),
+    "sonarr": ("sonarr_url", "sonarr_api_key"),
+    "tautulli": ("tautulli_url", "tautulli_api_key"),
+    "sabnzbd": ("sabnzbd_url", "sabnzbd_api_key"),
+}
 
 
-def _status_plex(s: Settings):
-    return _connection_status(s.plex_server_url, s.plex_server_token)
+def _connection_pair(s: Settings, key: str) -> tuple[str, str]:
+    """The saved URL and key of a connection."""
+    url_field, key_field = _CONN_FIELDS[key]
+    return getattr(s, url_field), getattr(s, key_field)
 
 
-def _status_radarr(s: Settings):
-    return _connection_status(s.radarr_url, s.radarr_api_key)
+def _connection_status(s: Settings, key: str, *,
+                       required: bool = False) -> _Status:
+    url, secret = _connection_pair(s, key)
+    # No URL or no key is "Not set up", whatever was remembered: a connection
+    # that is not set up never reads as failed.
+    if not (url and secret):
+        return _Status("Not set up", "warning" if required else "notset")
+    item = conn_status.current(s.test_results, key, url, secret)
+    if item is None:
+        if key in s.test_results:
+            return _Status("Not tested since the change", "warning")
+        return _Status("Not tested yet", "set")
+    when = conn_status.when_text(item)
+    if item["ok"]:
+        return _Status("OK", "ok", when)
+    return _Status("Failed", "failed", when)
 
 
-def _status_sonarr(s: Settings):
-    return _connection_status(s.sonarr_url, s.sonarr_api_key)
+def _status_seerr(s: Settings) -> _Status:
+    st = _connection_status(s, "seerr", required=True)
+    # A missing or failed Seerr says so alone; otherwise a webhook still to
+    # paste into Seerr is added to what the Test said.
+    url, secret = _connection_pair(s, "seerr")
+    if not (s.webhook_pending and url and secret) or st.level == "failed":
+        return st
+    return _Status(f"{st.text}, webhook not set up", "warning", st.when)
 
 
-def _status_tautulli(s: Settings):
-    return _connection_status(s.tautulli_url, s.tautulli_api_key)
+def _status_plex(s: Settings) -> _Status:
+    return _connection_status(s, "plex")
 
 
-def _status_sabnzbd(s: Settings):
-    return _connection_status(s.sabnzbd_url, s.sabnzbd_api_key)
+def _status_radarr(s: Settings) -> _Status:
+    return _connection_status(s, "radarr")
 
 
-def _status_telegram(s: Settings):
+def _status_sonarr(s: Settings) -> _Status:
+    return _connection_status(s, "sonarr")
+
+
+def _status_tautulli(s: Settings) -> _Status:
+    return _connection_status(s, "tautulli")
+
+
+def _status_sabnzbd(s: Settings) -> _Status:
+    return _connection_status(s, "sabnzbd")
+
+
+def _status_telegram(s: Settings) -> _Status:
     if not s.telegram_bot_token:
-        return "Bot token needed", "warning"
+        return _Status("Bot token needed", "warning")
     if not s.admin_telegram_id:
-        return "Admin Telegram User ID needed", "warning"
-    return "Set up", "set"
+        return _Status("Admin Telegram User ID needed", "warning")
+    return _Status("Set up", "set")
 
 
 def _count_on(s: Settings, flags) -> int:
@@ -1011,49 +1096,55 @@ def _count_on(s: Settings, flags) -> int:
     return sum(1 for flag in flags if getattr(s, flag))
 
 
-def _status_messages(s: Settings):
+def _status_messages(s: Settings) -> _Status:
     # Every switch on the page counts: the seven notification classes and
     # the Digest's own on/off.
     flags = (*_NOTIFY_FLAGS, "digest_enabled")
-    return f"{_count_on(s, flags)} of {len(flags)} on", "plain"
+    return _Status(f"{_count_on(s, flags)} of {len(flags)} on", "plain")
 
 
-def _status_alarms(s: Settings):
+def _status_alarms(s: Settings) -> _Status:
     on = _count_on(s, _ALARM_FLAGS)
-    return f"{on} of {len(_ALARM_FLAGS)} on", "plain"
+    return _Status(f"{on} of {len(_ALARM_FLAGS)} on", "plain")
 
 
-def _status_retries(s: Settings):
+def _status_retries(s: Settings) -> _Status:
     if not s.auto_retry_failed:
-        return "Retries off", "plain"
+        return _Status("Retries off", "plain")
     n = s.auto_retry_tries
-    return f"Up to {n} {'try' if n == 1 else 'tries'}", "plain"
+    return _Status(f"Up to {n} {'try' if n == 1 else 'tries'}", "plain")
 
 
-def _status_autofix(s: Settings):
-    movies = bool(s.radarr_url and s.radarr_api_key)
-    episodes = bool(s.sonarr_url and s.sonarr_api_key)
-    if movies and episodes:
-        return "Movies and episodes", "plain"
-    if movies:
-        return "Movies only", "plain"
-    if episodes:
-        return "Episodes only", "plain"
-    return "Radarr and Sonarr not set up", "notset"
+def _status_autofix(s: Settings) -> _Status:
+    """What Auto-fix can reach: Radarr fixes movies and Sonarr fixes episodes.
+    A connection whose last Test failed does not count, and is named."""
+    names = (("Radarr", "movies", _status_radarr(s)),
+             ("Sonarr", "episodes", _status_sonarr(s)))
+    usable = [w for _, w, st in names if st.level not in ("notset", "failed")]
+    failed = [n for n, _, st in names if st.level == "failed"]
+    if not usable and not failed:
+        return _Status("Radarr and Sonarr not set up", "notset")
+    if not usable:
+        return _Status(" and ".join(failed) + " failed", "failed")
+    reach = " and ".join(usable)
+    text = reach[0].upper() + reach[1:] + ("" if len(usable) == 2 else " only")
+    if failed:
+        return _Status(f"{text}, {failed[0]} failed", "warning")
+    return _Status(text, "plain")
 
 
-def _status_tickets(s: Settings):
+def _status_tickets(s: Settings) -> _Status:
     if not s.ticket_followups_enabled:
-        return "Follow-ups off", "plain"
-    return f"Follow up after {s.followup_delay_days} days", "plain"
+        return _Status("Follow-ups off", "plain")
+    return _Status(f"Follow up after {s.followup_delay_days} days", "plain")
 
 
-def _status_password(s: Settings):
-    return f"Signed in as {s.admin.username}", "plain"
+def _status_password(s: Settings) -> _Status:
+    return _Status(f"Signed in as {s.admin.username}", "plain")
 
 
-def _status_backup(s: Settings):
-    return "Download or restore", "plain"
+def _status_backup(s: Settings) -> _Status:
+    return _Status("Download or restore", "plain")
 
 
 _STATUS = {
@@ -1067,7 +1158,7 @@ _STATUS = {
 }
 
 
-def _topic_status(key: str, s: Settings):
+def _topic_status(key: str, s: Settings) -> _Status:
     return _STATUS[key](s)
 
 
@@ -1340,6 +1431,27 @@ def _form_sonarr(c: _Ctx) -> str:
     return _form_arr(c, "Sonarr", "sonarr", "8989")
 
 
+def _relies_on_html(s: Settings, keys) -> str:
+    """"Relies on" pills (a dot or ring plus the service and its status) for
+    the connections a feature really depends on, and a note with a link for
+    each one whose last Test failed. Reads the same status functions as the
+    overview."""
+    pills, notes = [], []
+    for key in keys:
+        t, st = TOPIC_BY_KEY[key], _topic_status(key, s)
+        pills.append(
+            f'<a class="pill" href="/admin/{key}"><span class="pill-dot '
+            f'st-{st.level}" aria-hidden="true"></span>{_esc(t.title)}: '
+            f'{_esc(st.text)}</a>')
+        if st.level == "failed":
+            notes.append(
+                f'<div class="relies-note">{_esc(t.title)} failed its last '
+                f'test. {_esc(t.affects)} <a href="/admin/{key}">Open '
+                f'{_esc(t.title)}</a></div>')
+    return (f'<div class="relies"><span class="relies-label">Relies on</span>'
+            f'{"".join(pills)}</div>{"".join(notes)}')
+
+
 def _form_autofix(c: _Ctx) -> str:
     s, v = c.s, c.v
     allow_all = v.checked("autofix_allow_all")
@@ -1352,6 +1464,7 @@ def _form_autofix(c: _Ctx) -> str:
     ids_lock = ' readonly class="locked"' if allow_all else ""
     limit_lock = ' readonly class="locked"' if unlimited else ""
     return f"""
+{_relies_on_html(s, ("radarr", "sonarr"))}
 <form id="autofix-form" method="POST" action="/admin/autofix">
   {c.csrf}
   <label>Allowed Telegram User IDs</label>
@@ -1472,6 +1585,35 @@ def _topbar(csrf: str) -> str:
 </div>"""
 
 
+def _status_html(st: _Status) -> str:
+    """A status as a dot (or ring) plus a word, and the muted "when" line
+    (hidden on phones). Never colour alone."""
+    when = f'<span class="row-when">{_esc(st.when)}</span>' if st.when else ""
+    return (f'<span class="row-status st-{st.level}"><span class="dot" '
+            f'aria-hidden="true"></span><span class="row-st-text">'
+            f'{_esc(st.text)}{when}</span></span>')
+
+
+def _failure_banners(s: Settings) -> str:
+    """One banner per connection whose last Test failed (and only then): it
+    names the service, the failure and what it affects, with a button to the
+    service's page."""
+    out = []
+    for t in TOPICS:
+        if t.group != "connections" or _topic_status(t.key, s).level != "failed":
+            continue
+        item = conn_status.current(
+            s.test_results, t.key, *_connection_pair(s, t.key))
+        detail = (item or {}).get("detail", "")
+        out.append(
+            f'<div class="banner-bad" role="group" aria-label="{_esc(t.title)} failed">'
+            f'<div class="banner-text"><b class="banner-lead">{_esc(t.title)} '
+            f'failed its last test.</b> {_esc(detail)} {_esc(t.affects)}</div>'
+            f'<a class="btn-bad" href="/admin/{t.key}">Fix {_esc(t.title)}</a>'
+            f'</div>')
+    return "".join(out)
+
+
 def _overview_page(s: Settings, *, csrf_token: str = "") -> str:
     """The panel's home: three lists, one row per topic, each row a link."""
     sections = []
@@ -1480,14 +1622,12 @@ def _overview_page(s: Settings, *, csrf_token: str = "") -> str:
         for t in TOPICS:
             if t.group != group:
                 continue
-            text, level = _topic_status(t.key, s)
             req = '<span class="req">Required</span>' if t.required else ""
             rows.append(
                 f'<a class="row" href="/admin/{t.key}">'
                 f'<span class="row-main"><span class="row-name">{_esc(t.title)}'
                 f'{req}</span><span class="row-desc">{_esc(t.blurb)}</span></span>'
-                f'<span class="row-status st-{level}"><span class="dot" '
-                f'aria-hidden="true"></span>{_esc(text)}</span>'
+                f'{_status_html(_topic_status(t.key, s))}'
                 f'<span class="chev" aria-hidden="true"></span></a>')
         sections.append(
             f'<section><h2 class="group-label">{_esc(label)}</h2>'
@@ -1495,6 +1635,7 @@ def _overview_page(s: Settings, *, csrf_token: str = "") -> str:
     return _page("Settings", f"""
 <h1>Settings</h1>
 <p class="lede">Choose anything to change it. Each page has its own Test and Save.</p>
+{_failure_banners(s)}
 {"".join(sections)}
 """, header_actions=_topbar(_csrf_input(csrf_token)))
 
@@ -2094,6 +2235,21 @@ def _make_topic_get(topic: str):
     return topic_get
 
 
+async def _test_saved(store: SettingsStore, key: str):
+    """Test a connection with the values now in the settings and remember the
+    result (in memory: the caller's save writes it). None, and nothing run,
+    for a connection that is not set up: it is never Tested, and a result
+    left from before it was cleared is dropped."""
+    s = store.settings
+    url, secret = _connection_pair(s, key)
+    if not (url and secret):
+        s.test_results = {k: v for k, v in s.test_results.items() if k != key}
+        return None
+    ok, detail = await _ping_connection(key, url, secret)
+    await _record_test(store, key, url, secret, ok, detail, persist=False)
+    return ok, detail
+
+
 async def _save_and_render(
     request: web.Request,
     *,
@@ -2101,9 +2257,21 @@ async def _save_and_render(
     success_msg: str = "Saved.",
     error: str = "",
     skip_hot_reload: bool = False,
+    test_key: str = "",
 ) -> web.Response:
-    """Common epilogue: persist, trigger hot reload, render the topic page."""
+    """Common epilogue: persist, trigger hot reload, render the topic page.
+    test_key names a connection to Test with what was just set and remember
+    the result of, in the same write."""
     store: SettingsStore = request.app["settings_store"]
+    if test_key:
+        outcome = await _test_saved(store, test_key)
+        if outcome is not None:
+            ok, detail = outcome
+            if ok:
+                success_msg = f"{success_msg} Test passed."
+            else:
+                failure = f"Saved, but the Test failed: {detail}"
+                error = f"{error} {failure}" if error else failure
     if not await store.save_async():
         # A restore froze saves between the restart-pending check and now:
         # nothing was written, so say so, and do not hot-reload values that
@@ -2118,7 +2286,9 @@ async def _save_and_render(
                 await reload_cb()
             except Exception as exc:
                 logger.exception("Hot reload failed")
-                err = f"Saved, but hot reload failed: {exc}. Restart the container."
+                reload_err = (f"Saved, but hot reload failed: {exc}. "
+                              "Restart the container.")
+                err = f"{err} {reload_err}" if err else reload_err
     csrf = csrf_for_request(request)
     resp = _topic_response(request, topic, message=msg, error=err,
                            csrf_token=csrf)
@@ -2274,7 +2444,7 @@ async def seerr_post(request: web.Request) -> web.Response:
     s.seerr_public_url = (form.get("seerr_public_url") or "").strip()
     s.webhook_secret = secret
     s.webhook_pending = False
-    return await _save_and_render(request, topic="seerr")
+    return await _save_and_render(request, topic="seerr", test_key="seerr")
 
 
 async def _arr_post(request: web.Request, key: str, label: str) -> web.Response:
@@ -2292,7 +2462,7 @@ async def _arr_post(request: web.Request, key: str, label: str) -> web.Response:
     setattr(s, f"{key}_url", url)
     setattr(s, f"{key}_api_key", _form_secret(
         form, f"{key}_api_key", getattr(s, f"{key}_api_key"), clearable=True))
-    return await _save_and_render(request, topic=key)
+    return await _save_and_render(request, topic=key, test_key=key)
 
 
 async def radarr_post(request: web.Request) -> web.Response:
@@ -2401,7 +2571,8 @@ async def tautulli_post(request: web.Request) -> web.Response:
     s.tautulli_api_key = _form_secret(
         form, "tautulli_api_key", s.tautulli_api_key, clearable=True)
     s.inactive_share_days = days
-    return await _save_and_render(request, topic="tautulli")
+    return await _save_and_render(request, topic="tautulli",
+                                  test_key="tautulli")
 
 
 async def plex_post(request: web.Request) -> web.Response:
@@ -2419,7 +2590,7 @@ async def plex_post(request: web.Request) -> web.Response:
     s.plex_server_url = value
     s.plex_server_token = _form_secret(
         form, "plex_server_token", s.plex_server_token, clearable=True)
-    return await _save_and_render(request, topic="plex")
+    return await _save_and_render(request, topic="plex", test_key="plex")
 
 
 async def sabnzbd_post(request: web.Request) -> web.Response:
@@ -2438,7 +2609,8 @@ async def sabnzbd_post(request: web.Request) -> web.Response:
         form, "sabnzbd_api_key", s.sabnzbd_api_key, clearable=True)
     boost = (form.get("sabnzbd_boost") or "off").strip()
     s.sabnzbd_boost = boost if boost in ("off", "high", "force") else "off"
-    return await _save_and_render(request, topic="sabnzbd")
+    return await _save_and_render(request, topic="sabnzbd",
+                                  test_key="sabnzbd")
 
 
 async def change_password(request: web.Request) -> web.Response:
@@ -2877,18 +3049,98 @@ async def test_telegram(request: web.Request) -> web.Response:
         return _test_json(False, user_friendly_message(exc, admin=True))
 
 
+_PING_LABEL = {"seerr": "Seerr", "radarr": "Radarr", "sonarr": "Sonarr",
+               "tautulli": "Tautulli", "sabnzbd": "SABnzbd"}
+# Seerr, Radarr and Sonarr report a bare version number; the others already
+# say what it is.
+_PING_VERSION_PREFIX = {"seerr": "v", "radarr": "v", "sonarr": "v"}
+
+
+async def _ping_connection(key: str, url: str, secret: str) -> tuple[bool, str]:
+    """Reach one connection with this URL and key: (passed, detail line).
+    The one place a Test happens, so the Test button, a save and the later
+    daily check say the same thing. The detail never holds the key."""
+    if key == "plex":
+        return await _ping_plex(url, secret)
+    client = _make_client(key, url, secret)
+    try:
+        version = await client.ping()
+        return True, (f"Connected ({_PING_LABEL[key]} "
+                      f"{_PING_VERSION_PREFIX.get(key, '')}{version})")
+    except Exception as exc:
+        return False, user_friendly_message(exc, admin=True)
+    finally:
+        await client.close()
+
+
+def _make_client(key: str, url: str, secret: str):
+    if key == "seerr":
+        return SeerrClient(url, secret)
+    if key == "radarr":
+        return RadarrClient(url, secret)
+    if key == "sonarr":
+        return SonarrClient(url, secret)
+    if key == "tautulli":
+        from tautulli import TautulliClient
+        return TautulliClient(url, secret)
+    if key == "sabnzbd":
+        from sabnzbd import SabnzbdClient
+        return SabnzbdClient(url, secret)
+    raise ValueError(f"no client for {key}")
+
+
+async def _ping_plex(url: str, token: str) -> tuple[bool, str]:
+    """Reach the Plex server and list its name and Libraries."""
+    from plex_server import PlexServerClient
+    client = PlexServerClient(url, token)
+    try:
+        name = await client.get_server_name(retries=1)
+        libraries = await client.get_libraries(retries=1)
+        titles = ", ".join(str(d.get("title", "")) for d in libraries
+                           if d.get("title")) or "none"
+        return True, (f"Connected to {name or 'the Plex server'}. "
+                      f"Libraries: {titles}")
+    except Exception as exc:
+        return False, _plex_test_failure(exc)
+    finally:
+        await client.close()
+
+
+async def _record_test(store: SettingsStore, key: str, url: str, secret: str,
+                       ok: bool, detail: str, *, persist: bool = True) -> None:
+    """Remember a Test that really ran against the saved URL and key (recorded
+    as run by the Admin). Nothing is recorded for a connection with no URL or
+    no key, nor for typed values that are not saved yet: such a Test says
+    nothing about the saved settings and must not replace their result. The
+    map is replaced, never changed in place, because a save may be reading it
+    in a worker thread."""
+    s = store.settings
+    if (url, secret) != _connection_pair(s, key):
+        return
+    results = dict(s.test_results)
+    if conn_status.record(results, key, url=url, secret=secret, ok=ok,
+                          detail=detail, source="admin"):
+        s.test_results = results
+        if persist:
+            await store.save_async()
+
+
 async def test_seerr(request: web.Request) -> web.Response:
     """Ping Seerr with the typed (unsaved) URL + API key."""
     form = await request.post()
     guard = await _test_csrf_guard(request, form)
     if guard is not None:
         return guard
-    return await _seerr_test_result(request, form)
+    return await _seerr_test_result(request, form, record=True)
 
 
-async def _seerr_test_result(request: web.Request, form) -> web.Response:
+async def _seerr_test_result(request: web.Request, form, *,
+                             record: bool = False) -> web.Response:
+    """The Seerr Test. record is False for the setup wizard's Test, which
+    runs before any settings exist and saves nothing."""
     url = (form.get("seerr_url") or "").strip()
-    saved = request.app["settings_store"].settings
+    store: SettingsStore = request.app["settings_store"]
+    saved = store.settings
     if _reuses_stored_key_for_new_url(form, "seerr_api_key",
                                       saved.seerr_api_key, url,
                                       saved.seerr_url):
@@ -2898,14 +3150,10 @@ async def _seerr_test_result(request: web.Request, form) -> web.Response:
         return _test_json(False, "Seerr URL and API key are required.")
     if (url_err := validate_public_url(url)):
         return _test_json(False, url_err)
-    client = SeerrClient(url, key)
-    try:
-        version = await client.ping()
-        return _test_json(True, f"Connected (Seerr v{version})")
-    except Exception as exc:
-        return _test_json(False, user_friendly_message(exc, admin=True))
-    finally:
-        await client.close()
+    ok, detail = await _ping_connection("seerr", url, key)
+    if record:
+        await _record_test(store, "seerr", url, key, ok, detail)
+    return _test_json(ok, detail)
 
 
 async def setup_test_seerr(request: web.Request) -> web.Response:
@@ -2935,14 +3183,15 @@ async def setup_test_seerr(request: web.Request) -> web.Response:
     return await _seerr_test_result(request, form)
 
 
-async def _test_arr(request: web.Request, key: str, label: str,
-                    client_cls) -> web.Response:
+async def _test_arr(request: web.Request, key: str,
+                    label: str) -> web.Response:
     """Ping Radarr or Sonarr with the typed (unsaved) URL + API key."""
     form = await request.post()
     guard = await _test_csrf_guard(request, form)
     if guard is not None:
         return guard
-    saved = request.app["settings_store"].settings
+    store: SettingsStore = request.app["settings_store"]
+    saved = store.settings
     url = (form.get(f"{key}_url") or "").strip()
     saved_key = getattr(saved, f"{key}_api_key")
     if _reuses_stored_key_for_new_url(form, f"{key}_api_key", saved_key, url,
@@ -2953,22 +3202,17 @@ async def _test_arr(request: web.Request, key: str, label: str,
         return _test_json(False, f"{label} URL and API key are required.")
     if (url_err := validate_public_url(url)):
         return _test_json(False, url_err)
-    client = client_cls(url, api_key)
-    try:
-        version = await client.ping()
-        return _test_json(True, f"Connected ({label} v{version})")
-    except Exception as exc:
-        return _test_json(False, user_friendly_message(exc, admin=True))
-    finally:
-        await client.close()
+    ok, detail = await _ping_connection(key, url, api_key)
+    await _record_test(store, key, url, api_key, ok, detail)
+    return _test_json(ok, detail)
 
 
 async def test_radarr(request: web.Request) -> web.Response:
-    return await _test_arr(request, "radarr", "Radarr", RadarrClient)
+    return await _test_arr(request, "radarr", "Radarr")
 
 
 async def test_sonarr(request: web.Request) -> web.Response:
-    return await _test_arr(request, "sonarr", "Sonarr", SonarrClient)
+    return await _test_arr(request, "sonarr", "Sonarr")
 
 
 async def test_tautulli(request: web.Request) -> web.Response:
@@ -2988,15 +3232,10 @@ async def test_tautulli(request: web.Request) -> web.Response:
         return _test_json(False, "Tautulli URL and API key are required.")
     if (url_err := validate_public_url(url)):
         return _test_json(False, url_err)
-    from tautulli import TautulliClient
-    client = TautulliClient(url, key)
-    try:
-        version = await client.ping()
-        return _test_json(True, f"Connected (Tautulli {version})")
-    except Exception as exc:
-        return _test_json(False, user_friendly_message(exc, admin=True))
-    finally:
-        await client.close()
+    ok, detail = await _ping_connection("tautulli", url, key)
+    await _record_test(request.app["settings_store"], "tautulli", url, key,
+                       ok, detail)
+    return _test_json(ok, detail)
 
 
 async def test_plex(request: web.Request) -> web.Response:
@@ -3017,20 +3256,10 @@ async def test_plex(request: web.Request) -> web.Response:
         return _test_json(False, "Plex server address and token are required.")
     if (url_err := validate_public_url(url)):
         return _test_json(False, url_err)
-    from plex_server import PlexServerClient
-    client = PlexServerClient(url, token)
-    try:
-        name = await client.get_server_name(retries=1)
-        libraries = await client.get_libraries(retries=1)
-        titles = ", ".join(str(d.get("title", "")) for d in libraries
-                           if d.get("title")) or "none"
-        return _test_json(
-            True, f"Connected to {name or 'the Plex server'}. "
-                  f"Libraries: {titles}")
-    except Exception as exc:
-        return _test_json(False, _plex_test_failure(exc))
-    finally:
-        await client.close()
+    ok, detail = await _ping_connection("plex", url, token)
+    await _record_test(request.app["settings_store"], "plex", url, token,
+                       ok, detail)
+    return _test_json(ok, detail)
 
 
 def _plex_test_failure(exc: BaseException) -> str:
@@ -3066,15 +3295,10 @@ async def test_sabnzbd(request: web.Request) -> web.Response:
         return _test_json(False, "SABnzbd URL and API key are required.")
     if (url_err := validate_public_url(url)):
         return _test_json(False, url_err)
-    from sabnzbd import SabnzbdClient
-    client = SabnzbdClient(url, key)
-    try:
-        version = await client.ping()
-        return _test_json(True, f"Connected (SABnzbd {version})")
-    except Exception as exc:
-        return _test_json(False, user_friendly_message(exc, admin=True))
-    finally:
-        await client.close()
+    ok, detail = await _ping_connection("sabnzbd", url, key)
+    await _record_test(request.app["settings_store"], "sabnzbd", url, key,
+                       ok, detail)
+    return _test_json(ok, detail)
 
 
 async def test_webhook(request: web.Request) -> web.Response:
