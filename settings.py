@@ -146,6 +146,10 @@ class Settings:
     # Cleared automatically whenever a check observes the setting OFF, so
     # the warning re-arms only on an off -> on transition.
     seerr_new_plex_login_ack: bool = False
+    # Set by first-time setup: the Seerr webhook still needs pasting into
+    # Seerr. Cleared when the Admin saves the Seerr page. Installs that
+    # existed before it default to False, so they show no warning.
+    webhook_pending: bool = False
     admin: AdminAccount = field(default_factory=AdminAccount)
 
     def to_dict(self) -> dict:
@@ -249,6 +253,7 @@ class Settings:
             autoclose_days=close_days,
             webhook_secret=data.get("webhook_secret", "") or "",
             seerr_new_plex_login_ack=bool(data.get("seerr_new_plex_login_ack")),
+            webhook_pending=bool(data.get("webhook_pending")),
             admin=AdminAccount(
                 username=admin_data.get("username", "") or "",
                 password_hash=admin_data.get("password_hash", "") or "",

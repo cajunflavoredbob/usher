@@ -602,6 +602,31 @@ button.secondary:hover { background: var(--btn-2-hover); }
 .copied-note { font-size: 13px; color: var(--green); opacity: 0; transition: opacity .2s; }
 .copied-note.show { opacity: 1; }
 
+/* Setup wizard: without script every step shows; the script adds wiz-on. */
+.wizard .wiz-ui { display: none; }
+.wizard.wiz-on .wiz-ui { display: block; }
+.wizard.wiz-on .wiz-progress { display: flex; gap: 6px; }
+.wizard.wiz-on button.wiz-ui { display: inline-block; }
+.wizard.wiz-on .wiz-ui[hidden] { display: none; }
+.wiz-seg { flex: 1; height: 8px; border-radius: 4px; background: var(--btn-2); }
+.wiz-seg.on { background: var(--accent); }
+.wiz-label { color: var(--muted); font-size: 14px; margin: 8px 0 0 0; }
+.wizard.wiz-on .wiz-intro { display: none; }
+.wizard.wiz-on .wiz-step { display: none; }
+.wizard.wiz-on .wiz-step.active { display: block; }
+.wizard.wiz-on .wiz-step h2 { margin-top: 18px; }
+.wiz-result { align-items: center; gap: 8px; margin-top: 16px; font-size: 14px;
+              color: var(--fg); }
+.wizard.wiz-on .wiz-result:not([hidden]) { display: flex; }
+.wiz-result .dot { width: 10px; height: 10px; border-radius: 50%; flex: none;
+                   background: var(--muted); }
+.wiz-result.pass .dot { background: var(--green); }
+.wiz-result.fail .dot { background: var(--red); }
+.wiz-actions { display: flex; align-items: center; gap: 10px; margin-top: 16px;
+               flex-wrap: wrap; }
+.wiz-actions button { margin-top: 0; }
+.wiz-actions .wiz-primary { margin-left: auto; }
+
 /* Inline checkbox toggles (allow-all / unlimited) */
 .inline-check { display: flex; align-items: center; gap: 8px;
                 margin: 12px 0 4px; font-weight: 400; color: var(--fg);
@@ -621,6 +646,7 @@ input.locked { opacity: 0.5; background: var(--input-locked-bg); cursor: not-all
   input[type="text"], input[type="password"], input[type="file"], textarea {
     font-size: 16px; }
   .btn-row { gap: 8px; }
+  .wiz-actions .wiz-primary { order: 3; width: 100%; margin-left: 0; }
 }
 """
 
@@ -935,7 +961,10 @@ def _connection_status(url: str, key: str, *, required: bool = False):
 
 
 def _status_seerr(s: Settings):
-    return _connection_status(s.seerr_url, s.seerr_api_key, required=True)
+    text, level = _connection_status(s.seerr_url, s.seerr_api_key, required=True)
+    if level == "set" and s.webhook_pending:
+        return "Set up, webhook not set up", "warning"
+    return text, level
 
 
 def _status_plex(s: Settings):
@@ -1057,6 +1086,7 @@ def _form_seerr(c: _Ctx) -> str:
   <input type="text" name="seerr_public_url" value="{_esc(v.text("seerr_public_url"))}" placeholder="https://seerr.example.com">
 
   <h2>Webhook</h2>
+  {'<div class="banner-warn">The Seerr webhook is not set up yet. Paste the URL and secret below into Seerr, then Save.</div>' if s.webhook_pending else ""}
   <p>Seerr sends events to:</p>
   <div class="url-box">{_esc(c.webhook_url)}</div>
   <div class="note">In Seerr: Settings → Notifications → Webhook. Set this URL and enable every issue and request event.</div>
@@ -1449,6 +1479,104 @@ def _webhook_url_from_request(request: web.Request) -> str:
 
 # Route handlers
 
+# The wizard script. Without it every step shows on the one form (the CSS only
+# hides steps once this adds wiz-on), and the form still posts once, to
+# /admin/setup. The Test posts the same fields to the setup Test route.
+SETUP_WIZARD_JS = """
+<script>
+(function () {
+  var form = document.getElementById('setup-form');
+  if (!form) return;
+  var steps = Array.prototype.slice.call(form.querySelectorAll('.wiz-step'));
+  var segs = form.querySelectorAll('.wiz-seg');
+  var bar = document.getElementById('wiz-bar');
+  var label = document.getElementById('wiz-label');
+  var back = document.getElementById('wiz-back');
+  var next = document.getElementById('wiz-next');
+  var test = document.getElementById('wiz-test');
+  var finish = document.getElementById('wiz-finish');
+  var result = document.getElementById('wiz-result');
+  var resultText = document.getElementById('wiz-result-text');
+  var last = steps.length - 1;
+  var cur = 0;
+  form.classList.add('wiz-on');
+
+  var testSeq = 0;
+  function clearResult() { testSeq++; result.hidden = true; result.className = 'wiz-ui wiz-result'; }
+  function show(i, focus) {
+    cur = i;
+    steps.forEach(function (s, j) { s.classList.toggle('active', j === i); });
+    Array.prototype.forEach.call(segs, function (g, j) { g.classList.toggle('on', j <= i); });
+    bar.setAttribute('aria-valuenow', String(i + 1));
+    label.textContent = 'Step ' + (i + 1) + ' of ' + steps.length + ': ' + steps[i].dataset.name;
+    back.hidden = i === 0;
+    next.hidden = i === last;
+    test.hidden = i !== last;
+    finish.hidden = i !== last;
+    clearResult();
+    if (focus) {
+      var f = steps[i].querySelector('input');
+      if (f) f.focus();
+    }
+  }
+  function validStep(i) {
+    form.elements.confirm.setCustomValidity('');
+    var inputs = steps[i].querySelectorAll('input');
+    for (var k = 0; k < inputs.length; k++) {
+      if (!inputs[k].checkValidity()) { show(i); inputs[k].reportValidity(); return false; }
+    }
+    if (i === 0) {
+      var cf = form.elements.confirm;
+      if (form.elements.password.value !== cf.value) {
+        show(i);
+        cf.setCustomValidity('Passwords do not match.');
+        cf.reportValidity();
+        cf.addEventListener('input', function () { cf.setCustomValidity(''); }, { once: true });
+        return false;
+      }
+    }
+    return true;
+  }
+  next.addEventListener('click', function () { if (validStep(cur)) show(cur + 1, true); });
+  back.addEventListener('click', function () { if (cur > 0) show(cur - 1, true); });
+  form.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && e.target.tagName === 'INPUT' && cur < last) {
+      e.preventDefault();
+      next.click();
+    }
+  });
+  finish.addEventListener('click', function (e) {
+    for (var i = 0; i <= last; i++) {
+      if (!validStep(i)) { e.preventDefault(); return; }
+    }
+  });
+  form.elements.seerr_url.addEventListener('input', clearResult);
+  form.elements.seerr_api_key.addEventListener('input', clearResult);
+  test.addEventListener('click', async function () {
+    if (!validStep(cur)) return;
+    test.disabled = true;
+    var mine = ++testSeq;
+    result.className = 'wiz-ui wiz-result';
+    resultText.textContent = 'Testing\u2026';
+    result.hidden = false;
+    var ok = false, text = 'Request failed.';
+    try {
+      var resp = await fetch(test.dataset.url, { method: 'POST', body: new FormData(form) });
+      var data = await resp.json();
+      ok = !!data.ok;
+      text = data.detail || '';
+    } catch (e) {}
+    test.disabled = false;
+    if (mine !== testSeq) return;
+    result.className = 'wiz-ui wiz-result ' + (ok ? 'pass' : 'fail');
+    resultText.textContent = (ok ? 'Test passed. ' : 'Test failed. ') + text;
+  });
+  show(0, false);
+})();
+</script>
+"""
+
+
 async def setup_get(request: web.Request) -> web.Response:
     store: SettingsStore = request.app["settings_store"]
     if store.settings.admin.is_set():
@@ -1482,38 +1610,59 @@ async def setup_get(request: web.Request) -> web.Response:
 """
 
     body = _page("Setup", f"""
-<h1>Usher First-Time Setup</h1>
-<p>Minimum settings to bring the bot online. Everything can be changed later.</p>
-<form method="POST" action="/admin/setup">
+<h1>Set up Usher</h1>
+<form id="setup-form" class="wizard" method="POST" action="/admin/setup">
   {_csrf_input(csrf)}
+  <div class="wiz-ui wiz-progress" id="wiz-bar" role="progressbar"
+       aria-label="Setup progress" aria-valuemin="1" aria-valuemax="3" aria-valuenow="1">
+    <span class="wiz-seg on"></span><span class="wiz-seg"></span><span class="wiz-seg"></span>
+  </div>
+  <p class="wiz-ui wiz-label" id="wiz-label" aria-live="polite">Step 1 of 3: Panel account</p>
+  <p class="note wiz-intro">The minimum to bring the bot online. Everything can be changed later.</p>
+
+  <section class="wiz-step active" data-step="1" data-name="Panel account">
+  <h2>Panel account</h2>
   {token_field}
-  <h2>Admin Account</h2>
   <label>Username</label>
   <input type="text" name="username" required autofocus>
   <label>Password <span class="note">min {ADMIN_PASSWORD_MIN_CHARS} characters</span></label>
   <input type="password" name="password" required minlength="{ADMIN_PASSWORD_MIN_CHARS}">
   <label>Confirm password</label>
   <input type="password" name="confirm" required minlength="{ADMIN_PASSWORD_MIN_CHARS}">
+  </section>
 
-  <h2>Telegram</h2>
+  <section class="wiz-step" data-step="2" data-name="Telegram bot">
+  <h2>Telegram bot</h2>
   <label>Telegram Bot Token <span class="note">from @BotFather</span></label>
   <input type="password" name="telegram_bot_token" autocomplete="off"{tok_req}>
   {keep_note if tok_set else ""}
   <label>Admin Telegram User ID <span class="note">DM @userinfobot</span></label>
   <input type="text" name="admin_telegram_id" inputmode="numeric" pattern="[0-9]+"{admin_req}>
   {keep_note if admin_set else ""}
+  </section>
 
+  <section class="wiz-step" data-step="3" data-name="Seerr">
   <h2>Seerr</h2>
   <label>Seerr URL</label>
   <input type="text" name="seerr_url" value="{_esc(s.seerr_url)}" placeholder="http://192.0.2.10:5056" required>
   <label>Seerr API Key</label>
   <input type="password" name="seerr_api_key" autocomplete="off"{key_req}>
   {keep_note if key_set else ""}
+  </section>
 
-  <button type="submit">Save &amp; Start Usher</button>
+  <div class="wiz-ui wiz-result" id="wiz-result" role="status" hidden>
+    <span class="dot"></span><span id="wiz-result-text"></span>
+  </div>
+  <div class="wiz-actions">
+    <button type="button" class="secondary wiz-ui" id="wiz-back" hidden>Back</button>
+    <button type="button" class="secondary wiz-ui" id="wiz-test" hidden
+            data-url="{SETUP_TEST_SEERR_PATH}">Test</button>
+    <button type="button" class="wiz-ui wiz-primary" id="wiz-next">Save and continue</button>
+    <button type="submit" class="wiz-primary" id="wiz-finish">Save &amp; Start Usher</button>
+  </div>
   <div class="note">Saving restarts the container.</div>
 </form>
-""")
+""" + SETUP_WIZARD_JS)
     resp = web.Response(text=body, content_type="text/html")
     attach_csrf_cookie(resp, csrf, secure=request_is_secure(request))
     return resp
@@ -1604,6 +1753,7 @@ async def setup_post(request: web.Request) -> web.Response:
     s.admin_telegram_id = admin_tg
     s.seerr_url = seerr_url
     s.seerr_api_key = seerr_api_key
+    s.webhook_pending = True
     await store.save_async()
     clear_setup_token(request.app["data_dir"])
     audit("setup_complete", user=username, ip=client_ip(request))
@@ -2008,6 +2158,7 @@ async def seerr_post(request: web.Request) -> web.Response:
     s.seerr_api_key = _form_secret(form, "seerr_api_key", s.seerr_api_key)
     s.seerr_public_url = (form.get("seerr_public_url") or "").strip()
     s.webhook_secret = secret
+    s.webhook_pending = False
     return await _save_and_render(request, topic="seerr")
 
 
@@ -2617,6 +2768,10 @@ async def test_seerr(request: web.Request) -> web.Response:
     guard = await _test_csrf_guard(request, form)
     if guard is not None:
         return guard
+    return await _seerr_test_result(request, form)
+
+
+async def _seerr_test_result(request: web.Request, form) -> web.Response:
     url = (form.get("seerr_url") or "").strip()
     saved = request.app["settings_store"].settings
     if _reuses_stored_key_for_new_url(form, "seerr_api_key",
@@ -2636,6 +2791,33 @@ async def test_seerr(request: web.Request) -> web.Response:
         return _test_json(False, user_friendly_message(exc, admin=True))
     finally:
         await client.close()
+
+
+async def setup_test_seerr(request: web.Request) -> web.Response:
+    """The setup wizard's Seerr Test. Public like the setup page, so it keeps
+    every setup guard: closed once an Admin exists, the same tiny-body gate,
+    CSRF, and the setup token. It only pings; it saves nothing."""
+    store: SettingsStore = request.app["settings_store"]
+    if store.settings.admin.is_set():
+        raise web.HTTPFound("/admin/login")
+    form, rejection = await _read_unauth_form(request)
+    if rejection is not None:
+        return rejection
+    if not validate_csrf(request, _form_str(form, CSRF_FORM_FIELD)):
+        audit("setup_csrf_fail", ip=client_ip(request))
+        return _test_json(False, "CSRF token mismatch.", status=403)
+    if _form_has_non_text(form, "seerr_url", "seerr_api_key", "setup_token"):
+        return _test_json(False, "Form fields must be text.", status=400)
+    setup_token = load_or_create_setup_token(request.app["data_dir"])
+    if setup_token == _SETUP_TOKEN_UNREADABLE:
+        return _test_json(False, "Setup token file is unreadable; fix its "
+                          "permissions and retry.", status=503)
+    if setup_token:
+        submitted = _form_str(form, "setup_token").strip()
+        if not submitted or not safe_compare(submitted, setup_token):
+            audit("setup_token_fail", ip=client_ip(request))
+            return _test_json(False, "Invalid setup token.", status=403)
+    return await _seerr_test_result(request, form)
 
 
 async def _test_arr(request: web.Request, key: str, label: str,
@@ -2885,7 +3067,9 @@ async def newplex_warning_dismiss(request: web.Request) -> web.Response:
 
 # Auth middleware
 
-PUBLIC_ADMIN_PATHS = {"/admin/setup", "/admin/login"}
+SETUP_TEST_SEERR_PATH = "/admin/setup/test-seerr"
+SETUP_PATHS = {"/admin/setup", SETUP_TEST_SEERR_PATH}
+PUBLIC_ADMIN_PATHS = SETUP_PATHS | {"/admin/login"}
 
 # POSTs that never write settings, so they stay open during a pending restart.
 _READ_ONLY_POSTS = {"/admin/logout", "/admin/backup"}
@@ -2933,7 +3117,7 @@ async def auth_middleware(request: web.Request, handler) -> web.Response:
     try:
         store: SettingsStore = request.app["settings_store"]
         # First-run: force /admin/setup until admin exists
-        if not store.settings.admin.is_set() and path != "/admin/setup":
+        if not store.settings.admin.is_set() and path not in SETUP_PATHS:
             raise web.HTTPFound("/admin/setup")
         if _blocked_by_restart(request) and (
                 path in PUBLIC_ADMIN_PATHS or _current_user(request)):
@@ -2988,6 +3172,7 @@ def attach_webui(
     app.middlewares.append(auth_middleware)
     app.router.add_get("/admin/setup", setup_get)
     app.router.add_post("/admin/setup", setup_post)
+    app.router.add_post(SETUP_TEST_SEERR_PATH, setup_test_seerr)
     app.router.add_get("/admin/login", login_get)
     app.router.add_post("/admin/login", login_post)
     app.router.add_post("/admin/logout", logout)
