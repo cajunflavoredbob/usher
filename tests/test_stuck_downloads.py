@@ -1,5 +1,5 @@
-"""Stuck downloads from a Fix: the pure rule, and the alarm job with fake app
-clients and a real temporary store."""
+"""Stuck downloads from a Request or a Ticket's Fix: the pure rule, and the
+alarm job with fake app clients and a real temporary store."""
 from __future__ import annotations
 
 import json
@@ -311,7 +311,7 @@ async def test_ended_fix_stops_the_watch_with_a_note(fresh_store):
     await check_stuck(ctx, NOW)
     await fresh_store.mark_autofix_status(fid, "timeout")
     await check_stuck(ctx, NOW + 5 * MIN)
-    assert "its Fix ended" in _sent(ctx)[1].kwargs["text"]
+    assert "(no longer watched, its Fix ended)" in _sent(ctx)[1].kwargs["text"]
     assert await fresh_store.list_stuck_downloads() == []
 
 
@@ -826,7 +826,7 @@ async def test_a_card_that_ends_stops_the_watch_with_a_note(fresh_store):
     await fresh_store.delete_progress_card(cid)     # finished or timed out
     await check_stuck(ctx, NOW + 5 * MIN)
     (call,) = _sent(ctx)
-    assert "no longer watched" in call.kwargs["text"]
+    assert "(no longer watched, its Request ended)" in call.kwargs["text"]
     assert await fresh_store.list_stuck_downloads() == []
 
 
@@ -972,3 +972,36 @@ async def test_only_the_request_holder_can_ping(fresh_store):
     await _tap(ctx, user=ADMIN)
     await _tap(ctx, with_button=False)
     assert _sent(ctx) == []
+
+
+async def test_a_row_moves_to_the_live_card_when_its_owner_card_ends(
+        fresh_store, monkeypatch):
+    first = await _request_card(fresh_store, user=REPORTER)
+    second = await _request_card(fresh_store, user=55)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_season_rec()]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    (row,) = await fresh_store.list_stuck_downloads()
+    assert row.card_id == first
+    ctx.bot.send_message.reset_mock()
+    await fresh_store.delete_progress_card(first)       # the owner ends
+    await check_stuck(ctx, NOW + 5 * MIN)
+    assert _sent(ctx) == []                  # same Stuck download: no new DM
+    (row,) = await fresh_store.list_stuck_downloads()
+    assert (row.card_id, row.fix_id, row.admin_msg_id) == (second, 0, 500)
+    assert not row.cleared
+    card = next(c for c in await fresh_store.list_progress_cards()
+                if c["id"] == second)
+    state = await request_card_state(ctx, card)
+    assert state is not None and state[0] == STUCK_CARD_LINE
+    monkeypatch.setattr(stuck_downloads, "_now", lambda: NOW)
+    answers = await _tap(ctx, user=55)
+    (call,) = _sent(ctx)
+    assert call.kwargs["reply_parameters"].message_id == 500
+    assert "Pinged the Admin" in answers[-1][0]
+    # Later it clears: told as cleared, not as ended.
+    ctx.bot.send_message.reset_mock()
+    ctx.bot_data["sonarr"].get_queue_records.return_value = []
+    await check_stuck(ctx, NOW + 10 * MIN)
+    (call,) = _sent(ctx)
+    assert "Cleared" in call.kwargs["text"] and "no longer watched" not in call.kwargs["text"]

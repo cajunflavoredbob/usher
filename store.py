@@ -207,7 +207,8 @@ class FailedRetry:
 
 @dataclass
 class StuckDownload:
-    """A download a Fix started that the app flagged as needing manual help."""
+    """A download Usher started (for a Request or a Ticket's Fix) that the app
+    flagged as needing manual help."""
     app: str                    # "radarr" or "sonarr"
     download_id: str
     arr_item_id: int            # the movie or series id in the app
@@ -505,8 +506,8 @@ class UserStore:
                 )
                 """
             )
-            # Stuck downloads: one row per (app, downloadId) a Fix's queue
-            # record was flagged for. first_seen survives a restart so the
+            # Stuck downloads: one row per (app, downloadId) a Request's or
+            # a Fix's queue record was flagged for. first_seen survives a restart so the
             # 15 minute clock does; stuck_since is set once the wait is up;
             # admin_msg_id is the Admin DM; cleared = 1 means the cleared DM
             # is still to be sent (the row goes once it has been).
@@ -726,7 +727,7 @@ class UserStore:
     # schema; 0 = any pre-stamp database (CREATE TABLE IF NOT
     # EXISTS never reconciles an existing old-shape table, and a missing
     # column is a permanent poller kill).
-    SCHEMA_VERSION = 5
+    SCHEMA_VERSION = 6
 
     # Full expected column sets, table -> (column, ADD COLUMN ddl). ALTER
     # TABLE ADD COLUMN needs a default for NOT NULL adds, so nullable/
@@ -2228,6 +2229,17 @@ class UserStore:
                 c.execute("UPDATE stuck_downloads SET admin_msg_id = ? "
                           "WHERE app = ? AND download_id = ?",
                           (message_id, app, download_id))
+        await self._run(_do)
+
+    async def set_stuck_owner(self, app: str, download_id: str, fix_id: int,
+                              card_id: int) -> None:
+        """Hand a row to another watch (a Fix row id or a card id; the other
+        is 0) when its owner's watch ended but another still flags it."""
+        def _do():
+            with self._conn() as c:
+                c.execute("UPDATE stuck_downloads SET fix_id = ?, card_id = ? "
+                          "WHERE app = ? AND download_id = ?",
+                          (fix_id, card_id, app, download_id))
         await self._run(_do)
 
     async def mark_stuck_cleared(self, app: str, download_id: str) -> None:

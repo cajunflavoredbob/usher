@@ -52,7 +52,7 @@ MAX_STATUS_LINES = 8
 PING_WINDOW = timedelta(hours=24)
 CALLBACK_DATA_MAX = 64      # bytes, Telegram's limit on a button's callback_data
 
-# What the holder of a Fix's Progress card reads while its download is stuck.
+# What the holder of a Progress card (Request or Fix) reads while its download is stuck.
 STUCK_CARD_LINE = ("📥 Downloaded, but it needs the Admin to finish adding it. "
                    "They've been told.")
 STUCK_CARD_LINE_ADMIN = ("📥 Downloaded, but it needs your help to finish "
@@ -228,12 +228,14 @@ def stuck_text(app: str, label: str, who: str, release: str,
 
 
 def cleared_text(row, ended: bool) -> str:
+    """The cleared DM. An ended row's watch (a Fix, or a Request's Progress
+    card) is gone, so the wording names which."""
     what = f"<b>{html.escape(clip(row.label))}</b>"
     if row.release:
         what += f" ({html.escape(clip(row.release))})"
     if ended:
         return (f"✅ Cleared: stuck download {what} "
-                "(no longer watched, its Fix ended)")
+                f"(no longer watched, its {'Request' if row.card_id else 'Fix'} ended)")
     return f"✅ Cleared: stuck download {what}"
 
 
@@ -371,7 +373,8 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
                 entry["records"].append(rec)
 
     # Rows that are over: no longer flagged on a check that could read their
-    # queue, or their Fix ended. Rows whose queue could not be read stay.
+    # queue, or their watch (Fix or Request card) ended. Rows whose queue
+    # could not be read stay.
     # A row whose cleared DM never went out but that is flagged again starts
     # over as a new one.
     for key in [k for k, r in by_key.items() if r.cleared and k in flagged]:
@@ -380,6 +383,15 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
     live_owners = {w.owner for w in watches}
     for key, row in by_key.items():
         if key in flagged:
+            # Its owner's watch ended but another live watch still flags the
+            # same download: hand the row over (same Stuck download, so no
+            # new DM) so that watch's card shows the line and can ping.
+            if _row_owner(row) not in live_owners:
+                heir = flagged[key]["watch"]
+                fix_id = heir.id if heir.kind == "fix" else 0
+                card_id = heir.id if heir.kind == "request" else 0
+                await store.set_stuck_owner(key[0], key[1], fix_id, card_id)
+                row.fix_id, row.card_id = fix_id, card_id
             continue
         scope = (row.app, row.arr_item_id)
         if scope in failed:
@@ -520,7 +532,7 @@ def _in_words(seconds: float) -> str:
 
 
 async def stuck_ping(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """The holder of a Fix Progress card tapped "Ping the Admin": a short
+    """The holder of a Progress card (Request or Fix) tapped "Ping the Admin": a short
     reminder DM to the Admin, replying to the Stuck download DM. Once per 24
     hours per user per Stuck download; the claim is stored, so it survives a
     restart."""

@@ -368,8 +368,8 @@ class SonarrClient:
                       json={"name": "RefreshMonitoredDownloads"})
 
     async def get_queue_records(self, series_id: int) -> list:
-        """The series' raw queue records, with the series attached and the
-        tracked download status and state fields the app reports."""
+        """The series' raw queue records, with the series and the episode
+        attached (includeSeries, includeEpisode) and the tracked download status and state fields the app reports."""
         r = await execute(self._client, "GET", "/queue/details",
                           service=_SERVICE,
                           params={"seriesId": series_id, "includeSeries": "true",
