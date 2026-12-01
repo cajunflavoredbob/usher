@@ -1245,3 +1245,99 @@ def test_the_remove_prefix_is_registered_with_the_gate_and_the_app():
     from bot.shared import _GATE_EXEMPT_PREFIXES
     assert STUCK_REMOVE in _GATE_EXEMPT_PREFIXES
     assert "stuck_remove" in inspect.getsource(bot_app._build_app)
+
+
+# --- review fixes: a retried DELETE, and the guard key for a Sonarr title ----
+
+def _real_sonarr(handler):
+    c = SonarrClient("http://sonarr.test", "k")
+    c._client = httpx.AsyncClient(base_url="http://sonarr.test/api/v3",
+                                  transport=httpx.MockTransport(handler))
+    return c
+
+
+async def _told_real_pack(store, delete):
+    """_told_pack with a real SonarrClient: `delete(state)` answers the DELETE."""
+    state = {"queue": _pack_recs(), "deletes": 0}
+
+    def handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json=state["queue"])
+        state["deletes"] += 1
+        return delete(state)
+
+    await _tv_fix(store, expected=[101, 102, 103])
+    client = _real_sonarr(handler)
+    ctx = _ctx(store, sonarr=client)
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    return ctx, client, state
+
+
+async def test_a_delete_that_landed_before_a_read_timeout_still_says_removed(
+        fresh_store, monkeypatch):
+    from unittest.mock import AsyncMock as _AM
+    monkeypatch.setattr("http_util.asyncio.sleep", _AM())
+
+    def delete(state):
+        if state["deletes"] == 1:
+            state["queue"] = []              # the first attempt landed
+            raise httpx.ReadTimeout("slow")
+        return httpx.Response(404, json={"message": "NotFound"})
+
+    ctx, client, state = await _told_real_pack(fresh_store, delete)
+    q = await _remove_tap(ctx)
+    assert state["deletes"] == 2
+    (edit,) = q.edits
+    assert "Removed it, blocked that release" in edit["text"]
+    assert "Couldn't remove it" not in edit["text"]
+    assert [b.url for row in edit["reply_markup"].inline_keyboard
+            for b in row] == ["http://sonarr.test/s"]
+    await client.close()
+
+
+async def test_a_delete_that_failed_with_the_records_still_queued_keeps_the_buttons(
+        fresh_store, monkeypatch):
+    from unittest.mock import AsyncMock as _AM
+    monkeypatch.setattr("http_util.asyncio.sleep", _AM())
+
+    def delete(state):
+        return httpx.Response(404, json={"message": "NotFound"})
+
+    ctx, client, state = await _told_real_pack(fresh_store, delete)
+    q = await _remove_tap(ctx)
+    (edit,) = q.edits
+    assert "Couldn't remove it" in edit["text"]
+    assert "stkr:s:D1" in _cb(edit)
+    await client.close()
+
+
+async def test_a_fix_running_on_a_title_whose_records_carry_no_tmdb_id_is_seen(
+        fresh_store):
+    from bot.shared import media_action_key, try_begin_action
+    ctx, sonarr, _ = await _told_pack(
+        fresh_store, recs=[_rec(seriesId=10, episodeId=e, id=1000 + e,
+                                series={"titleSlug": "show-slug"})
+                           for e in (101, 102, 103)])
+    ctx.bot_data["seerr"] = SimpleNamespace(
+        get_issue=AsyncMock(return_value=SimpleNamespace(tmdb_id=321)))
+    assert try_begin_action(ctx, media_action_key({"type": "tv", "tmdb_id": 321}))
+    q = await _remove_tap(ctx)
+    sonarr.remove_queue_records.assert_not_awaited()
+    assert "already running" in q.edits[0]["text"]
+    assert "stkr:s:D1" in _cb(q.edits[0])
+
+
+async def test_a_request_card_title_without_a_record_tmdb_id_takes_the_card_s(
+        fresh_store):
+    from bot.shared import media_action_key, try_begin_action
+    await _request_card(fresh_store)             # the card stores tmdb 123
+    sonarr = _sonarr([_season_rec()])
+    sonarr.remove_queue_records = AsyncMock()
+    ctx = _ctx(fresh_store, sonarr=sonarr)
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    assert try_begin_action(ctx, media_action_key({"type": "tv", "tmdb_id": 123}))
+    q = await _remove_tap(ctx)
+    sonarr.remove_queue_records.assert_not_awaited()
+    assert "already running" in q.edits[0]["text"]

@@ -29,7 +29,8 @@ from procutil import schedule_clean_exit  # noqa: F401  (re-export for bot.*)
 from bot.callback_prefixes import (
     ACCESS_APPROVE,
     ASK_ADMIN,
-    STUCK_PING, STUCK_REMOVE,
+    STUCK_PING,
+    STUCK_REMOVE,
     ACCESS_IGNORE,
     FOLLOWUP_ANSWER,
     DIGEST_INFO,
@@ -913,6 +914,14 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     #    ahead, so the 6 hour window would always have closed). The handler is
     #    Admin-only and DM-only, and re-reads the Share's expiry row; Remove now
     #    only opens a confirm (its Remove and Keep are exempt too).
+    #  - Ping the Admin (stkp) and Remove, block and search again (stkr) sit
+    #    on Stuck download DMs and Progress cards, which are not recorded and
+    #    can be days old. Ping only sends the Admin a reminder, at most once
+    #    a day per user per download, and checks the tapped message carries
+    #    the button and the tapper holds the Fix or Request. Remove is
+    #    Admin-only and re-reads the queue and the flagged row: it removes
+    #    only records still flagged for that downloadId, and otherwise says
+    #    the download cleared and does nothing.
     #  - History, Reply, Fix and Close sit on Ticket DMs and cards. History is
     #    read-only and Reply only opens a prompt (Seerr decides with the
     #    tapper's own token whether the comment lands); Fix and Close are

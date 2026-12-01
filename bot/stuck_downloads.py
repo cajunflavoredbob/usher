@@ -630,15 +630,50 @@ async def stuck_ping(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 # --- Remove, block and search again -----------------------------------------
 
-def _guard_key(app: str, item_id: int, records: list[dict]) -> str:
-    """The per-media key Fixes take (`media_action_key`), from the title's
-    TMDb id the queue records carry; the app's own id when they carry none."""
-    kind = "movie" if app == "radarr" else "tv"
-    holder = "movie" if app == "radarr" else "series"
-    tmdb = next((r[holder]["tmdbId"] for r in records
-                 if isinstance(r.get(holder), dict)
-                 and r[holder].get("tmdbId")), None)
-    return media_action_key({"type": kind, "tmdb_id": tmdb or f"{app}-{item_id}"})
+async def _owner_tmdb(ctx, store, row) -> Optional[int]:
+    """The TMDb id of the title the row's owner is about: a Request card
+    stores it; a Fix reaches it through its Ticket. None when unknown."""
+    try:
+        if row.card_id:
+            card = next((c for c in await store.list_progress_cards()
+                         if c["id"] == row.card_id), None)
+            return (card or {}).get("tmdb_id") or None
+        if row.fix_id:
+            fix = next((f for f in await store.list_pending_autofixes()
+                        if f.id == row.fix_id), None)
+            if fix is not None:
+                issue = await ctx.bot_data["seerr"].get_issue(fix.ticket_id)
+                return issue.tmdb_id or None
+    except Exception:
+        logger.warning("Stuck download remove: owner's TMDb id lookup failed",
+                       exc_info=True)
+    return None
+
+
+async def _guard_key(ctx, store, row, records: list[dict]) -> str:
+    """The per-media key Fixes take (`media_action_key`): the TMDb id the
+    queue records carry, else (Sonarr v3 series carry none) the one the row's
+    owner holds. Only when no TMDb id is known anywhere does it fall back to
+    the app's own id, which guards double taps but cannot see a running Fix."""
+    kind = "movie" if row.app == "radarr" else "tv"
+    record_key = "movie" if row.app == "radarr" else "series"
+    tmdb = next((r[record_key]["tmdbId"] for r in records
+                 if isinstance(r.get(record_key), dict)
+                 and r[record_key].get("tmdbId")), None)
+    if not tmdb:
+        tmdb = await _owner_tmdb(ctx, store, row)
+    return media_action_key(
+        {"type": kind, "tmdb_id": tmdb or f"{row.app}-{row.arr_item_id}"})
+
+
+async def _removed(client, item_id: int, download_id: str) -> bool:
+    """True when a fresh queue read shows no record of the download."""
+    try:
+        return not any(isinstance(r, dict) and r.get("downloadId") == download_id
+                       for r in await client.get_queue_records(item_id))
+    except Exception:
+        logger.warning("Stuck download remove: re-check failed", exc_info=True)
+        return False
 
 
 async def stuck_remove(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -705,7 +740,7 @@ async def stuck_remove(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         if not any(is_flagged(r) for r in records):
             await edit("ℹ️ This one already cleared. Nothing was done.", done)
             return
-        media_key = _guard_key(app, row.arr_item_id, records)
+        media_key = await _guard_key(ctx, store, row, records)
         if not try_begin_action(ctx, media_key):
             media_key = None
             await edit(f"⏳ A fix for {html.escape(clip(row.label))} is already "
@@ -718,9 +753,14 @@ async def stuck_remove(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         try:
             await client.remove_queue_records(ids)
         except Exception as exc:
-            logger.exception("Stuck download remove failed")
-            await fail(user_friendly_message(exc, admin=True))
-            return
+            # DELETE is retried after a timeout; when the first attempt
+            # landed the retry gets a 404. Re-read before reporting failure.
+            if not await _removed(client, row.arr_item_id, download_id):
+                logger.exception("Stuck download remove failed")
+                await fail(user_friendly_message(exc, admin=True))
+                return
+            logger.info("Stuck download remove errored (%s) but %s %s is "
+                        "gone from the queue", exc, app, download_id)
         logger.info("Admin removed and blocklisted stuck download %s %s",
                     app, download_id)
         await edit("🗑 Removed it, blocked that release and started a search "
