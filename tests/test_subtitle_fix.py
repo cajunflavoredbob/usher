@@ -2112,3 +2112,106 @@ async def test_a_poll_row_that_cannot_be_saved_tells_the_reporter_no_completion_
     assert "can't be followed" in text
     assert "No completion message will come" in text
     assert "I'll DM you" not in text
+
+
+# --- a replace of a hearing-impaired-only slot asks for a plain subtitle -------
+
+def test_a_hearing_impaired_replace_counts_a_new_plain_subtitle_as_new():
+    hi_sub = sub("en", path="/m/hi.srt", hi=True, size=1, sid=2)
+    marker = sfx.baseline_marker([hi_sub], "en", hi=True)
+    assert not sfx.has_new_separate([hi_sub], "en", marker)
+    assert sfx.has_new_separate([sub("en", path=EN_PATH, size=5, sid=9)],
+                                "en", marker)
+    assert not sfx.has_new_separate(
+        [sub("en", forced=True, path="/f.srt"), sub("en")], "en", marker)
+
+
+async def test_a_replace_of_a_hearing_impaired_only_slot_remembers_the_plain_downloads_so_far():
+    bz = FakeBazarr()
+    _with_en(bz, sub("en", path="/m/hi.srt", hi=True, size=1, sid=2),
+             history=[hist(), hist(subs_id="s-2"), hist(hi=True, subs_id="h")])
+    out = await sfx.start_replace(_bd(bz), MOVIE_TARGET, "en")
+    assert json.loads(out.marker)["hi"] is True
+    assert json.loads(out.marker)["plain_downloads"] == 2
+    assert out.baseline == 1          # downloads of the hearing-impaired slot
+
+
+async def test_a_hearing_impaired_replace_is_done_by_a_new_plain_subtitle(
+        fresh_store):
+    await _link(fresh_store, USER)
+    bz = FakeBazarr()
+    _with_en(bz, sub("en", path=EN_PATH, size=5, sid=9), history=[
+        hist(hi=True, subs_id="h")])
+    ctx = _poll_ctx(fresh_store, bz)
+    marker = sfx.baseline_marker(
+        [sub("en", path="/m/hi.srt", hi=True, size=1, sid=2)], "en", hi=True,
+        plain_downloads=0)
+    await _started(fresh_store, kind=KIND_SUBTITLE_REPLACE, baseline=1,
+                   marker=marker)
+    await sfx.poll_subtitle_searches(ctx)
+    assert await fresh_store.list_pending_subtitle_searches() == []
+    assert (await fresh_store.recent_fix_event("movie", 600)).outcome == "complete"
+
+
+async def test_a_hearing_impaired_replace_is_done_by_a_new_plain_download_row_alone(
+        fresh_store):
+    await _link(fresh_store, USER)
+    bz = FakeBazarr()
+    _with_en(bz, sub("en"), history=[hist(subs_id="s-new"),
+                           hist(hi=True, subs_id="h")])
+    ctx = _poll_ctx(fresh_store, bz)
+    marker = sfx.baseline_marker([], "en", hi=True, plain_downloads=0)
+    await _started(fresh_store, kind=KIND_SUBTITLE_REPLACE, baseline=1,
+                   marker=marker)
+    await sfx.poll_subtitle_searches(ctx)
+    assert await fresh_store.list_pending_subtitle_searches() == []
+
+
+async def test_a_hearing_impaired_replace_ignores_the_plain_downloads_that_were_there_at_the_start(
+        fresh_store):
+    bz = FakeBazarr()
+    _with_en(bz, sub("en"), history=[hist(subs_id="old"),
+                           hist(hi=True, subs_id="h")])
+    ctx = _poll_ctx(fresh_store, bz)
+    marker = sfx.baseline_marker([], "en", hi=True, plain_downloads=1)
+    await _started(fresh_store, kind=KIND_SUBTITLE_REPLACE, baseline=1,
+                   marker=marker)
+    await sfx.poll_subtitle_searches(ctx)
+    assert len(await fresh_store.list_pending_subtitle_searches()) == 1
+
+
+# --- an episode search reads the series profile as a read -----------------------
+
+async def test_an_episode_search_passes_the_series_profile_it_read():
+    bz = FakeBazarr()
+    bz.series_profile = (True, 4)
+    bz.start_episode_search = AsyncMock()
+    out = await sfx.start_search(_bd(bz), EPISODE_TARGET, "fr")
+    assert out.status == sfx.STARTED
+    bz.start_episode_search.assert_called_once_with(7, 70, "fr", 4)
+
+
+async def test_a_failed_series_profile_read_is_a_definite_failure_with_no_search_sent():
+    bz = FakeBazarr()
+    bz.get_series_profile = AsyncMock(
+        side_effect=TransientAPIError("down", service="Bazarr", status_code=503))
+    out = await sfx.start_search(_bd(bz), EPISODE_TARGET, "fr")
+    assert out.status == sfx.FAILED
+    assert out.message == sfx._UNREACHABLE
+    assert bz.calls == []
+
+
+async def test_a_series_profile_read_that_times_out_is_a_definite_failure():
+    bz = FakeBazarr()
+    bz.get_series_profile = AsyncMock(side_effect=asyncio.TimeoutError())
+    out = await sfx.start_search(_bd(bz), EPISODE_TARGET, "fr")
+    assert out.status == sfx.FAILED and bz.calls == []
+
+
+@pytest.mark.parametrize("answer", [(False, None), (True, None)])
+async def test_an_episode_search_for_a_series_with_no_profile_sends_nothing(answer):
+    bz = FakeBazarr()
+    bz.series_profile = answer
+    out = await sfx.start_search(_bd(bz), EPISODE_TARGET, "fr")
+    assert out.status == sfx.FAILED and out.message == sfx._NOT_SET_UP
+    assert bz.calls == []

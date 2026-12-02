@@ -19,7 +19,8 @@ from telegram.ext import (
 from http_util import user_friendly_message
 from seerr import PlexTokenInvalidError, SeerrClient
 
-from bot.ask_admin import ask_admin_button
+from bot.ask_admin import (DEFAULT_ASK_LABEL, SUBTITLE_ASK_LABEL,
+                           ask_admin_button, is_subtitle_ticket)
 from bot.callback_prefixes import RESOLVE
 from bot.shared import (
     REPLACED_PROMPT_TEXT,
@@ -228,13 +229,18 @@ async def resolve_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
 async def _reply_comment_added(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                                ticket_id: int, is_admin: bool) -> None:
     """The "Added your comment" confirmation. A non-Admin also gets "Ask the
-    Admin to try a different release"; the Admin follows up on their own."""
+    Admin to try a different release" ("Ask the Admin" on a subtitle
+    Ticket); the Admin follows up on their own."""
     followup = "" if is_admin else " Admin will follow up."
+    label = None
+    if not is_admin and await is_subtitle_ticket(ctx, ticket_id):
+        label = SUBTITLE_ASK_LABEL
     # The comment is posted: a failed reply is logged, never "run it again".
     sent = await reply_after_write(
         update, f"💬 Added your comment to ticket #{ticket_id}.{followup}",
         reply_markup=(None if is_admin else
-                      InlineKeyboardMarkup([[ask_admin_button(ticket_id)]])),
+                      InlineKeyboardMarkup([[ask_admin_button(
+                          ticket_id, label or DEFAULT_ASK_LABEL)]])),
     )
     if not is_admin and sent is not None:
         record_btn(ctx.application, update.effective_user.id, sent)

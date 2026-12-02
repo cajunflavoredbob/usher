@@ -2,8 +2,8 @@
 
 A Reporter whose Auto-fix brought back the same file (or who said "No, add a
 comment") taps one button; the Admin gets a DM built like the new-Ticket DM,
-plus the release that came back and a Mark Failed button first. A Ticket
-with a subtitle fix row (pending_subtitle_searches) for this Ticket gets
+plus the release that came back and a Mark Failed button first. A Subtitles
+Ticket, or one with a subtitle fix row (pending_subtitle_searches), gets
 subtitle wording instead, with no release line and no Mark Failed button.
 The ask is sent whatever the Ticket DM class switch says (the Reporter asked
 for it), once per Ticket: the claim lives in the store, so it survives a
@@ -24,6 +24,7 @@ from fix_result import ReleaseFingerprint
 from bot.callback_prefixes import ASK_ADMIN, TK_FIX_MARK_FAILED
 from bot.hub import keyboard_callbacks
 from bot.shared import (
+    ISSUE_TYPE_SUBTITLES,
     end_action,
     format_scope_label,
     new_ticket_dm_kb,
@@ -38,6 +39,8 @@ ALREADY_SENT = "Already sent to the Admin"
 
 
 DEFAULT_ASK_LABEL = "🙋 Ask the Admin to try a different release"
+# The label on a subtitle Ticket, where no release is involved.
+SUBTITLE_ASK_LABEL = "🙋 Ask the Admin"
 
 
 def ask_admin_button(ticket_id: int,
@@ -82,10 +85,22 @@ async def _release_that_came_back(ctx, ticket_id: int) -> Optional[ReleaseFinger
     return fp if fp.known else None
 
 
-async def _is_subtitle_ticket(ctx, ticket_id: int) -> bool:
-    """True when a subtitle fix row was filed for this Ticket: no release is
-    involved, so the wording and the Mark Failed button do not apply. A store
+async def is_subtitle_ticket(ctx, ticket_id: int,
+                             issue_type: Optional[int] = None) -> bool:
+    """True for a subtitle Ticket: no release is involved, so the wording and
+    the Mark Failed button do not apply. It is one when its Seerr issue type
+    is Subtitles (pass issue_type when the issue is already fetched, else it is
+    read here) or when a subtitle fix row is filed for it (the daily prune
+    drops finished rows after 7 days, the issue type stays). A store or Seerr
     error gives False (the release wording), never an exception."""
+    if issue_type is None:
+        try:
+            issue_type = (await ctx.bot_data["seerr"].get_issue(ticket_id)).issue_type
+        except Exception as exc:
+            logger.warning("ask admin: couldn't read the issue type for #%d: %s",
+                           ticket_id, exc)
+    if issue_type == ISSUE_TYPE_SUBTITLES:
+        return True
     store = ctx.bot_data["store"]
     try:
         return await store.latest_subtitle_search_for_ticket(ticket_id) is not None
@@ -95,10 +110,9 @@ async def _is_subtitle_ticket(ctx, ticket_id: int) -> bool:
         return False
 
 
-async def _build_admin_dm(ctx, ticket_id: int,
+async def _build_admin_dm(ctx, ticket_id: int, ticket,
                           subtitle: bool) -> tuple[str, InlineKeyboardMarkup]:
     seerr = ctx.bot_data["seerr"]
-    ticket = await seerr.get_issue(ticket_id)
     title = ""
     try:
         name, year = await seerr.get_media_title(ticket.media_type, ticket.tmdb_id)
@@ -172,8 +186,9 @@ async def ask_admin(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         except TelegramError as exc:
             logger.debug("callback answer failed", exc_info=exc)
         try:
-            subtitle = await _is_subtitle_ticket(ctx, ticket_id)
-            text, kb = await _build_admin_dm(ctx, ticket_id, subtitle)
+            ticket = await ctx.bot_data["seerr"].get_issue(ticket_id)
+            subtitle = await is_subtitle_ticket(ctx, ticket_id, ticket.issue_type)
+            text, kb = await _build_admin_dm(ctx, ticket_id, ticket, subtitle)
             sent = await ctx.bot.send_message(
                 chat_id=admin_id, text=text, parse_mode="HTML",
                 disable_web_page_preview=True, reply_markup=kb)

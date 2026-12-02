@@ -64,7 +64,10 @@ Finishing (`poll_subtitle_searches`, every minute from the job queue):
   size or row id that was not in the baseline list (so a subtitle replaced in
   place counts, and a deletion alone does not), or the count of download rows
   for that language and flag is above the baseline (a re-download to the same
-  path, with no size or id to tell it apart); for a sync, the count of
+  path, with no size or id to tell it apart). When the replaced subtitle was
+  hearing-impaired (the search asks for a plain one, and none existed at the
+  start), a new plain separate subtitle or a plain download row above the
+  count at the start also counts; for a sync, the count of
   "synced" history rows for the language and the picked subtitle's path is
   above the baseline. Then the Progress card is edited, a
   comment is added to the Seerr Ticket and the Reporter is DMed "Did this
@@ -109,7 +112,7 @@ from fix_kinds import (KIND_SUBTITLE_REPLACE, KIND_SUBTITLE_SEARCH,
                        OUTCOME_TIMEOUT)
 from http_util import APIError, user_friendly_message
 
-from bot.ask_admin import ask_admin_button
+from bot.ask_admin import SUBTITLE_ASK_LABEL, ask_admin_button
 from bot.callback_prefixes import RESOLVE, SUBTITLE_CODE_PATTERN
 from bot.shared import record_btn
 # The Subtitle fetch's time-limited call helpers and the "service did not
@@ -127,7 +130,7 @@ BLACKLIST_DEADLINE_S = BLACKLIST_TIMEOUT_S + 10
 # After the deadline a search whose read failed waits this long for one more
 # tick before it gives up.
 SUBTITLE_GRACE_S = SUBTITLE_POLL_INTERVAL_S
-ASK_LABEL = "🙋 Ask the Admin"
+ASK_LABEL = SUBTITLE_ASK_LABEL
 
 # What the Reporter chose.
 CHOICE_NONE = "none"
@@ -307,10 +310,23 @@ async def start_search(bot_data: dict, target: SubtitleTarget,
             FAILED, f"The file already has {language_name or language} "
             "subtitles, so no search was started. Your report stays open "
             "for the Admin.")
-    if target.item_kind == "movie" and row.profile_id is None:
+    profile = row.profile_id
+    if target.item_kind != "movie":
+        # An episode row carries no profile: read the series' own first, as
+        # the Subtitle fetch does, so a failed read is a definite FAILED and
+        # not a MAYBE from the write path.
+        try:
+            _known, profile = await _bz(
+                bazarr.get_series_profile(target.series_id))
+        except _BazarrDown:
+            return StartOutcome(FAILED, _UNREACHABLE)
+        except Exception as exc:
+            logger.warning("Subtitle fix: could not read the series profile "
+                           "(%s)", type(exc).__name__, exc_info=True)
+            return StartOutcome(FAILED, user_friendly_message(exc))
+    if profile is None:
         return StartOutcome(FAILED, _NOT_SET_UP)
-    return await _send_search(bazarr, target, language, row.profile_id,
-                             baseline)
+    return await _send_search(bazarr, target, language, profile, baseline)
 
 
 async def _send_search(bazarr, target: SubtitleTarget, language: str,
@@ -319,7 +335,8 @@ async def _send_search(bazarr, target: SubtitleTarget, language: str,
     """Send the one search. STARTED when the answer came back; MAYBE when the
     send may have landed (a timeout, a 5xx, a lost answer, a closed client);
     FAILED when the service refused it or could not be reached before the
-    send. `profile_id` is the title's profile when the caller has read it."""
+    send. `profile_id` is the title's profile, which the caller has read
+    (start_search reads a series' own, as a read, before this write)."""
     try:
         if target.item_kind == "movie":
             call = bazarr.start_movie_search(target.item_id, language,
@@ -394,14 +411,20 @@ def _identity(sub: SubtitleInfo) -> str:
 
 
 def baseline_marker(subtitles: list[SubtitleInfo], language: str,
-                    hi: bool = False) -> str:
+                    hi: bool = False,
+                    plain_downloads: Optional[int] = None) -> str:
     """What a replace compares against: a JSON object holding the flag of the
     slot it replaces (`hi`, hearing-impaired or not) and `ids`, the path,
     recorded size and row id of the separate subtitles in `language` with
-    that flag now."""
+    that flag now. For a hearing-impaired slot, `plain_downloads` (the count
+    of plain download rows then) is kept too, because the search asks for a
+    plain subtitle and the poll must tell a new plain download apart."""
     ids = sorted(_identity(s) for s in separate_subtitles(subtitles, language)
                  if s.hi == hi)
-    return json.dumps({"hi": hi, "ids": ids})
+    data = {"hi": hi, "ids": ids}
+    if hi and plain_downloads is not None:
+        data["plain_downloads"] = plain_downloads
+    return json.dumps(data)
 
 
 def sync_marker(path: Optional[str]) -> str:
@@ -426,14 +449,17 @@ def has_new_separate(subtitles: list[SubtitleInfo], language: str,
     """True when a separate subtitle in `language`, with the flag the marker
     holds (see baseline_marker), has a path, size or row id that `marker` does
     not hold. A subtitle replaced in place with a new size or row id counts; a
-    deleted one does not; one of the other hearing-impaired flag never does.
-    An unreadable marker counts every plain separate subtitle as new."""
+    deleted one does not; one of the other hearing-impaired flag does not,
+    except that a hearing-impaired marker also counts any plain separate
+    subtitle (the replace asks for a plain one, and pick_separate takes the
+    hearing-impaired one only when no plain one existed). An unreadable
+    marker counts every plain separate subtitle as new."""
     data = _read_marker(marker)
     hi = bool(data.get("hi", False))
     ids = data.get("ids")
     before = set(ids) if isinstance(ids, list) else set()
-    return any(_identity(s) not in before
-               for s in separate_subtitles(subtitles, language) if s.hi == hi)
+    return any(_identity(s) not in before if s.hi == hi else hi
+               for s in separate_subtitles(subtitles, language))
 
 
 def match_history(history: list[HistoryEntry],
@@ -532,7 +558,8 @@ async def start_replace(bot_data: dict, target: SubtitleTarget, language: str
     if failed is not None:
         return failed
     row, profile = state
-    marker = baseline_marker(row.subtitles, language, pick.hi)
+    marker = baseline_marker(row.subtitles, language, pick.hi,
+                             download_count(history, language, False))
     downloads = download_count(history, language, pick.hi)
     entry = match_history(history, pick)
     how = "blacklisted" if entry is not None else "replaced"
@@ -1148,10 +1175,14 @@ def _is_done(search, row, history: list) -> bool:
     if search.fix_kind == KIND_SUBTITLE_REPLACE:
         marker = _read_marker(search.baseline_marker)
         hi = bool(marker.get("hi", False))
+        plain_before = marker.get("plain_downloads")
         return (has_new_separate(row.subtitles, search.language,
                                  search.baseline_marker)
                 or download_count(history, search.language, hi)
-                > search.baseline)
+                > search.baseline
+                or (hi and isinstance(plain_before, int)
+                    and download_count(history, search.language, False)
+                    > plain_before))
     if search.fix_kind == KIND_SUBTITLE_SYNC:
         path = _read_marker(search.baseline_marker).get("path")
         return synced_count(history, search.language, path) > search.baseline

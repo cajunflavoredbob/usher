@@ -311,3 +311,21 @@ async def test_the_subtitle_lookup_is_made_once_per_ask(ctx, fresh_store):
     fresh_store.latest_subtitle_search_for_ticket = AsyncMock(side_effect=real)
     await _tap(ctx)
     assert fresh_store.latest_subtitle_search_for_ticket.await_count == 1
+
+
+async def test_a_subtitles_ticket_with_its_fix_row_pruned_still_gets_subtitle_wording(
+        ctx, fresh_store):
+    ctx.bot_data["seerr"].get_issue.return_value = IssueListItem(
+        id=7, issue_type=3, status=1, created_at="2026-11-14T00:00:00Z",
+        tmdb_id=1, media_type="movie", problem_season=None,
+        problem_episode=None, created_by="Reporter", description="x")
+    upd = await _tap(ctx)
+    kwargs = ctx.bot.send_message.call_args.kwargs
+    assert "Reporter asks for help with subtitles" in kwargs["text"]
+    assert "tkfm:7" not in _callbacks(kwargs["reply_markup"])
+    assert "they can look at the subtitles" in upd.callback_query.message.reply_calls[-1]["text"]
+
+
+async def test_the_issue_is_read_once_per_ask(ctx, fresh_store):
+    await _tap(ctx)
+    assert ctx.bot_data["seerr"].get_issue.await_count == 1

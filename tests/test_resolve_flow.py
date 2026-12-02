@@ -178,3 +178,26 @@ async def test_timeout_handler_clears_marker():
     state = await _resolve_timeout(None, ctx)
     assert state == ConversationHandler.END
     assert "awaiting_comment_for" not in ctx.user_data
+
+
+def _comment_markup_label(upd):
+    markup = upd.effective_message.reply_calls[0]["reply_markup"]
+    return markup.inline_keyboard[0][0].text
+
+
+async def test_comment_ack_on_a_subtitles_ticket_offers_the_neutral_ask_label():
+    upd = make_update(text="still no subs", user_id=42)
+    ctx = make_ctx(admin_id=999, link=make_link(plex_token="plex-abc"),
+                   user_data={"awaiting_comment_for": 42, "awaiting_comment_chat": 100})
+    ctx.bot_data["seerr"].get_issue.return_value.issue_type = 3
+    await resolve_comment(upd, ctx)
+    assert _comment_markup_label(upd) == "🙋 Ask the Admin"
+
+
+async def test_comment_ack_on_a_video_ticket_keeps_the_different_release_label():
+    upd = make_update(text="still bad", user_id=42)
+    ctx = make_ctx(admin_id=999, link=make_link(plex_token="plex-abc"),
+                   user_data={"awaiting_comment_for": 42, "awaiting_comment_chat": 100})
+    ctx.bot_data["seerr"].get_issue.return_value.issue_type = 1
+    await resolve_comment(upd, ctx)
+    assert "different release" in _comment_markup_label(upd)

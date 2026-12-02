@@ -2480,7 +2480,8 @@ class UserStore:
     async def latest_subtitle_search_for_ticket(
             self, ticket_id: int) -> Optional[PendingSubtitleSearch]:
         """The newest subtitle fix row filed for this Ticket, whatever its
-        status; None when the Ticket never had one."""
+        status; None when the Ticket never had one or the daily prune has
+        since deleted it (finished rows go after 7 days)."""
         def _do() -> Optional[tuple]:
             with self._conn() as c:
                 return c.execute(
@@ -2872,8 +2873,9 @@ class UserStore:
         return await self._run(_do)
 
     async def prune_autofix_history(self) -> tuple[int, int]:
-        """Delete rows nothing reads anymore, so the tables do not grow for
-        the life of the install. Among other things: pending_autofixes rows in a terminal state
+        """Delete old finished rows, so the tables do not grow for the life
+        of the install. A reader that must outlive a row (the Ask the Admin
+        wording of a subtitle Ticket) does not depend on it. Among other things: pending_autofixes rows in a terminal state
         (only 'pending' is ever polled) older than 7 days;
         pending_subtitle_searches rows that are no longer pending, also older
         than 7 days (not counted in the return value); autofix_events older
