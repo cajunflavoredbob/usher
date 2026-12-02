@@ -2454,7 +2454,12 @@ class UserStore:
                     f"SELECT {self._SUBTITLE_SEARCH_COLUMNS} "
                     "FROM pending_subtitle_searches WHERE status = ? "
                     "ORDER BY id", (OUTCOME_PENDING,)).fetchall()
-        return [PendingSubtitleSearch(
+        return [self._subtitle_search_from_row(r)
+                for r in await self._run(_do)]
+
+    @staticmethod
+    def _subtitle_search_from_row(r: tuple) -> PendingSubtitleSearch:
+        return PendingSubtitleSearch(
             id=r[0], chat_id=r[1], user_id=r[2], item_kind=r[3], item_id=r[4],
             language=r[5], language_name=r[6] or r[5], baseline=r[7] or 0,
             label=r[8] or "", ticket_id=r[9], ticket_url=r[10] or "",
@@ -2462,7 +2467,19 @@ class UserStore:
             message_id=r[14], reply_markup=r[15] or "", file_marker=r[16] or "",
             fix_kind=r[17] or KIND_SUBTITLE_SEARCH,
             baseline_marker=r[18] or "")
-            for r in await self._run(_do)]
+
+    async def latest_subtitle_search_for_ticket(
+            self, ticket_id: int) -> Optional[PendingSubtitleSearch]:
+        """The newest subtitle fix row filed for this Ticket, whatever its
+        status; None when the Ticket never had one."""
+        def _do() -> Optional[tuple]:
+            with self._conn() as c:
+                return c.execute(
+                    f"SELECT {self._SUBTITLE_SEARCH_COLUMNS} "
+                    "FROM pending_subtitle_searches WHERE ticket_id = ? "
+                    "ORDER BY id DESC LIMIT 1", (ticket_id,)).fetchone()
+        r = await self._run(_do)
+        return None if r is None else self._subtitle_search_from_row(r)
 
     async def set_subtitle_search_message(self, search_id: int,
                                           message_id: int,

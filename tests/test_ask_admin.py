@@ -234,3 +234,60 @@ async def test_the_admins_repeat_dm_says_mark_failed_deletes_the_file():
     ctx.bot.send_message = AsyncMock(return_value=make_message(message_id=1))
     await _notify_complete(ctx, _fix(), repeat=FP(release_name="A"))
     assert "deletes the current file" not in ctx.bot.send_message.call_args.kwargs["text"]
+
+
+# --- a subtitle Ticket ---------------------------------------------------------
+
+
+async def _subtitle_row(store, ticket_id=7, **kw):
+    return await store.add_pending_subtitle_search(
+        chat_id=1, user_id=REPORTER, item_kind="movie", item_id=60,
+        language="en", language_name="English", baseline=0, label="L",
+        ticket_id=ticket_id, ticket_url="u", timeout_minutes=30, **kw)
+
+
+async def test_a_subtitle_ticket_confirmation_talks_of_subtitles_not_a_release(
+        ctx, fresh_store):
+    await _subtitle_row(fresh_store)
+    upd = await _tap(ctx)
+    text = upd.callback_query.message.reply_calls[0]["text"]
+    assert "Sent to the Admin. Ticket #7: they can look at the subtitles." in text
+    assert "release" not in text.lower()
+
+
+async def test_a_subtitle_ticket_dm_has_subtitle_headline_and_no_mark_failed(
+        ctx, fresh_store):
+    await _subtitle_row(fresh_store)
+    ctx.bot_data["radarr"].read_fingerprint = AsyncMock(
+        return_value=FP(release_name="Show.S02E03.1080p-GRP"))
+    await _tap(ctx)
+    kwargs = ctx.bot.send_message.call_args.kwargs
+    text = kwargs["text"]
+    assert "Reporter asks for help with subtitles" in text
+    assert "release" not in text.lower()
+    assert "deletes the current file" not in text
+    callbacks = _callbacks(kwargs["reply_markup"])
+    assert "tkfm:7" not in callbacks
+    assert [cb for _t, cb in _rows(kwargs["reply_markup"])[0]] == [
+        "tkr:7", "tkf:7", "tkc:7"]
+    assert "Some Show (2020)" in text and "http://seerr.example/issues/7" in text
+
+
+async def test_a_subtitle_row_of_another_ticket_leaves_the_text_unchanged(
+        ctx, fresh_store):
+    await _subtitle_row(fresh_store, ticket_id=8)
+    upd = await _tap(ctx)
+    assert "try a different release" in upd.callback_query.message.reply_calls[0]["text"]
+    kwargs = ctx.bot.send_message.call_args.kwargs
+    assert "Reporter asks for a different release" in kwargs["text"]
+    assert "tkfm:7" in _callbacks(kwargs["reply_markup"])
+
+
+async def test_latest_subtitle_search_for_ticket_returns_the_newest_row(
+        fresh_store):
+    assert await fresh_store.latest_subtitle_search_for_ticket(7) is None
+    first = await _subtitle_row(fresh_store)
+    second = await _subtitle_row(fresh_store)
+    await fresh_store.finish_subtitle_search(second, "complete")
+    row = await fresh_store.latest_subtitle_search_for_ticket(7)
+    assert row.id == second and row.ticket_id == 7 and first != second

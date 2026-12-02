@@ -1,8 +1,10 @@
-"""Ask the Admin to try a different release.
+"""Ask the Admin to try a different release, or to look at the subtitles.
 
 A Reporter whose Auto-fix brought back the same file (or who said "No, add a
 comment") taps one button; the Admin gets a DM built like the new-Ticket DM,
-plus the release that came back and a Mark Failed button first. The ask is
+plus the release that came back and a Mark Failed button first. A Ticket
+with a subtitle fix logged gets subtitle wording instead, with no release
+line and no Mark Failed button. The ask is
 sent whatever the Ticket DM class switch says (the Reporter asked for it),
 once per Ticket: the claim lives in the store, so it survives a restart.
 """
@@ -79,9 +81,17 @@ async def _release_that_came_back(ctx, ticket_id: int) -> Optional[ReleaseFinger
     return fp if fp.known else None
 
 
+async def _is_subtitle_ticket(ctx, ticket_id: int) -> bool:
+    """True when a subtitle fix was filed for this Ticket: no release is
+    involved, so the wording and the Mark Failed button do not apply."""
+    store = ctx.bot_data["store"]
+    return await store.latest_subtitle_search_for_ticket(ticket_id) is not None
+
+
 async def _build_admin_dm(ctx, ticket_id: int) -> tuple[str, InlineKeyboardMarkup]:
     seerr = ctx.bot_data["seerr"]
     ticket = await seerr.get_issue(ticket_id)
+    subtitle = await _is_subtitle_ticket(ctx, ticket_id)
     title = ""
     try:
         name, year = await seerr.get_media_title(ticket.media_type, ticket.tmdb_id)
@@ -92,6 +102,8 @@ async def _build_admin_dm(ctx, ticket_id: int) -> tuple[str, InlineKeyboardMarku
     scope = format_scope_label(ticket.media_type, ticket.problem_season,
                                ticket.problem_episode)
     lines = [
+        f"🙋 Reporter asks for help with subtitles: ticket <b>#{ticket_id}</b>"
+        if subtitle else
         f"🙋 Reporter asks for a different release: ticket <b>#{ticket_id}</b>",
         "",
         html.escape(title) if title else "(unknown media)",
@@ -103,12 +115,14 @@ async def _build_admin_dm(ctx, ticket_id: int) -> tuple[str, InlineKeyboardMarku
         f"<b>Reported by:</b> {html.escape(ticket.created_by or 'unknown')}",
         f"Ticket: {html.escape(f'{seerr.public_url}/issues/{ticket_id}')}",
     ]
+    base = new_ticket_dm_kb(ticket_id)
+    if subtitle:
+        return truncate_message("\n".join(lines)), base
     fp = await _release_that_came_back(ctx, ticket_id)
     if fp is not None:
         lines += ["", f"<b>Release that came back:</b> {html.escape(release_description(fp))}"]
     lines += ["", "⚠️ 🚫 Mark Failed deletes the current file from disk "
                   "before searching for a replacement."]
-    base = new_ticket_dm_kb(ticket_id)
     kb = InlineKeyboardMarkup([[mark_failed_button(ticket_id)],
                                *base.inline_keyboard])
     return truncate_message("\n".join(lines)), kb
@@ -161,7 +175,10 @@ async def ask_admin(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             await q.message.reply_text(
                 "⚠️ Couldn't reach the Admin. Try again in a moment.")
             return
+        what = ("look at the subtitles"
+                if await _is_subtitle_ticket(ctx, ticket_id)
+                else "try a different release")
         await q.message.reply_text(
-            f"📨 Sent to the Admin. Ticket #{ticket_id}: they can try a different release.")
+            f"📨 Sent to the Admin. Ticket #{ticket_id}: they can {what}.")
     finally:
         end_action(ctx, key)
