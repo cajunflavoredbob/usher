@@ -172,7 +172,7 @@ async def test_a_language_in_the_titles_profile_gets_no_search(rig):
     assert rig.bazarr.searches == [("episode", 101, "fr")]
 
 
-async def test_only_profile_languages_wanted_means_no_episode_calls(rig):
+async def test_only_profile_languages_wanted_means_no_bazarr_episode_calls(rig):
     await rig.user(ALICE, 1, "en")
     await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
     await rig.run()

@@ -27,7 +27,9 @@ A pass:
 Attempts per (movie or episode, language) are stored: after the first search
 the next waits 1 day, then 3 days, then 7 days, then none. A language that is
 now present, or in the title's profile, or no longer wanted, has its row
-cleared when the title is visited; a new file id starts the count again. A row names
+cleared when the title is visited and reaches the language check (found,
+known to Bazarr, with a profile; an episode with a file that Bazarr lists);
+a new file id starts the count again. A row names
 what was asked of Bazarr for a file, not who wanted it, so an Unlink leaves no
 user data in it.
 
