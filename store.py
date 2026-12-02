@@ -654,6 +654,18 @@ class UserStore:
                 )
                 """
             )
+            # Subtitle languages a Linked user chose: one row per user and
+            # Bazarr code2. Additive: CREATE IF NOT EXISTS adds it to an
+            # older database on start. Unlink deletes the user's rows.
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS subtitle_languages (
+                    telegram_id INTEGER NOT NULL,
+                    code2 TEXT NOT NULL,
+                    PRIMARY KEY (telegram_id, code2)
+                )
+                """
+            )
             c.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_watch_media
@@ -1702,9 +1714,52 @@ class UserStore:
                               [(i,) for i in ids])
         await self._run(_do)
 
+    async def list_subtitle_languages(self, telegram_id: int) -> list[str]:
+        """The user's chosen Subtitle languages (Bazarr code2), in the order
+        they were chosen."""
+        def _do() -> list[str]:
+            with self._conn() as c:
+                return [r[0] for r in c.execute(
+                    "SELECT code2 FROM subtitle_languages "
+                    "WHERE telegram_id = ? ORDER BY rowid",
+                    (telegram_id,)).fetchall()]
+        return await self._run(_do)
+
+    async def add_subtitle_language(self, telegram_id: int, code2: str) -> bool:
+        """True when the language was newly chosen."""
+        def _do() -> bool:
+            with self._conn() as c:
+                return c.execute(
+                    "INSERT OR IGNORE INTO subtitle_languages "
+                    "(telegram_id, code2) VALUES (?, ?)",
+                    (telegram_id, code2)).rowcount > 0
+        return await self._run(_do)
+
+    async def remove_subtitle_language(self, telegram_id: int,
+                                       code2: str) -> bool:
+        """True when the user had chosen it."""
+        def _do() -> bool:
+            with self._conn() as c:
+                return c.execute(
+                    "DELETE FROM subtitle_languages "
+                    "WHERE telegram_id = ? AND code2 = ?",
+                    (telegram_id, code2)).rowcount > 0
+        return await self._run(_do)
+
+    async def list_chosen_subtitle_languages(self) -> list[str]:
+        """Every language any user chose, once each, sorted."""
+        def _do() -> list[str]:
+            with self._conn() as c:
+                return [r[0] for r in c.execute(
+                    "SELECT DISTINCT code2 FROM subtitle_languages "
+                    "ORDER BY code2").fetchall()]
+        return await self._run(_do)
+
     async def unlink(self, telegram_id: int) -> bool:
         def _do() -> bool:
             with self._conn() as c:
+                c.execute("DELETE FROM subtitle_languages "
+                          "WHERE telegram_id = ?", (telegram_id,))
                 cur = c.execute(
                     "DELETE FROM user_mapping WHERE telegram_id = ?",
                     (telegram_id,),
@@ -1728,6 +1783,8 @@ class UserStore:
                     if r[0] != self.admin_telegram_id]
                 c.executemany("DELETE FROM user_mapping WHERE telegram_id = ?",
                               [(i,) for i in ids])
+                c.executemany("DELETE FROM subtitle_languages "
+                              "WHERE telegram_id = ?", [(i,) for i in ids])
                 return ids
 
         return await self._run(_do)

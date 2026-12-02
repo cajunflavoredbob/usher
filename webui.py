@@ -3233,6 +3233,9 @@ PING_DEADLINE_S = 20.0
 # a slow read costs the warnings, never the PASS. The daily check's backstop
 # (connection_check_job.TEST_TIMEOUT_S) sits above the sum.
 BAZARR_WARNINGS_DEADLINE_S = 5.0
+# The user store the Bazarr Test reads chosen languages from (set by
+# attach_webui; the daily check and Test all have no request to take it from).
+_warning_user_store = None
 
 
 async def _ping_connection(key: str, url: str, secret: str) -> tuple[bool, str]:
@@ -3248,6 +3251,19 @@ async def _ping_connection(key: str, url: str, secret: str) -> tuple[bool, str]:
         name = "The Plex server" if key == "plex" else _PING_LABEL[key]
         return False, (f"{name} did not answer within {PING_DEADLINE_S:g} "
                        "seconds. Check it is running and the address is right.")
+
+
+async def _chosen_languages() -> list[str]:
+    """The Subtitle languages Users chose, for the Bazarr Test's warning.
+    Empty when the panel has no user store or the read fails: a warning is
+    never worth failing a Test."""
+    try:
+        store = _warning_user_store
+        return await store.list_chosen_subtitle_languages() if store else []
+    except Exception as exc:
+        logger.info("Bazarr Test: could not read chosen languages (%s)",
+                    type(exc).__name__)
+        return []
 
 
 async def _ping_once(key: str, url: str, secret: str) -> tuple[bool, str]:
@@ -3269,7 +3285,8 @@ async def _ping_once(key: str, url: str, secret: str) -> tuple[bool, str]:
             # never a FAIL.
             try:
                 warnings = await asyncio.wait_for(
-                    bazarr_warnings(client), BAZARR_WARNINGS_DEADLINE_S)
+                    bazarr_warnings(client, await _chosen_languages()),
+                    BAZARR_WARNINGS_DEADLINE_S)
             except asyncio.TimeoutError:
                 warnings = ["Could not read all of Bazarr's details in time."]
             if warnings:
@@ -3768,6 +3785,8 @@ def attach_webui(
     # UserStore (optional): restore uses its maintenance lock to serialize
     # the DB-file swap against in-flight store writes.
     app["user_store"] = user_store
+    global _warning_user_store
+    _warning_user_store = user_store
     app["on_settings_changed"] = on_settings_changed
     # Port for the webhook self-test's self-POST URL.
     app["http_port"] = http_port

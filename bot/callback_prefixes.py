@@ -185,6 +185,11 @@ NOTICE_TOGGLE: Final = "ntg"          # ntg:<digest|auto> Notices toggle
 DIGEST_INFO: Final = "dgi"            # dgi:<media_type>:<tmdb_id> a Digest
                                       # entry's detail card (global handler)
 
+# Subtitle languages (Account Hub card)
+ACCOUNT_SUBTITLES: Final = "accsb"    # Account Hub "Subtitles" (global handler)
+SUBTITLE_PAGE: Final = "stp"          # stp:<page> Subtitles card, another page
+SUBTITLE_TOGGLE: Final = "stt"        # stt:<code2> choose or drop a language
+
 # Admin Broadcast (Admin Hub button -> conversation)
 BROADCAST_START: Final = "bcst"       # Admin Hub "Broadcast" (conversation entry)
 BROADCAST_SEND: Final = "bcss"        # preview card's Send

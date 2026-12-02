@@ -34,6 +34,7 @@ from bot.access_asks import forget_sign_in, offer_markup, remember_sign_in
 from bot.callback_prefixes import (
     ACCOUNT_LINK,
     ACCOUNT_NOTICES,
+    ACCOUNT_SUBTITLES,
     ACCOUNT_UNLINK,
     HUB_RETRY,
     LINK_CONSENT,
@@ -598,11 +599,12 @@ async def render_account(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> HubV
             "anymore, so I can't act as you. Unlink, then Link again.",
             [InlineKeyboardButton("🔓 Unlink", callback_data=ACCOUNT_UNLINK)],
         )
-    return HubView(
-        f"🔗 Linked as <b>{html.escape(name)}</b>.",
-        [InlineKeyboardButton("🔔 Notices", callback_data=ACCOUNT_NOTICES),
-         InlineKeyboardButton("🔓 Unlink", callback_data=ACCOUNT_UNLINK)],
-    )
+    buttons = [InlineKeyboardButton("🔔 Notices", callback_data=ACCOUNT_NOTICES)]
+    if ctx.bot_data.get("bazarr") is not None:
+        buttons.append(InlineKeyboardButton(
+            "💬 Subtitles", callback_data=ACCOUNT_SUBTITLES))
+    buttons.append(InlineKeyboardButton("🔓 Unlink", callback_data=ACCOUNT_UNLINK))
+    return HubView(f"🔗 Linked as <b>{html.escape(name)}</b>.", buttons)
 
 
 register_hub("account", "Account", render_account)

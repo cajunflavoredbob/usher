@@ -138,8 +138,17 @@ def failure_text(exc: BaseException) -> str:
     return user_friendly_message(exc, admin=True)
 
 
-async def collect_warnings(client: BazarrClient) -> list[str]:
+async def _no_read() -> None:
+    return None
+
+
+async def collect_warnings(client: BazarrClient,
+                           chosen_languages: Optional[list[str]] = None
+                           ) -> list[str]:
     """What Bazarr is missing, as short sentences for the Test's detail line.
+    `chosen_languages` are the code2s Users chose; when there are any, the
+    languages list is read too and each one Bazarr has not enabled is a
+    warning.
     Every read is its own try: a read that fails adds a warning saying so,
     and never turns a Test that reached Bazarr into a FAIL. The reads run
     together so a slow one does not add up."""
@@ -148,8 +157,9 @@ async def collect_warnings(client: BazarrClient) -> list[str]:
         client.get_providers(), client.count_titles_without_profile("series"),
         client.count_titles_without_profile("movies"),
         client.get_plex_refresh(),
+        client.get_languages() if chosen_languages else _no_read(),
         return_exceptions=True)
-    health, profiles, providers, series, movies, plex = results
+    health, profiles, providers, series, movies, plex, languages = results
     out: list[str] = []
 
     def unread(label: str, exc: BaseException) -> None:
@@ -209,4 +219,18 @@ async def collect_warnings(client: BazarrClient) -> list[str]:
                 out.append("Bazarr's Plex library refresh is off for "
                            f"{' and '.join(off)}, so new subtitles won't "
                            "show in Plex until a scan.")
+    if chosen_languages:
+        if isinstance(languages, BaseException):
+            unread("languages", languages)
+        else:
+            known = {row.get("code2"): row for row in languages
+                     if isinstance(row, dict)}
+            for code in chosen_languages:
+                row = known.get(code)
+                if row is not None and row.get("enabled"):
+                    continue
+                label = (f"{row.get('name')} ({code})"
+                         if row is not None and row.get("name") else code)
+                out.append("A language a User chose is not enabled in "
+                           f"Bazarr: {label}.")
     return out

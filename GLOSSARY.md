@@ -99,7 +99,7 @@ An Admin setting, off by default, that makes the bot run Mark Failed once by its
 ## Subtitles
 
 **Subtitle language**:
-A language a Linked user has chosen for subtitles. A User may choose several.
+A language a Linked user has chosen for subtitles. A User may choose several. Chosen on the Account Hub's Subtitles card, from the languages enabled in Bazarr; Unlink deletes them.
 
 **Tracked title**:
 A movie or show a User Requested, Follows or has a Subscription to, whatever their notice settings. The Subtitle fetch covers Tracked titles.

@@ -47,6 +47,7 @@ from bot.callback_prefixes import (
     ACCESS_IGNORE,
     ACCESS_SEND,
     ACCOUNT_NOTICES,
+    ACCOUNT_SUBTITLES,
     ACCOUNT_UNLINK,
     ADMIN_INACTIVE,
     ADMIN_SHARES,
@@ -54,6 +55,8 @@ from bot.callback_prefixes import (
     DIGEST_INFO,
     DOWNLOADS_LIMIT,
     NOTICE_TOGGLE,
+    SUBTITLE_PAGE,
+    SUBTITLE_TOGGLE,
     DOWNLOADS_PAUSE,
     DOWNLOADS_PAUSE_30,
     DOWNLOADS_RESUME,
@@ -152,6 +155,7 @@ from bot.connection_check_job import (CONNECTION_CHECK_FIRST_DELAY_S,
 from bot.share_expiry_job import (SHARE_EXPIRY_FIRST_DELAY_S,
                                   SHARE_EXPIRY_INTERVAL_S,
                                   share_expiry_action, share_expiry_job)
+from bot.subtitles import account_subtitles, subtitle_toggle, subtitles_page
 from bot.digest import (DIGEST_FIRST_DELAY_S, DIGEST_INTERVAL_S,
                         account_notices, digest_info, digest_job,
                         notice_toggle)
@@ -686,6 +690,12 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
         notice_toggle, pattern=fr"^{NOTICE_TOGGLE}:(digest|auto)$"))
     app.add_handler(CallbackQueryHandler(
         digest_info, pattern=fr"^{DIGEST_INFO}:(movie|tv):[0-9]+$"))
+    app.add_handler(CallbackQueryHandler(account_subtitles,
+                                         pattern=fr"^{ACCOUNT_SUBTITLES}$"))
+    app.add_handler(CallbackQueryHandler(
+        subtitles_page, pattern=fr"^{SUBTITLE_PAGE}:[0-9]+$"))
+    app.add_handler(CallbackQueryHandler(
+        subtitle_toggle, pattern=fr"^{SUBTITLE_TOGGLE}:[A-Za-z0-9_-]{{1,12}}$"))
     app.add_handler(CallbackQueryHandler(account_unlink,
                                          pattern=fr"^{ACCOUNT_UNLINK}$"))
     # Requests Hub list buttons (New request is a request-conversation entry).
