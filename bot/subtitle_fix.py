@@ -7,8 +7,8 @@ of deleting the video. Three kinds, chosen by the Reporter:
 - "sync" (Out of sync): re-time the separate subtitle in a language
   (KIND_SUBTITLE_SYNC).
 
-This module holds what the report flow (bot/ticket_flow.py) calls and the
-poller that finishes the fix.
+This module holds what the report flow (bot/ticket_flow.py) and the Admin's
+Fix menu (bot/tickets.py) call, and the poller that finishes the fix.
 
 Starting (`resolve_target`, `start_search`):
 - The title is resolved to its Radarr movie or Sonarr episode, which must have
@@ -664,9 +664,27 @@ def _choice_of(search) -> str:
 
 # What the report flow and the Admin's Fix menu share
 
-# The most languages a picker lists, and the codes a button can carry.
+# The most languages a picker lists (two buttons a row), the longest language
+# name a button shows before it is cut, and the codes a button can carry.
 SUBTITLE_PICKER_MAX = 30
+SUBTITLE_LABEL_MAX = 30
 _SUBTITLE_CODE = re.compile(SUBTITLE_CODE_PATTERN)
+# The picker's question, by what was chosen.
+PICKER_QUESTION = {CHOICE_NONE: "Which language is missing?",
+                   CHOICE_WRONG: "Which language has the wrong subtitles?",
+                   CHOICE_SYNC: "Which language is out of sync?"}
+
+
+def language_buttons(options: list[tuple[str, str]], callback_data
+                     ) -> list[list[InlineKeyboardButton]]:
+    """The picker's language buttons, two to a row: one per (code, name) of
+    `options`, its label cut at SUBTITLE_LABEL_MAX and its callback data
+    `callback_data(code)`."""
+    buttons = [InlineKeyboardButton(
+        (name if len(name) <= SUBTITLE_LABEL_MAX
+         else name[:SUBTITLE_LABEL_MAX - 1] + "…"),
+        callback_data=callback_data(code)) for code, name in options]
+    return [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
 
 
 async def language_options(bot_data: dict, media: dict, season: Optional[int],
@@ -823,7 +841,8 @@ NOT_FOLLOWED_LINE = (
 class FixRun:
     """How `run_fix` went. `started` is True when the fix started or may have
     (a lost answer): `message` is then empty and `outcome` says which. When it
-    did not start, `message` says why in words a Reporter can read.
+    did not start, `message` says why in words a Reporter or the Admin can
+    read.
     `pending_id` is the poller row, None when it could not be saved
     (`started` is still True: the fix may be running unwatched)."""
     started: bool
@@ -1023,7 +1042,9 @@ async def _finish_unfound(ctx, search, outcome: str, card: str, head: str,
         lines.append("That use was given back, so it doesn't count against "
                      "your daily limit.")
     lines += [*_ticket_line(search), "",
-              "Want to add a comment for the admin to follow up?"]
+              "Want to add a note to the ticket?"
+              if search.user_id == admin_id
+              else "Want to add a comment for the admin to follow up?"]
     keyboard = [[InlineKeyboardButton(
         "💬 Add a comment",
         callback_data=f"{RESOLVE}:{search.ticket_id}:no")]]

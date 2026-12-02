@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import html
 import logging
-import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
@@ -46,7 +45,6 @@ from bot.callback_prefixes import (
     TICKET_CANCEL,
     TICKET_EPISODE,
     TICKET_EPISODE_PAGE,
-    SUBTITLE_CODE_PATTERN,
     TICKET_MEDIA,
     TICKET_RESEARCH_PARENT,
     TICKET_SEASON,
@@ -103,15 +101,11 @@ from bot.shared import (
     timeout_is_live,
 )
 from bot.plex_wait import PlexTarget, read_plex_target
-from bot.subtitle_fix import (CHOICE_NONE, CHOICE_SYNC, CHOICE_WRONG, FAILED,
-                              FIX_KIND_FOR_CHOICE, MAYBE, NOT_FOLLOWED_LINE,
-                              SUBTITLE_PICKER_MAX, Refusal, SubtitleFixError,
-                              _SUBTITLE_CODE, already_has_text,
-                              language_names, language_on_file,
-                              language_options, language_refusal,
-                              read_file_marker, read_subtitles, resolve_target,
-                              run_fix, started_text, timeout_minutes,
-                              timeout_minutes_text, watch_line)
+from bot.subtitle_fix import (CHOICE_NONE, CHOICE_SYNC, CHOICE_WRONG,
+                              FIX_KIND_FOR_CHOICE, NOT_FOLLOWED_LINE,
+                              PICKER_QUESTION, Refusal, language_buttons,
+                              language_options, language_refusal, run_fix,
+                              started_text, watch_line)
 from bot.tickets import describe_fix_target, run_arr_action
 from telegram.helpers import escape_markdown
 from const import (
@@ -1045,13 +1039,6 @@ async def ticket_confirm_autofix(update: Update, ctx: ContextTypes.DEFAULT_TYPE)
 # the subtitle service set up): what is wrong, then the language, then the
 # report is filed and the search starts (see bot/subtitle_fix.py).
 
-# The most languages the picker lists (two buttons a row), and the longest
-# language name a button shows before it is cut.
-SUBTITLE_LABEL_MAX = 30
-# The picker's question, by what the Reporter chose.
-_PICKER_QUESTION = {CHOICE_NONE: "Which language is missing?",
-                    CHOICE_WRONG: "Which language has the wrong subtitles?",
-                    CHOICE_SYNC: "Which language is out of sync?"}
 # What the "submitting" message says, by choice.
 _SUBMIT_TEXT = {
     CHOICE_NONE: "Submitting your report and starting the subtitle search...",
@@ -1080,15 +1067,6 @@ async def _offer_subtitle_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         reply_markup=InlineKeyboardMarkup(rows))
     record_btn(ctx.application, update.effective_user.id, sent)
     return PICK_SUBTITLE_FIX
-
-
-async def _subtitle_language_options(ctx, user_langs: list[str]
-                                     ) -> list[tuple[str, str]]:
-    """[(code2, name)] for the picker (see subtitle_fix.language_options) of
-    the title this report is about."""
-    return await language_options(
-        ctx.bot_data, ctx.user_data.get("media") or {},
-        ctx.user_data.get("season"), ctx.user_data.get("episode"), user_langs)
 
 
 async def ticket_subtitle_fix_offer(update: Update,
@@ -1129,7 +1107,10 @@ async def ticket_subtitle_fix_offer(update: Update,
         await _is_stale(update, ctx, version)
         return None
     if len(langs) == 1:
-        refusal = await _subtitle_refusal(ctx, choice, langs[0])
+        refusal = await language_refusal(
+            ctx.bot_data, ctx.user_data.get("media") or {},
+            ctx.user_data.get("season"), ctx.user_data.get("episode"),
+            choice, langs[0])
         if refusal is not None:
             return await _refuse_language(update, ctx, version, refusal,
                                           PICK_SUBTITLE_FIX)
@@ -1137,7 +1118,9 @@ async def ticket_subtitle_fix_offer(update: Update,
         return await _submit_ticket(update, ctx, autofix=True,
                                     before_edit=_SUBMIT_TEXT[choice])
     await q.edit_message_text("Looking up the subtitle languages...")
-    options = await _subtitle_language_options(ctx, langs)
+    options = await language_options(
+        ctx.bot_data, ctx.user_data.get("media") or {},
+        ctx.user_data.get("season"), ctx.user_data.get("episode"), langs)
     if _replaced(update, ctx):
         return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,
                                            ISSUE_OWNER_KEY)
@@ -1150,47 +1133,19 @@ async def ticket_subtitle_fix_offer(update: Update,
             before_edit="I couldn't load the subtitle languages, so I'm "
                         "sending your report to the Admin without a fix.")
     ctx.user_data["subtitle_offered"] = [code for code, _ in options]
-    buttons = [InlineKeyboardButton(
-        (name if len(name) <= SUBTITLE_LABEL_MAX
-         else name[:SUBTITLE_LABEL_MAX - 1] + "…"),
-        callback_data=f"{TICKET_SUBFIX_LANG}:{version}:{code}")
-        for code, name in options]
-    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    rows = language_buttons(
+        options, lambda code: f"{TICKET_SUBFIX_LANG}:{version}:{code}")
     rows.append([InlineKeyboardButton(
         "📨 Report to Admin",
         callback_data=f"{TICKET_SUBFIX_OFFER}:{version}:no")])
     sent = await q.edit_message_text(
-        _PICKER_QUESTION[choice], reply_markup=InlineKeyboardMarkup(rows))
+        PICKER_QUESTION[choice], reply_markup=InlineKeyboardMarkup(rows))
     record_btn(ctx.application, update.effective_user.id, sent)
     return PICK_SUBTITLE_LANG
 
 
-async def _name_if_on_file(ctx, code: str) -> Optional[str]:
-    """The language's name when the title's file already has a subtitle in
-    it (this fix is for a missing one), else None."""
-    if not await language_on_file(
-            ctx.bot_data, ctx.user_data.get("media") or {},
-            ctx.user_data.get("season"), ctx.user_data.get("episode"), code):
-        return None
-    names = await language_names(ctx.bot_data.get("bazarr")) or {}
-    return names.get(code, code)
-
-
-_Refusal = Refusal
-
-
-async def _subtitle_refusal(ctx, choice: str, code: str
-                            ) -> Optional[_Refusal]:
-    """None when the chosen fix can go ahead for `code` (see
-    subtitle_fix.language_refusal) on the title this report is about."""
-    return await language_refusal(
-        ctx.bot_data, ctx.user_data.get("media") or {},
-        ctx.user_data.get("season"), ctx.user_data.get("episode"), choice,
-        code)
-
-
 async def _refuse_language(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
-                           version: int, refusal: _Refusal, state: int) -> int:
+                           version: int, refusal: Refusal, state: int) -> int:
     """Tell the Reporter why the language cannot be fixed and offer Report to
     Admin (and No subtitles when it applies): no report is filed, nothing
     starts, no use is spent."""
@@ -1234,7 +1189,10 @@ async def ticket_subtitle_language(update: Update,
     choice = ctx.user_data.get("subtitle_choice")
     if choice not in FIX_KIND_FOR_CHOICE:
         choice = CHOICE_NONE
-    refusal = await _subtitle_refusal(ctx, choice, code)
+    refusal = await language_refusal(
+        ctx.bot_data, ctx.user_data.get("media") or {},
+        ctx.user_data.get("season"), ctx.user_data.get("episode"), choice,
+        code)
     if refusal is not None:
         await q.answer()
         return await _refuse_language(update, ctx, version, refusal,
@@ -1351,9 +1309,6 @@ class _SubtitleFixRun:
     pending_id: Optional[int] = None
 
 
-_subtitle_started_text = started_text
-
-
 async def _run_subtitle_fix(ctx, update: Update, created: CreatedIssue,
                             media: dict, season: Optional[int],
                             episode: Optional[int], language: str,
@@ -1361,7 +1316,7 @@ async def _run_subtitle_fix(ctx, update: Update, created: CreatedIssue,
                             choice: str = CHOICE_NONE) -> _SubtitleFixRun:
     """The Subtitle fix of a just-filed Ticket: the per-title lock, a daily
     use reserved in the same write as the count (`quota`, None when the
-    Reporter is not limited), the target resolved and one search started.
+    Reporter is not limited), and the fix started via run_fix.
     `choice` says which fix: No subtitles (a search), Wrong subtitles (a
     replace) or Out of sync (a sync). A Fix that did not start gives the use
     back. One that may have started (its answer was lost) keeps the use and is

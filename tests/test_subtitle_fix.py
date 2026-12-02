@@ -1669,7 +1669,7 @@ async def test_the_replace_and_sync_messages_never_name_a_service(
     for choice in sfx.FIX_KIND_FOR_CHOICE:
         for status, how in ((sfx.STARTED, ""), (sfx.STARTED, "blacklisted"),
                             (sfx.STARTED, "replaced"), (sfx.MAYBE, "")):
-            lines, note = ticket_flow._subtitle_started_text(
+            lines, note = sfx.started_text(
                 choice, sfx.StartOutcome(status, "maybe text", how=how),
                 "English")
             shown += [*lines, note]

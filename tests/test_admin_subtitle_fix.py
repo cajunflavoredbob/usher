@@ -7,14 +7,16 @@ from __future__ import annotations
 
 import pathlib
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot import subtitle_fix as sfx
-from bot.callback_prefixes import (ASK_ADMIN, TK_BACK, TK_FIX_SUB_LANG,
+from bot.callback_prefixes import (ASK_ADMIN, TK_BACK, TK_BACK_DM,
+                                   TK_BACK_LIST, TK_FIX_SUB_LANG,
                                    TK_FIX_SUB_REPLACE, TK_FIX_SUB_SEARCH,
-                                   TK_FIX_SUB_SYNC)
+                                   TK_FIX_SUB_SYNC, TK_OPEN)
 from bot.shared import media_action_key, try_begin_action
 from bot.tickets import tk_fix, tk_fix_subtitle_language, tk_fix_subtitles
 from bazarr import TitleNotSearchableError
@@ -94,7 +96,8 @@ async def test_a_subtitles_ticket_on_a_movie_with_bazarr_adds_the_three_subtitle
     edit = upd.callback_query.edits[-1]
     assert _flat(edit["reply_markup"]) == SUBTITLE_BUTTONS + OLD_BUTTONS
     assert "Search, Replace and Sync subtitles leave the video alone." in edit["text"]
-    assert "Only Redownload and Mark Failed delete the current file" in edit["text"]
+    assert ("Only Redownload and Mark Failed delete the current video file"
+            in edit["text"])
     assert "Both options" not in edit["text"]
 
 
@@ -393,7 +396,7 @@ async def test_only_the_admin_can_use_the_subtitle_actions(fresh_store,
     assert upd.callback_query.edits == []
 
 
-def test_the_subtitle_buttons_are_registered_with_the_admin_handlers():
+def test_app_py_registers_the_two_subtitle_handlers_for_the_button_patterns():
     src = (pathlib.Path(__file__).resolve().parent.parent
            / "bot" / "app.py").read_text(encoding="utf-8")
     assert "tk_fix_subtitles," in src and "tk_fix_subtitle_language," in src
@@ -415,7 +418,8 @@ async def test_the_poller_finishes_an_admin_search_on_its_card_with_a_comment_th
     poll.bot.edit_message_text.assert_awaited_once()
     assert poll.bot.edit_message_text.call_args.kwargs["message_id"] == CARD
     note = poll.bot_data["seerr"].add_issue_comment.call_args.args[1]
-    assert note.startswith("Subtitle fix requested by the Admin:")
+    assert note == ("Subtitle fix requested by the Admin: French subtitles "
+                    "were found and added. The video was not touched.")
     (dm,) = poll.bot.send_message.await_args_list
     data = [d for _, d in _flat(dm.kwargs["reply_markup"])]
     assert not any(d.startswith(ASK_ADMIN + ":") for d in data)
@@ -433,3 +437,191 @@ async def test_a_timed_out_admin_search_names_the_admin_in_its_comment_and_promi
     assert note.startswith("Subtitle fix requested by the Admin:")
     (dm,) = poll.bot.send_message.await_args_list
     assert "given back" not in dm.kwargs["text"]
+    assert await fresh_store.count_autofix_24h(ADMIN) == 1
+
+
+# --- the #101 fix round ----------------------------------------------------------
+
+
+def _opened_with(upd, *callbacks):
+    upd.callback_query.message.reply_markup = InlineKeyboardMarkup(
+        [[InlineKeyboardButton("x", callback_data=c) for c in callbacks]])
+    return upd
+
+
+@pytest.mark.parametrize("card, back", [
+    ((f"{TK_BACK_LIST}:5",), f"{TK_BACK_LIST}:5"),
+    ((f"{TK_OPEN}:5",), f"{TK_BACK_DM}:5"),
+    ((f"{TK_BACK}:5",), f"{TK_BACK}:5")])
+async def test_the_pickers_back_returns_to_where_the_card_was_opened_from(
+        fresh_store, card, back):
+    ctx = await _ctx(fresh_store)
+    upd = _opened_with(make_update(callback_data=f"{TK_FIX_SUB_SEARCH}:5",
+                                   user_id=ADMIN), *card)
+    await tk_fix_subtitles(upd, ctx)
+    assert _flat(upd.callback_query.edits[-1]["reply_markup"])[-1] == (
+        "⬅️ Back", back)
+
+
+async def test_a_failed_read_while_drawing_the_fix_menu_does_not_hide_the_subtitle_actions(
+        fresh_store):
+    ctx = await _ctx(fresh_store)
+    with patch("bot.tickets.describe_fix_target",
+               AsyncMock(side_effect=RuntimeError("read failed"))):
+        upd = await _tap(tk_fix, ctx, "tkf:5")
+    edit = upd.callback_query.edits[-1]
+    assert _flat(edit["reply_markup"]) == SUBTITLE_BUTTONS + OLD_BUTTONS
+    assert "Couldn't check which file this is." in edit["text"]
+
+
+async def test_a_fix_that_raises_after_its_use_was_logged_gives_the_use_back(
+        fresh_store):
+    ctx = await _ctx(fresh_store, languages=["fr"])
+    with patch("bot.tickets.run_fix",
+               AsyncMock(side_effect=RuntimeError("boom"))):
+        upd = await _tap(tk_fix_subtitles, ctx, f"{TK_FIX_SUB_SEARCH}:5")
+    assert upd.callback_query.edits[-1]["text"].startswith(
+        "⚠️ Search subtitles for #5 didn't run: ")
+    assert await fresh_store.count_autofix_24h(ADMIN) == 0
+    assert await fresh_store.recent_fix_event("movie", 600) is None
+
+
+async def test_a_reporters_only_language_the_picker_would_not_list_falls_back_to_the_picker(
+        fresh_store):
+    ctx = await _ctx(fresh_store)
+    with patch("bot.tickets._reporter_subtitle_languages",
+               AsyncMock(return_value=["not a code"])):
+        upd = await _tap(tk_fix_subtitles, ctx, f"{TK_FIX_SUB_SEARCH}:5")
+    edit = upd.callback_query.edits[-1]
+    assert edit["text"].endswith("Which language is missing?")
+    assert ctx.bot_data["bazarr"].movie_searches == []
+    assert await fresh_store.recent_fix_event("movie", 600) is None
+
+
+@pytest.mark.parametrize("kw, gone, text", [
+    ({}, "radarr", "Radarr: not configured."),
+    ({"media_type": "tv", "season": 1, "episode": 2}, "sonarr",
+     "Sonarr: not configured.")])
+async def test_a_stale_button_for_a_title_whose_download_system_is_not_connected_starts_nothing(
+        fresh_store, kw, gone, text):
+    ctx = await _ctx(fresh_store, languages=["fr"], **kw)
+    ctx.bot_data[gone] = None
+    upd = await _tap(tk_fix_subtitles, ctx, f"{TK_FIX_SUB_SEARCH}:5")
+    assert upd.callback_query.edits[-1]["text"] == text
+    assert ctx.bot_data["bazarr"].calls == []
+    assert await fresh_store.count_autofix_24h(ADMIN) == 0
+
+
+async def test_a_timed_out_admin_search_asks_for_a_note_not_a_comment_for_the_admin_to_follow_up(
+        fresh_store, tmp_db_path):
+    ctx = await _ctx(fresh_store, languages=["fr"])
+    await _tap(tk_fix_subtitles, ctx, f"{TK_FIX_SUB_SEARCH}:5")
+    (row,) = await fresh_store.list_pending_subtitle_searches()
+    _expire(tmp_db_path, row.id)
+    poll = _poll_ctx(fresh_store, ctx.bot_data["bazarr"])
+    await sfx.poll_subtitle_searches(poll)
+    (dm,) = poll.bot.send_message.await_args_list
+    assert "for the admin to follow up" not in dm.kwargs["text"]
+    assert dm.kwargs["text"].endswith("Want to add a note to the ticket?")
+
+
+async def test_a_ticket_that_cannot_be_read_offers_try_again_on_a_list_card(
+        fresh_store):
+    ctx = await _ctx(fresh_store, languages=["fr"])
+    ctx.bot_data["seerr"].get_issue.side_effect = RuntimeError("down")
+    upd = _opened_with(make_update(callback_data=f"{TK_FIX_SUB_SEARCH}:5",
+                                   user_id=ADMIN), f"{TK_BACK_LIST}:5")
+    await tk_fix_subtitles(upd, ctx)
+    edit = upd.callback_query.edits[-1]
+    assert [d for _, d in _flat(edit["reply_markup"])] == [
+        f"{TK_FIX_SUB_SEARCH}:5", f"{TK_BACK_LIST}:5"]
+    assert ctx.bot_data["bazarr"].movie_searches == []
+
+
+async def test_with_no_language_to_list_the_admin_is_told_and_can_try_again_from_the_list(
+        fresh_store):
+    ctx = await _ctx(fresh_store)
+    ctx.bot_data["bazarr"].languages.clear()
+    upd = _opened_with(make_update(callback_data=f"{TK_FIX_SUB_SYNC}:5",
+                                   user_id=ADMIN), f"{TK_BACK_LIST}:5")
+    await tk_fix_subtitles(upd, ctx)
+    edit = upd.callback_query.edits[-1]
+    assert edit["text"] == "I couldn't load the subtitle languages for #5."
+    assert [d for _, d in _flat(edit["reply_markup"])] == [
+        f"{TK_FIX_SUB_SYNC}:5", f"{TK_BACK_LIST}:5"]
+
+
+async def test_a_language_tap_with_an_unknown_choice_does_nothing(fresh_store):
+    ctx = await _ctx(fresh_store)
+    upd = await _tap(tk_fix_subtitle_language, ctx, f"{TK_FIX_SUB_LANG}:5:zap:en")
+    assert upd.callback_query.edits == []
+    assert ctx.bot_data["bazarr"].calls == []
+
+
+async def test_a_fix_that_raises_deletes_the_card_and_offers_try_again_on_a_list_card(
+        fresh_store):
+    ctx = await _ctx(fresh_store, languages=["fr"])
+    upd = _opened_with(make_update(callback_data=f"{TK_FIX_SUB_SEARCH}:5",
+                                   user_id=ADMIN), f"{TK_BACK_LIST}:5")
+    with patch("bot.tickets.run_fix",
+               AsyncMock(side_effect=RuntimeError("boom"))):
+        await tk_fix_subtitles(upd, ctx)
+    ctx.bot.delete_message.assert_awaited_once()
+    assert [d for _, d in _flat(upd.callback_query.edits[-1]["reply_markup"])
+            ] == [f"{TK_FIX_SUB_SEARCH}:5", f"{TK_BACK_LIST}:5"]
+
+
+async def test_a_fix_the_service_cannot_take_offers_try_again_on_a_list_card(
+        fresh_store):
+    ctx = await _ctx(fresh_store, languages=["fr"])
+    ctx.bot_data["bazarr"].search_error = TitleNotSearchableError("no profile")
+    upd = _opened_with(make_update(callback_data=f"{TK_FIX_SUB_SEARCH}:5",
+                                   user_id=ADMIN), f"{TK_BACK_LIST}:5")
+    await tk_fix_subtitles(upd, ctx)
+    assert [d for _, d in _flat(upd.callback_query.edits[-1]["reply_markup"])
+            ] == [f"{TK_FIX_SUB_SEARCH}:5", f"{TK_BACK_LIST}:5"]
+
+
+async def test_a_refusal_on_a_list_card_goes_back_to_the_ticket_with_its_list_row(
+        fresh_store):
+    ctx = await _ctx(fresh_store, languages=["en"])
+    ctx.bot_data["bazarr"].movie_subs[60] = (1, [sub("en")])
+    upd = _opened_with(make_update(callback_data=f"{TK_FIX_SUB_SEARCH}:5",
+                                   user_id=ADMIN), f"{TK_BACK_LIST}:5")
+    await tk_fix_subtitles(upd, ctx)
+    assert _flat(upd.callback_query.edits[-1]["reply_markup"]) == [
+        ("⬅️ Ticket", f"{TK_BACK_LIST}:5")]
+
+
+async def test_a_fix_whose_poll_row_cannot_be_saved_says_it_cannot_be_followed(
+        fresh_store):
+    ctx = await _ctx(fresh_store, languages=["fr"])
+    with patch.object(fresh_store, "add_pending_subtitle_search",
+                      AsyncMock(side_effect=RuntimeError("db"))):
+        await _tap(tk_fix_subtitles, ctx, f"{TK_FIX_SUB_SEARCH}:5")
+    final = _card_texts(ctx)[-1]
+    assert sfx.NOT_FOLLOWED_LINE in final
+    assert "I'll DM you" not in final
+    assert ctx.bot_data["bazarr"].movie_searches == [(60, "fr", 1)]
+
+
+async def test_the_picker_lists_at_most_thirty_languages(fresh_store):
+    ctx = await _ctx(fresh_store)
+    ctx.bot_data["bazarr"].languages[:] = [
+        {"code2": f"a{i:02d}", "name": f"Lang {i:02d}", "enabled": True}
+        for i in range(35)]
+    upd = await _tap(tk_fix_subtitles, ctx, f"{TK_FIX_SUB_SEARCH}:5")
+    langs = [d for _, d in _flat(upd.callback_query.edits[-1]["reply_markup"])
+             if d.startswith(TK_FIX_SUB_LANG)]
+    assert len(langs) == sfx.SUBTITLE_PICKER_MAX == 30
+
+
+def test_language_buttons_cut_a_long_name_and_put_two_on_a_row():
+    exact = "x" * sfx.SUBTITLE_LABEL_MAX
+    long = "y" * (sfx.SUBTITLE_LABEL_MAX + 1)
+    rows = sfx.language_buttons(
+        [("aa", exact), ("bb", long), ("cc", "Short")], lambda c: f"cb:{c}")
+    assert [[b.text for b in row] for row in rows] == [
+        [exact, "y" * (sfx.SUBTITLE_LABEL_MAX - 1) + "…"], ["Short"]]
+    assert [[b.callback_data for b in row] for row in rows] == [
+        ["cb:aa", "cb:bb"], ["cb:cc"]]
