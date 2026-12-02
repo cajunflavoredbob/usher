@@ -17,6 +17,7 @@ Routes (auth middleware covers everything except setup/login):
   POST     /admin/test/{telegram|seerr|radarr|sonarr|bazarr|sabnzbd|tautulli|plex
            |webhook}
                              -- connection tests (JSON)
+  POST     /admin/test/all   -- Test every set-up connection at once (JSON)
   GET      /admin/seerr/newplex-warning          -- banner state (JSON)
   POST     /admin/seerr/newplex-warning/dismiss
   POST     /admin/password   -- change admin password
@@ -635,6 +636,15 @@ button.secondary:hover { background: var(--btn-2-hover); }
 .test-overlay.show { animation: test-fade 5s ease-out forwards; }
 @keyframes test-fade { 0%, 80% { opacity: 1; } 100% { opacity: 0; visibility: hidden; } }
 .test-detail { font-size: 13px; color: var(--muted); }
+.test-all { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+            margin: 8px 0 16px; }
+.test-all button { margin-top: 0; }
+.test-all-results { list-style: none; padding: 0; margin: 0 0 20px;
+                    font-size: 14px; }
+.test-all-results li { padding: 4px 0; overflow-wrap: anywhere; }
+.test-all-pass { color: var(--green); }
+.test-all-fail { color: var(--red); }
+.test-all-skip { color: var(--muted); }
 .copied-note { font-size: 13px; color: var(--green); opacity: 0; transition: opacity .2s; }
 .copied-note.show { opacity: 1; }
 
@@ -706,7 +716,7 @@ SCRIPT = """
     btn.appendChild(ov);
     if (fade) setTimeout(function () { if (ov.parentNode) ov.remove(); }, 5000);
   }
-  document.querySelectorAll('.test-btn').forEach(function (btn) {
+  document.querySelectorAll('.test-btn[data-test]').forEach(function (btn) {
     btn.addEventListener('click', async function () {
       var which = btn.dataset.test;
       var form = document.getElementById(btn.dataset.form);
@@ -727,6 +737,52 @@ SCRIPT = """
         btn.disabled = false;
       }
     });
+  });
+  // Test all (overview): one POST runs every set-up connection's Test at
+  // once; list each result and refresh each Connections row's status.
+  var testAll = document.getElementById('test-all');
+  if (testAll) testAll.addEventListener('click', async function () {
+    var list = document.getElementById('test-all-results');
+    testAll.disabled = true;
+    showResult(testAll, null, false);
+    list.hidden = true;
+    list.textContent = '';
+    try {
+      var resp = await fetch('/admin/test/all', { method: 'POST',
+        body: new FormData(document.getElementById('test-all-form')) });
+      var data = await resp.json();
+      if (!data.results) {
+        var err = new Error('no results');
+        err.reason = data.detail;
+        throw err;
+      }
+      var allOk = true;
+      data.results.forEach(function (r) {
+        var li = document.createElement('li');
+        var word = document.createElement('b');
+        word.className = r.ok === null ? 'test-all-skip' : (r.ok ? 'test-all-pass' : 'test-all-fail');
+        word.textContent = r.ok === null ? 'Skipped' : (r.ok ? 'PASS' : 'FAIL');
+        li.appendChild(word);
+        li.appendChild(document.createTextNode(' ' + r.title + ': ' + r.detail));
+        list.appendChild(li);
+        if (r.ok === false) allOk = false;
+        var row = document.querySelector('a.row[href="/admin/' + r.key + '"] .row-status');
+        if (row && r.status_html) row.outerHTML = r.status_html;
+      });
+      var banners = document.getElementById('failure-banners');
+      if (banners && typeof data.banners_html === 'string')
+        banners.innerHTML = data.banners_html;
+      list.hidden = false;
+      showResult(testAll, allOk, true);
+    } catch (e) {
+      showResult(testAll, false, true);
+      var li = document.createElement('li');
+      li.textContent = (e && e.reason) || 'Request failed.';
+      list.appendChild(li);
+      list.hidden = false;
+    } finally {
+      testAll.disabled = false;
+    }
   });
   var show = document.getElementById('wh-show');
   if (show) show.addEventListener('click', function () {
@@ -1712,7 +1768,12 @@ def _overview_page(s: Settings, *, csrf_token: str = "") -> str:
     return _page("Settings", f"""
 <h1>Settings</h1>
 <p class="lede">Choose anything to change it. Each page has its own Test and Save.</p>
-{_failure_banners(s)}
+<div id="failure-banners">{_failure_banners(s)}</div>
+<form id="test-all-form" class="test-all">{_csrf_input(csrf_token)}
+  <button type="button" id="test-all" class="test-btn">Test all</button>
+  <span class="test-detail">Tests every connection that is set up, at the same time.</span>
+</form>
+<ul id="test-all-results" class="test-all-results" aria-live="polite" hidden></ul>
 {"".join(sections)}
 """, header_actions=_topbar(_csrf_input(csrf_token)))
 
@@ -3492,6 +3553,54 @@ async def test_webhook(request: web.Request) -> web.Response:
         return _test_json(False, user_friendly_message(exc, admin=True))
 
 
+async def _ping_guarded(key: str, url: str, secret: str) -> tuple[bool, str]:
+    """_ping_connection for Test all: a saved URL that is not valid fails with
+    the single Test's words, and it never raises, so one broken Test cannot
+    take the others' results with it."""
+    if (url_err := validate_public_url(url)):
+        return False, url_err
+    try:
+        return await _ping_connection(key, url, secret)
+    except Exception as exc:
+        logger.warning("Test all: %s failed: %s", key, type(exc).__name__)
+        return False, f"The Test failed ({type(exc).__name__})."
+
+
+async def test_all(request: web.Request) -> web.Response:
+    """The overview's Test all: run the Test of every set-up connection at
+    the same time, with the saved URL and key (each stops at its own
+    deadline in _ping_connection), remember each result, and answer with one entry per
+    connection in the overview's order. A connection with no URL or no key
+    is not tested and says so."""
+    form = await request.post()
+    guard = await _test_csrf_guard(request, form)
+    if guard is not None:
+        return guard
+    store: SettingsStore = request.app["settings_store"]
+    pairs = {key: _connection_pair(store.settings, key)
+             for key in conn_status.CONNECTIONS}
+    # The same "set up" as the overview row (_connection_status).
+    ready = [key for key, (url, secret) in pairs.items() if url and secret]
+    outcomes = dict(zip(ready, await asyncio.gather(
+        *(_ping_guarded(key, *pairs[key]) for key in ready))))
+    before = store.settings.test_results
+    for key, (ok, detail) in outcomes.items():
+        await _record_test(store, key, *pairs[key], ok, detail, persist=False)
+    if store.settings.test_results is not before:
+        await store.save_async()
+    s = store.settings
+    results = []
+    for key in conn_status.CONNECTIONS:
+        ok, detail = outcomes.get(key, (None, "Not set up."))
+        results.append({
+            "key": key, "title": TOPIC_BY_KEY[key].title, "ok": ok,
+            "detail": detail,
+            "status_html": _status_html(_topic_status(key, s)),
+        })
+    return web.json_response({"ok": True, "results": results,
+                              "banners_html": _failure_banners(s)})
+
+
 def _self_test_host(request: web.Request) -> str:
     """The server-side address of this connection, as a URL host."""
     sockname = None
@@ -3689,6 +3798,7 @@ def attach_webui(
     app.router.add_post("/admin/sabnzbd", sabnzbd_post)
     app.router.add_post("/admin/tautulli", tautulli_post)
     app.router.add_post("/admin/plex", plex_post)
+    app.router.add_post("/admin/test/all", test_all)
     app.router.add_post("/admin/test/telegram", test_telegram)
     app.router.add_post("/admin/test/seerr", test_seerr)
     app.router.add_post("/admin/test/radarr", test_radarr)
