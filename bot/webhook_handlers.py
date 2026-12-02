@@ -2,6 +2,7 @@
 ISSUE_RESOLVED, ISSUE_CREATED) and the request lifecycle (MEDIA_*)."""
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 from typing import Optional
@@ -15,6 +16,7 @@ from store import AUTO_CLOSE_NOTE_PREFIX, UserStore
 from bot.auto_retry import enqueue_failed_request, wait_words
 from bot.callback_prefixes import TK_OPEN, TK_REPLY
 from bot.follows import notice_markup
+from bot.file_languages import ticket_languages_line
 from bot.playback import playback_lines
 from bot.request_admin import admin_request_kb, seerr_link
 from bot.shared import (
@@ -385,15 +387,22 @@ async def handle_seerr_reported(app: Application, payload: dict) -> None:
         f"<b>Reported by:</b> {safe_reporter}",
         "<b>Status:</b> Open",
     ]
-    # Admin-only: how the Reporter last played this title (Tautulli).
-    if app.bot_data.get("tautulli") is not None and seerr is not None:
+    # Admin-only: the file's languages (Radarr, Sonarr, the subtitle service)
+    # and how the Reporter last played this title (Tautulli).
+    if seerr is not None and any(
+            app.bot_data.get(k) is not None
+            for k in ("tautulli", "radarr", "sonarr")):
         try:
             issue = await seerr.get_issue(ticket_id)
         except Exception:
             logger.debug("Ticket #%d playback lookup: get_issue failed",
                          ticket_id, exc_info=True)
         else:
-            lines += await playback_lines(app.bot_data, issue)
+            # Neither lookup raises, and both are time-limited.
+            playback, languages = await asyncio.gather(
+                playback_lines(app.bot_data, issue),
+                ticket_languages_line(app.bot_data, issue))
+            lines += languages + playback
     lines += [
         "",
         "<b>Description:</b>",

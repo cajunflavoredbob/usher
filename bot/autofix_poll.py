@@ -11,6 +11,7 @@ from __future__ import annotations
 import html
 import json
 import logging
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -28,12 +29,13 @@ from store import UserStore
 from bot.ask_admin import (ask_admin_button, mark_failed_button,
                            release_description)
 from bot.callback_prefixes import RESOLVE
+from bot.file_languages import language_gap
 from bot.plex_wait import plex_lists_new_files, read_plex_target
 from bot.progress_card import (maybe_bump_priority, refresh_arr_downloads,
                                resolve_progress_line)
 from bot.stuck_downloads import card_state
-from bot.shared import (end_action, media_action_key, record_btn,
-                        try_begin_action)
+from bot.shared import (ISSUE_TYPE_SUBTITLES, end_action, media_action_key,
+                        record_btn, try_begin_action)
 from bot.tickets import (enqueue_fix_completion, resolve_fix_context,
                          run_arr_action)
 from const import AUTOFIX_TIMEOUT_HOURS
@@ -125,7 +127,9 @@ async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                     waiting_on_plex = not done
                 if done:
                     await store.mark_autofix_status(fix.id, OUTCOME_COMPLETE)
-                    repeat = await _detect_repeat(fix, radarr, sonarr)
+                    repeat = _combine(
+                        await _detect_repeat(fix, radarr, sonarr),
+                        await _detect_language_gap(ctx, store, fix))
                     refunded = False
                     if repeat is not None:
                         # The Admin's own Fixes are never refunded (they
@@ -241,6 +245,49 @@ async def _detect_repeat(fix, radarr, sonarr) -> Optional[ReleaseFingerprint]:
     return None
 
 
+@dataclass(frozen=True)
+class Repeat:
+    """Why a finished Fix counts as a Repeat: `release` is the fingerprint of a
+    replacement that looks like the same release; `language` is a phrase such as
+    "no English audio" when the new file looks like it still lacks the wanted
+    language. At least one is set."""
+    release: Optional[ReleaseFingerprint] = None
+    language: str = ""
+
+
+def _repeat_of(repeat) -> Repeat:
+    """A Repeat for either a Repeat or a bare ReleaseFingerprint (a
+    same-release repeat)."""
+    return repeat if isinstance(repeat, Repeat) else Repeat(release=repeat)
+
+
+def _combine(release: Optional[ReleaseFingerprint],
+             language: str) -> Optional[Repeat]:
+    """The Repeat for a same-release finding and a language finding; None
+    when there is neither."""
+    if release is None and not language:
+        return None
+    return Repeat(release=release, language=language)
+
+
+async def _detect_language_gap(ctx, store: UserStore, fix) -> str:
+    """The phrase for what the new file still lacks ("no English audio"), or
+    "" when the Ticket is not an Audio or Subtitles Ticket, nothing is lacking
+    or that cannot be told. For a Subtitles Ticket the wanted languages are the
+    Reporter's Subtitle languages as they are now. Never raises, and no
+    longer than file_languages.GAP_TIMEOUT_S plus the one database read."""
+    wanted: list[str] = []
+    if (fix.issue_type == ISSUE_TYPE_SUBTITLES
+            and fix.reporter_telegram_id is not None):
+        try:
+            wanted = await store.list_subtitle_languages(
+                fix.reporter_telegram_id)
+        except Exception:
+            logger.exception("couldn't read the Subtitle languages for fix %d",
+                             fix.id)
+    return await language_gap(ctx.bot_data, fix, wanted)
+
+
 async def _record_repeat(store: UserStore, fix, *, refund: bool) -> bool:
     """Record the repeat outcome on the Fix's event (and the refund when
     `refund`). Returns whether the use was really given back. The completion
@@ -255,7 +302,7 @@ async def _record_repeat(store: UserStore, fix, *, refund: bool) -> bool:
 
 
 async def _blocklist_on_repeat(ctx, store: UserStore, fix,
-                               repeat: ReleaseFingerprint) -> bool:
+                               repeat: Repeat) -> bool:
     """With the "Auto-fix blocklists on a repeat" switch on, run Mark Failed
     once for a Reporter's repeat: the same workflow and per-title
     serialization as an Admin's Mark Failed, enqueued as a new Fix row marked
@@ -331,7 +378,7 @@ async def _blocklist_on_repeat(ctx, store: UserStore, fix,
         return False
 
 
-async def _notify_admin_skipped(ctx, fix, repeat: ReleaseFingerprint,
+async def _notify_admin_skipped(ctx, fix, repeat: Repeat,
                                 reason: str) -> None:
     """Tell the Admin the switch did not act on a Reporter's repeat. Never
     raises: a failed send must not stop the Reporter's completion DM."""
@@ -339,8 +386,7 @@ async def _notify_admin_skipped(ctx, fix, repeat: ReleaseFingerprint,
         lines = [
             f"⚠️ Auto-fix could not blocklist a repeat on its own: "
             f"<b>{html.escape(fix.label)}</b>",
-            f"A Reporter's Auto-fix brought back the same release: "
-            f"{html.escape(release_description(repeat))}.",
+            f"A Reporter's Auto-fix brought back {html.escape(_admin_what(repeat))}.",
             f"Why: {html.escape(reason)}",
             *_ticket_line(fix),
             "Use Mark Failed from the Ticket if you want it blocklisted.",
@@ -352,12 +398,11 @@ async def _notify_admin_skipped(ctx, fix, repeat: ReleaseFingerprint,
                          fix.id, exc_info=exc)
 
 
-async def _notify_admin_blocklisted(ctx, fix, repeat: ReleaseFingerprint,
+async def _notify_admin_blocklisted(ctx, fix, repeat: Repeat,
                                     message: str) -> None:
     lines = [
         f"🚫 Auto-fix blocklisted a release on its own: <b>{html.escape(fix.label)}</b>",
-        f"A Reporter's Auto-fix brought back the same release: "
-        f"{html.escape(release_description(repeat))}.",
+        f"A Reporter's Auto-fix brought back {html.escape(_admin_what(repeat))}.",
         html.escape(message),
         *_ticket_line(fix),
         "If it was a good release, remove it from the blocklist in Sonarr or Radarr.",
@@ -377,12 +422,32 @@ def _limit_enforced(ctx) -> bool:
     return not getattr(cfg, "daily_autofix_unlimited", False)
 
 
-def _repeat_sentence(after: ReleaseFingerprint) -> str:
-    """The repeat line, naming the group and quality when known."""
-    known = [x for x in (after.group, after.quality) if x]
+def _repeat_sentence(repeat) -> str:
+    """The repeat line for a Repeat (or a bare fingerprint), worded as a hint:
+    for a same-release repeat it names the group and quality when known; for a
+    language repeat it names what the new file looks like it still lacks."""
+    r = _repeat_of(repeat)
+    if r.release is None:
+        return (f"Replacement looks like it still has {html.escape(r.language)}, "
+                "so it may not have fixed the problem.")
+    known = [x for x in (r.release.group, r.release.quality) if x]
     named = f" ({html.escape(', '.join(known))})" if known else ""
-    return (f"Replacement looks like the same release{named} "
-            "and probably didn't fix the problem.")
+    sentence = (f"Replacement looks like the same release{named} "
+                "and probably didn't fix the problem.")
+    if r.language:
+        sentence += f" It also looks like it still has {html.escape(r.language)}."
+    return sentence
+
+
+def _admin_what(repeat) -> str:
+    """What a Reporter's repeat brought back, for the Admin's DMs."""
+    r = _repeat_of(repeat)
+    if r.release is None:
+        return f"a file that looks like it still has {r.language}"
+    what = f"the same release: {release_description(r.release)}"
+    if r.language:
+        what += f", and it looks like it still has {r.language}"
+    return what
 
 
 async def _paint_progress(ctx: ContextTypes.DEFAULT_TYPE, store: UserStore,
@@ -487,7 +552,7 @@ async def _notify_media_gone(ctx: ContextTypes.DEFAULT_TYPE, fix) -> None:
 
 
 async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
-                           repeat: Optional[ReleaseFingerprint] = None,
+                           repeat: Optional[Repeat] = None,
                            refunded: bool = False,
                            retrying: bool = False) -> None:
     if repeat is not None:

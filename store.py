@@ -306,6 +306,11 @@ class PendingAutofix:
     plex_scan_asked: int = 0            # 1 = Plex was asked to scan once
     plex_file_since: str = ""           # UTC time the download system first had
                                         # every tracked file ("" = not yet)
+    issue_type: int = 0                 # the Ticket's Issue type (Seerr's
+                                        # number; 0 = unknown, no language check)
+    reporter_telegram_id: Optional[int] = None  # the Ticket's Reporter when they
+                                        # are a Linked user (their Subtitle
+                                        # languages are read at completion)
 
     async def is_complete(self, radarr, sonarr) -> tuple[bool, str]:
         """Returns (done, extra_suffix). Polymorphic dispatch over media_type
@@ -477,7 +482,9 @@ class UserStore:
                     plex_section TEXT NOT NULL DEFAULT '',
                     plex_folder TEXT NOT NULL DEFAULT '',
                     plex_scan_asked INTEGER NOT NULL DEFAULT 0,
-                    plex_file_since TEXT NOT NULL DEFAULT ''
+                    plex_file_since TEXT NOT NULL DEFAULT '',
+                    issue_type INTEGER NOT NULL DEFAULT 0,
+                    reporter_telegram_id INTEGER
                 )
                 """
             )
@@ -896,6 +903,11 @@ class UserStore:
             ("plex_folder",          "ALTER TABLE pending_autofixes ADD COLUMN plex_folder TEXT NOT NULL DEFAULT ''"),
             ("plex_scan_asked",      "ALTER TABLE pending_autofixes ADD COLUMN plex_scan_asked INTEGER NOT NULL DEFAULT 0"),
             ("plex_file_since",      "ALTER TABLE pending_autofixes ADD COLUMN plex_file_since TEXT NOT NULL DEFAULT ''"),
+            # The Ticket's Issue type and the Reporter's Telegram id, for the
+            # language check on a finished Fix. Old rows read as 0 / NULL (no
+            # check).
+            ("issue_type",           "ALTER TABLE pending_autofixes ADD COLUMN issue_type INTEGER NOT NULL DEFAULT 0"),
+            ("reporter_telegram_id", "ALTER TABLE pending_autofixes ADD COLUMN reporter_telegram_id INTEGER"),
         ],
     }
 
@@ -2158,8 +2170,12 @@ class UserStore:
         plex_rating_key: str = "",
         plex_section: str = "",
         plex_folder: str = "",
+        issue_type: int = 0,
+        reporter_telegram_id: Optional[int] = None,
     ) -> int:
-        """event_id: the autofix_events row this Fix logged; it is tied to
+        """issue_type and reporter_telegram_id: what the language check on the
+        finished Fix needs (see bot/file_languages.py).
+        event_id: the autofix_events row this Fix logged; it is tied to
         the new pending row so the poller can record the outcome on it.
         auto_blocklisted: the bot's own Mark Failed after a repeat (the
         blocklist-on-repeat switch); a row so marked never triggers it."""
@@ -2175,8 +2191,9 @@ class UserStore:
                         expected_episode_ids, label, issue_id, issue_url,
                         message_id, action_name, before_fingerprint, auto_blocklisted,
                         plex_wait, plex_rating_key, plex_section, plex_folder,
+                        issue_type, reporter_telegram_id,
                         timeout_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', ?))
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', ?))
                     """,
                     (
                         chat_id, user_id, media_type,
@@ -2186,6 +2203,7 @@ class UserStore:
                         1 if auto_blocklisted else 0,
                         1 if plex_wait else 0, plex_rating_key or "",
                         plex_section or "", plex_folder or "",
+                        issue_type, reporter_telegram_id,
                         f"+{timeout_hours} hours",
                     ),
                 )
@@ -2205,7 +2223,7 @@ class UserStore:
                            bumped, reply_markup, action_name, before_fingerprint,
                            auto_blocklisted, plex_wait, plex_rating_key,
                            plex_section, plex_folder, plex_scan_asked,
-                           plex_file_since"""
+                           plex_file_since, issue_type, reporter_telegram_id"""
 
     @staticmethod
     def _pending_from_row(r) -> PendingAutofix:
@@ -2228,6 +2246,7 @@ class UserStore:
             plex_wait=r[21] or 0, plex_rating_key=r[22] or "",
             plex_section=r[23] or "", plex_folder=r[24] or "",
             plex_scan_asked=r[25] or 0, plex_file_since=r[26] or "",
+            issue_type=r[27] or 0, reporter_telegram_id=r[28],
         )
 
     async def list_pending_autofixes(self) -> list[PendingAutofix]:

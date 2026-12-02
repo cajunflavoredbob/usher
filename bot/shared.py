@@ -99,6 +99,8 @@ ISSUE_TYPES: Final = {
 }
 
 AUTOFIX_ELIGIBLE_TYPES = {1, 2, 3}
+# The Issue type of an Audio Ticket.
+ISSUE_TYPE_AUDIO: Final = 2
 # The Issue type of a Subtitles Ticket.
 ISSUE_TYPE_SUBTITLES: Final = 3
 

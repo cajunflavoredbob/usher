@@ -1567,6 +1567,8 @@ async def _submit_ticket_inner(
                                 "ticket_url": created.url,
                                 "before_fingerprint": result.before,
                                 "event_id": event_id,
+                                "issue_type": issue_type,
+                                "reporter_telegram_id": update.effective_user.id,
                                 **plex_target.as_kwargs(),
                             }
                             if media["type"] == "movie":

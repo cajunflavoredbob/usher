@@ -9,6 +9,7 @@ import httpx
 
 from fix_result import (FixResult, file_name_of, file_size_of, ReleaseFingerprint, build_fingerprint,
                         find_grab_for_import, parse_queue_records)
+from media_languages import FileLanguages, from_file_record
 from http_util import (APIError, execute, json_or_raise,
                        user_friendly_message)
 
@@ -164,6 +165,18 @@ class RadarrClient:
         mf = movie.get("movieFile")
         name = file_name_of(mf)
         return (name, file_size_of(mf)) if name else None
+
+    async def read_languages(self, movie_id: int) -> FileLanguages:
+        """The audio and built-in subtitle languages of the movie's file now
+        on disk and the movie's original language (GET /movie/{id}: the file's
+        `movieFile.mediaInfo` and the movie's `originalLanguage`). Empty
+        languages when there is no file; raises APIError when Radarr can't be
+        read."""
+        r = await execute(self._client, "GET", f"/movie/{movie_id}",
+                          service=_SERVICE)
+        movie = json_or_raise(r, service=_SERVICE, what="movie detail")
+        return from_file_record(movie.get("movieFile"),
+                                movie.get("originalLanguage"))
 
     async def _file_is_gone(self, exc: APIError, has_file) -> bool:
         """After a failed delete: True when a re-fetch shows the file is

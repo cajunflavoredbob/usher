@@ -9,6 +9,7 @@ import httpx
 
 from fix_result import (FixResult, file_name_of, file_size_of, ReleaseFingerprint, build_fingerprint,
                         find_grab_for_import, parse_queue_records)
+from media_languages import FileLanguages, from_file_record
 from http_util import (APIError, NotFoundAPIError, execute, json_or_raise,
                        user_friendly_message)
 
@@ -180,6 +181,36 @@ class SonarrClient:
         r = await execute(self._client, "GET", f"/episodefile/{episode_file_id}",
                           service=_SERVICE)
         return json_or_raise(r, service=_SERVICE, what="episode file")
+
+    async def read_languages(self, episode_id: int, *,
+                             with_original: bool = True) -> FileLanguages:
+        """The audio and built-in subtitle languages of the episode's file now
+        on disk (GET /episode/{id}, then the file's `mediaInfo` from
+        GET /episodefile/{id}) and, when `with_original`, the show's original
+        language (GET /series/{id}, `originalLanguage`; None when Sonarr's
+        version does not send it or that read fails). Empty languages when
+        there is no file; raises APIError when the episode or its file can't
+        be read."""
+        r = await execute(self._client, "GET", f"/episode/{episode_id}",
+                          service=_SERVICE)
+        episode = json_or_raise(r, service=_SERVICE, what="episode detail")
+        file_id = episode.get("episodeFileId") if episode.get("hasFile") else None
+        if not file_id:
+            return FileLanguages()
+        record = await self._episode_file(file_id)
+        original = None
+        series_id = episode.get("seriesId")
+        if with_original and series_id:
+            try:
+                r = await execute(self._client, "GET", f"/series/{series_id}",
+                                  service=_SERVICE)
+                original = json_or_raise(
+                    r, service=_SERVICE, what="series detail"
+                ).get("originalLanguage")
+            except APIError:
+                logger.info("%s: couldn't read the show's original language",
+                            _SERVICE, exc_info=True)
+        return from_file_record(record, original)
 
     async def read_fingerprint(self, episode_id: int) -> ReleaseFingerprint:
         """Fingerprint of the episode's file now on disk (the poller reads it

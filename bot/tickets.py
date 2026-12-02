@@ -46,6 +46,7 @@ from store import UserStore
 
 from bot.ask_admin import mark_failed_button
 from bot.plex_wait import PlexTarget, read_plex_target
+from bot.file_languages import ticket_languages_line
 from bot.playback import playback_lines
 from bot.callback_prefixes import (
     TICKETS_LIST,
@@ -379,11 +380,15 @@ async def _build_ticket_detail(
     description = ""
     comments: list = []
     playback: list = []
+    languages: list = []
     resolved = False
     try:
         ticket = await seerr.get_issue(ticket_id, as_plex_token=None if is_admin else token)
         if is_admin:  # a Reporter never sees their own playback details
-            playback = await playback_lines(ctx.bot_data, ticket)
+            # Neither lookup raises, and both are time-limited.
+            playback, languages = await asyncio.gather(
+                playback_lines(ctx.bot_data, ticket),
+                ticket_languages_line(ctx.bot_data, ticket))
         resolved = ticket.status == ISSUE_STATUS_RESOLVED
         type_emoji, type_name = ISSUE_TYPES.get(ticket.issue_type, ("❓", "Other"))
         reporter = ticket.created_by or ""
@@ -421,6 +426,7 @@ async def _build_ticket_detail(
         lines.append(f"<b>Reported by:</b> {html.escape(reporter)}")
     if age:
         lines.append(f"<b>Age:</b> {age}")
+    lines.extend(languages)
     lines.extend(playback)
     if description:
         lines.append("")
@@ -965,6 +971,22 @@ async def resolve_fix_context(
                        reporter_id=getattr(ticket, "created_by_id", None)), None
 
 
+async def _reporter_telegram_id(store: UserStore,
+                                fix: "_FixContext") -> Optional[int]:
+    """The Telegram id of the Linked user behind a Subtitles Ticket's Seerr
+    reporter id, for the language check on the finished Fix (only a Subtitles
+    Ticket needs the Reporter's Subtitle languages). None for any other
+    Issue type, for no such user, or when the read fails."""
+    if fix.issue_type != ISSUE_TYPE_SUBTITLES or fix.reporter_id is None:
+        return None
+    try:
+        link = await store.find_by_seerr_id(fix.reporter_id)
+    except Exception:
+        logger.exception("couldn't look up the Reporter for the language check")
+        return None
+    return link.telegram_id if link else None
+
+
 async def enqueue_fix_completion(
     store: UserStore, *, fix: _FixContext, result: FixResult,
     chat_id: int, user_id: int, ticket_url: str, action_name: str = "",
@@ -975,6 +997,7 @@ async def enqueue_fix_completion(
     id so the caller can attach the Fix's Progress card to it. Raises on
     enqueue failure -- caller decides what to tell the user."""
     poll_info = result.poll_info or {}
+    reporter = await _reporter_telegram_id(store, fix)
     kwargs: dict = {
         "chat_id": chat_id,
         "user_id": user_id,
@@ -986,6 +1009,8 @@ async def enqueue_fix_completion(
         "before_fingerprint": result.before,
         "event_id": event_id,
         "auto_blocklisted": auto_blocklisted,
+        "issue_type": fix.issue_type or 0,
+        "reporter_telegram_id": reporter,
         **(plex.as_kwargs() if plex else {}),
     }
     if fix.media["type"] == "movie":
