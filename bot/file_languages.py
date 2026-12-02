@@ -12,8 +12,10 @@ subtitle service for its separate subtitles):
   subtitles.
 - `language_gap` is what the Fix poller asks once a replacement has landed on
   an Audio or Subtitles Ticket: why the new file still lacks the wanted
-  language, or "" when it has it or when that cannot be told. An unreadable
-  service or an unknown language is never a gap. A Subtitles gap is never
+  language, or "" when it has it or when that cannot be told. A wanted
+  language Usher does not know, an unknown original language, or an unknown
+  audio token is never a gap. An unreadable service is never a gap. A
+  Subtitles gap is never
   enough to blocklist (see autofix_poll), because the subtitle service may
   not have fetched yet.
 
@@ -168,7 +170,8 @@ async def language_gap(bot_data: dict, fix, wanted_subtitles: list[str]) -> str:
     language, as a phrase such as "no English audio" or "no Spanish
     subtitles"; "" when it has the language, when the Ticket is not an Audio
     or Subtitles Ticket, or when that cannot be told (a service missing,
-    failing or slow, a language Usher does not know). Never raises.
+    failing or slow, a wanted or original language Usher does not know, an
+    unknown audio token). Never raises.
 
     - An Audio Ticket (fix.issue_type): the title's original language, from
       Radarr or Sonarr, against the file's audio.

@@ -211,7 +211,7 @@ async def test_an_audio_fix_does_not_read_the_reporters_subtitle_languages():
 # --- blocklist on a repeat ------------------------------------------------------
 
 
-async def test_a_language_repeat_runs_the_one_time_mark_failed_and_the_retry_carries_the_ticket_facts():
+async def test_a_language_repeat_runs_the_one_time_mark_failed_and_the_retry_carries_the_issue_type():
     ctx = await _tick(blocklist=True)
     ctx.bot_data["radarr"].mark_failed.assert_awaited_once()
     store = ctx.bot_data["store"]
