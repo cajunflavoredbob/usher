@@ -5,7 +5,8 @@ Public entry points:
   cmd_tickets          /tickets: sends the Tickets Hub (bot.tickets_hub)
   tickets_hub_list     the Hub's list button and a detail card's "⬅️ Tickets"
   tk_open, tk_back, tk_close_menu, tk_close_direct, tk_fix,
-    tk_fix_redownload, tk_fix_mark_failed                callback handlers
+    tk_fix_redownload, tk_fix_mark_failed,
+    tk_fix_subtitles, tk_fix_subtitle_language            callback handlers
   tk_reply_start, tk_close_with_comment_start, tk_reply_text  reply convo
   _ticket_conversation()                                      conversation
   run_arr_action(action="fix" | "mark_failed")               arr orchestrator
@@ -55,12 +56,20 @@ from bot.callback_prefixes import (
     TK_CLOSE_WITH_COMMENT,
     TK_FIX,
     TK_FIX_REDOWNLOAD,
+    TK_FIX_SUB_LANG,
+    TK_FIX_SUB_REPLACE,
+    TK_FIX_SUB_SEARCH,
+    TK_FIX_SUB_SYNC,
     TK_OPEN,
     TK_REPLY,
 )
 from const import TICKET_BUTTONS_PER_ROW, TICKET_REPLY_TIMEOUT_S
 from bot.hub import (back_button, came_from_hub, end_markup,
                      keyboard_callbacks, send_hub, try_again_button)
+from bot.subtitle_fix import (CHOICE_NONE, CHOICE_SYNC, CHOICE_WRONG,
+                              FIX_KIND_FOR_CHOICE, NOT_FOLLOWED_LINE,
+                              language_options, language_refusal, run_fix,
+                              started_text, watch_line)
 from bot.tickets_hub import TICKETS_HUB, list_back_button
 from bot.shared import (
     mark_followup,
@@ -74,6 +83,7 @@ from bot.shared import (
     AWAIT_TICKET_REPLY,
     RELINK_RESUME_EXECUTORS,
     ISSUE_TYPES,
+    ISSUE_TYPE_SUBTITLES,
     edit_or_send,
     admin_view,
     format_age,
@@ -519,7 +529,10 @@ SONARR_NOT_CONFIGURED = "Sonarr: not configured."
 
 
 async def tk_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Admin tapped [Fix]. Opens the [Redownload] [Mark Failed] [Back] submenu."""
+    """Admin tapped [Fix]. Opens the [Redownload] [Mark Failed] [Back] submenu.
+    A Subtitles Ticket on one episode or a movie, with the subtitle service
+    set up and the download system for that kind of title connected (the
+    subtitle actions need it), also gets Search, Replace and Sync subtitles."""
     q = update.callback_query
     if not await require_admin(q, ctx, action_label="tk_fix"):
         return
@@ -538,6 +551,7 @@ async def tk_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     ])
     target = ""
     refusal = ""
+    subtitle_actions = False
     seerr = ctx.bot_data.get("seerr")
     sonarr = ctx.bot_data.get("sonarr")
     radarr = ctx.bot_data.get("radarr")
@@ -558,6 +572,11 @@ async def tk_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 elif (fix_ctx.media.get("type") == "tv" and sonarr is None
                         and fix_ctx.episode):
                     target = SONARR_NOT_CONFIGURED
+                subtitle_actions = (
+                    fix_ctx.issue_type == ISSUE_TYPE_SUBTITLES
+                    and ctx.bot_data.get("bazarr") is not None
+                    and target not in (RADARR_NOT_CONFIGURED,
+                                       SONARR_NOT_CONFIGURED))
             elif err is not None and err.startswith(_FETCH_FAILED):
                 target = PREVIEW_UNKNOWN_FILE
             elif err is not None:
@@ -576,11 +595,28 @@ async def tk_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         # DM the Back is refused and the gate strips the keyboard.
         record_btn(ctx.application, update.effective_user.id, q.message)
         return
+    if subtitle_actions:
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton(
+                "🔎 Search subtitles",
+                callback_data=f"{TK_FIX_SUB_SEARCH}:{ticket_id}"),
+             InlineKeyboardButton(
+                "♻️ Replace subtitles",
+                callback_data=f"{TK_FIX_SUB_REPLACE}:{ticket_id}")],
+            [InlineKeyboardButton(
+                "⏱️ Sync subtitles",
+                callback_data=f"{TK_FIX_SUB_SYNC}:{ticket_id}")],
+            *kb.inline_keyboard])
+        warning = ("Search, Replace and Sync subtitles leave the video alone.\n"
+                   "⚠️ Only Redownload and Mark Failed delete the current "
+                   "file from disk before searching for a replacement.")
+    else:
+        warning = ("⚠️ Both options delete the current file from disk before "
+                   "searching for a replacement.")
     await q.edit_message_text(
         f"🔧 Fix #{ticket_id} - how?\n"
         + (f"{target}\n" if target else "")
-        + "⚠️ Both options delete the current file from disk before searching "
-        "for a replacement.",
+        + warning,
         reply_markup=kb,
     )
     record_btn(ctx.application, update.effective_user.id, q.message)
@@ -594,6 +630,236 @@ async def tk_fix_redownload(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
 async def tk_fix_mark_failed(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Mark the grab that produced the file as failed → Radarr/Sonarr blocklists + re-searches."""
     await apply_fix(update, ctx, strategy="mark_failed")
+
+
+# The Admin's subtitle actions (a Subtitles Ticket, see tk_fix): each runs the
+# Subtitle fix of bot/subtitle_fix.py that the Reporter's matching choice
+# runs, with no daily limit, and leaves the video alone.
+_SUBTITLE_CHOICE_FOR_PREFIX: Final = {
+    TK_FIX_SUB_SEARCH: CHOICE_NONE,
+    TK_FIX_SUB_REPLACE: CHOICE_WRONG,
+    TK_FIX_SUB_SYNC: CHOICE_SYNC,
+}
+_SUBTITLE_ACTION_NAME: Final = {
+    CHOICE_NONE: "Search subtitles",
+    CHOICE_WRONG: "Replace subtitles",
+    CHOICE_SYNC: "Sync subtitles",
+}
+_SUBTITLE_PICKER_QUESTION: Final = {
+    CHOICE_NONE: "Which language is missing?",
+    CHOICE_WRONG: "Which language has the wrong subtitles?",
+    CHOICE_SYNC: "Which language is out of sync?",
+}
+_SUBTITLE_LABEL_MAX: Final = 30
+
+
+async def _reporter_subtitle_languages(ctx, fix: "_FixContext") -> list[str]:
+    """The Subtitle languages of the Ticket's Reporter (the Linked user behind
+    its Seerr user id); empty when there is no such user or the read fails."""
+    if fix.reporter_id is None:
+        return []
+    store: UserStore = ctx.bot_data["store"]
+    try:
+        link = await store.find_by_seerr_id(fix.reporter_id)
+        if link is None:
+            return []
+        return await store.list_subtitle_languages(link.telegram_id)
+    except Exception:
+        logger.exception("couldn't read the Reporter's Subtitle languages")
+        return []
+
+
+async def _subtitle_fix_context(ctx, ticket_id: int, action_name: str
+                                ) -> tuple[Optional["_FixContext"], str, bool]:
+    """(fix, "", False) for a Ticket the subtitle actions apply to; else
+    (None, why, retryable). Retryable is True when the Ticket could not be
+    read. Applies the same refusals as the Fix menu: only a Subtitles Ticket
+    on one episode or a movie, and only with the subtitle service set up."""
+    fix, err = await resolve_fix_context(ctx.bot_data["seerr"], ticket_id,
+                                         action_name=action_name)
+    if err is not None:
+        return None, err, err.startswith(_FETCH_FAILED)
+    assert fix is not None
+    if fix.issue_type != ISSUE_TYPE_SUBTITLES:
+        return None, (f"#{ticket_id} isn't a Subtitles Ticket, so the "
+                      "subtitle actions don't apply."), False
+    if ctx.bot_data.get("bazarr") is None:
+        return None, "Subtitles aren't set up right now.", False
+    return fix, "", False
+
+
+async def tk_fix_subtitles(update: Update,
+                           ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Admin tapped Search, Replace or Sync subtitles. With one Subtitle
+    language for the Reporter the fix starts at once; otherwise the Admin
+    picks the language (the Reporter's languages first, then those on the
+    file, then the service's enabled ones)."""
+    q = update.callback_query
+    if not await require_admin(q, ctx, action_label="tk_fix_subtitles"):
+        return
+    await q.answer()
+    choice = _SUBTITLE_CHOICE_FOR_PREFIX.get(q.data.split(":", 1)[0])
+    try:
+        ticket_id = int(q.data.split(":", 1)[1])
+    except (ValueError, IndexError):
+        logger.warning("Unparseable callback data: %r", q.data)
+        return
+    if choice is None:
+        return
+    # Read before the first edit below strips the keyboard.
+    from_list = _opened_from_list(q.message)
+    from_dm = _opened_from_dm(q.message)
+    back = _back_prefix(q)
+    action_name = _SUBTITLE_ACTION_NAME[choice]
+    await edit_or_send(q, f"⏳ Starting {action_name} for #{ticket_id}...")
+    fix, why, retryable = await _subtitle_fix_context(ctx, ticket_id,
+                                                      action_name)
+    if fix is None:
+        await _edit_result(q, ctx, why, _fix_end_markup(
+            ticket_id, from_list, q.data if retryable else None, from_dm))
+        return
+    langs = await _reporter_subtitle_languages(ctx, fix)
+    if len(langs) == 1:
+        await _run_subtitle_action(update, ctx, q, fix, choice, langs[0],
+                                   from_list, from_dm)
+        return
+    options = await language_options(ctx.bot_data, fix.media, fix.season,
+                                     fix.episode, langs)
+    if not options:
+        await _edit_result(
+            q, ctx, f"I couldn't load the subtitle languages for #{ticket_id}.",
+            _fix_end_markup(ticket_id, from_list, q.data, from_dm))
+        return
+    buttons = [InlineKeyboardButton(
+        (name if len(name) <= _SUBTITLE_LABEL_MAX
+         else name[:_SUBTITLE_LABEL_MAX - 1] + "…"),
+        callback_data=f"{TK_FIX_SUB_LANG}:{ticket_id}:{choice}:{code}")
+        for code, name in options]
+    rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
+    rows.append([InlineKeyboardButton(
+        "⬅️ Back", callback_data=f"{back}:{ticket_id}")])
+    await _edit_result(
+        q, ctx, f"🔧 {action_name} for #{ticket_id}\n"
+        f"{_SUBTITLE_PICKER_QUESTION[choice]}", InlineKeyboardMarkup(rows))
+
+
+async def tk_fix_subtitle_language(update: Update,
+                                   ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Admin tapped a language in the subtitle picker. Only a language the
+    picker would list now counts: the fix starts for it."""
+    q = update.callback_query
+    if not await require_admin(q, ctx, action_label="tk_fix_subtitle_language"):
+        return
+    await q.answer()
+    try:
+        _prefix, raw_id, choice, code = q.data.split(":", 3)
+        ticket_id = int(raw_id)
+    except ValueError:
+        logger.warning("Unparseable callback data: %r", q.data)
+        return
+    if choice not in _SUBTITLE_ACTION_NAME:
+        return
+    from_list = _opened_from_list(q.message)
+    from_dm = _opened_from_dm(q.message)
+    action_name = _SUBTITLE_ACTION_NAME[choice]
+    await edit_or_send(q, f"⏳ Starting {action_name} for #{ticket_id}...")
+    fix, why, retryable = await _subtitle_fix_context(ctx, ticket_id,
+                                                      action_name)
+    if fix is None:
+        await _edit_result(q, ctx, why, _fix_end_markup(
+            ticket_id, from_list, q.data if retryable else None, from_dm))
+        return
+    langs = await _reporter_subtitle_languages(ctx, fix)
+    options = await language_options(ctx.bot_data, fix.media, fix.season,
+                                     fix.episode, langs)
+    if code not in [c for c, _name in options]:
+        await _edit_result(
+            q, ctx, "That language isn't on the list for this title.",
+            _fix_end_markup(ticket_id, from_list, None, from_dm))
+        return
+    await _run_subtitle_action(update, ctx, q, fix, choice, code, from_list,
+                               from_dm)
+
+
+async def _run_subtitle_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
+                               q, fix: "_FixContext", choice: str, code: str,
+                               from_list: bool, from_dm: bool) -> None:
+    """Run one subtitle action for `code` on the Ticket's title, like
+    apply_fix runs a Redownload: a refusal (the file already has the
+    language, or has no separate subtitle to fix) or a second fix on the
+    title leaves its reason and "⬅️ Ticket" on the Ticket card; once the fix
+    starts the Ticket card shows the Ticket again and the result goes on a new
+    Progress card that the poller edits when the fix has shown its result. A
+    fix for the same title and language that is still pending is refused. The
+    Admin has no daily limit, and the video is never deleted."""
+    ticket_id = fix.ticket_id
+    action_name = _SUBTITLE_ACTION_NAME[choice]
+    retry = q.data
+
+    def end(retry_data: Optional[str] = None) -> InlineKeyboardMarkup:
+        return _fix_end_markup(ticket_id, from_list, retry_data, from_dm)
+
+    refusal = await language_refusal(ctx.bot_data, fix.media, fix.season,
+                                     fix.episode, choice, code, admin=True)
+    if refusal is not None:
+        await _edit_result(q, ctx, refusal.text, end())
+        return
+    media_key = media_action_key(fix.media)
+    if not try_begin_action(ctx, media_key):
+        await _edit_result(
+            q, ctx,
+            f"⏳ Another fix for {fix.label or f'#{ticket_id}'} is already "
+            "running. Wait for its result before retrying.", end())
+        return
+    try:
+        card = _ProgressCard(ctx, q.message.chat_id)
+        await card.show(f"⏳ {action_name} for #{ticket_id} - working...")
+        await _restore_ticket_card(update, q, ctx, ticket_id, from_list,
+                                   from_dm)
+        store: UserStore = ctx.bot_data["store"]
+        event_id: Optional[int] = None
+        try:
+            event_id = await store.log_autofix(
+                update.effective_user.id, fix.media["type"],
+                fix.media["tmdb_id"], season=fix.season, episode=fix.episode,
+                kind=FIX_KIND_FOR_CHOICE[choice], limit=None)
+            run = await run_fix(
+                ctx.bot_data, store, user_id=update.effective_user.id,
+                chat_id=q.message.chat_id, media=fix.media, season=fix.season,
+                episode=fix.episode, language=code, label=fix.label,
+                ticket_id=ticket_id,
+                ticket_url=f"{ctx.bot_data['seerr'].public_url}/issues/"
+                           f"{ticket_id}",
+                choice=choice, event_id=event_id)
+        except Exception as exc:
+            logger.exception("admin subtitle fix failed for #%d", ticket_id)
+            await card.delete()
+            await _edit_result(
+                q, ctx, f"⚠️ {action_name} for #{ticket_id} didn't run: "
+                f"{user_friendly_message(exc)}", end(retry))
+            return
+        if not run.started:
+            await card.delete()
+            await _edit_result(
+                q, ctx, f"⚠️ {action_name} for #{ticket_id} didn't run: "
+                f"{run.message}", end(retry))
+            return
+        lines, _note = started_text(choice, run.outcome, run.name)
+        lines.append(watch_line(choice) if run.pending_id is not None
+                     else NOT_FOLLOWED_LINE)
+        await card.show(f"🔧 {action_name} for #{ticket_id}.\n{fix.label}\n\n"
+                        + "\n".join(lines))
+        # The poller edits this card when the fix has shown its result. It
+        # has no keyboard: the Ticket card keeps its buttons.
+        if run.pending_id is not None and card.message_id is not None:
+            try:
+                await store.set_subtitle_search_message(
+                    run.pending_id, card.message_id, reply_markup="")
+            except Exception as exc:
+                logger.exception("couldn't attach the subtitle fix card for "
+                                 "#%d", ticket_id, exc_info=exc)
+    finally:
+        end_action(ctx, media_key)
 
 
 @dataclass
@@ -610,6 +876,8 @@ class _FixContext:
     episode: Optional[int]
     label: str
     rating_key: Optional[str] = None   # the title's Plex rating key (Seerr)
+    issue_type: Optional[int] = None   # the Ticket's Issue type (Seerr's number)
+    reporter_id: Optional[int] = None  # the Reporter's Seerr user id
 
 
 # Start of the resolve_fix_context error that a retry can fix.
@@ -677,7 +945,9 @@ async def resolve_fix_context(
     )
     return _FixContext(ticket_id=ticket_id, media=media, season=season,
                        episode=episode, label=label,
-                       rating_key=getattr(ticket, "rating_key", None)), None
+                       rating_key=getattr(ticket, "rating_key", None),
+                       issue_type=getattr(ticket, "issue_type", None),
+                       reporter_id=getattr(ticket, "created_by_id", None)), None
 
 
 async def enqueue_fix_completion(

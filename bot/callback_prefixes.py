@@ -21,6 +21,11 @@ TK_BACK_DM: Final = "tkbd"            # [⬅️ Back] in sub-menus of a new-Tick
 # Sub-menu actions
 TK_FIX_REDOWNLOAD: Final = "tkfd"     # delete + search
 TK_FIX_MARK_FAILED: Final = "tkfm"    # blocklist + delete + search
+TK_FIX_SUB_SEARCH: Final = "tkfs"     # Search subtitles (Subtitles Ticket)
+TK_FIX_SUB_REPLACE: Final = "tkfr"    # Replace subtitles (Subtitles Ticket)
+TK_FIX_SUB_SYNC: Final = "tkfy"       # Sync subtitles (Subtitles Ticket)
+TK_FIX_SUB_LANG: Final = "tkfl"       # tkfl:<ticket_id>:<none|wrong|sync>:<code2>
+                                      # the language picked for one of the three
 TK_CLOSE_WITH_COMMENT: Final = "tkcc"
 TK_CLOSE_DIRECT: Final = "tkcd"
 

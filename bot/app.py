@@ -120,6 +120,10 @@ from bot.callback_prefixes import (
     STUCK_REMOVE,
     TK_FIX_MARK_FAILED,
     TK_FIX_REDOWNLOAD,
+    TK_FIX_SUB_LANG,
+    TK_FIX_SUB_REPLACE,
+    TK_FIX_SUB_SEARCH,
+    TK_FIX_SUB_SYNC,
     TK_OPEN,
 )
 from bot.ticket_flow import _new_ticket_conversation
@@ -207,6 +211,8 @@ from bot.tickets import (
     tk_fix,
     tk_fix_mark_failed,
     tk_fix_redownload,
+    tk_fix_subtitle_language,
+    tk_fix_subtitles,
     tk_open,
 )
 from bot.webhook_handlers import (
@@ -678,6 +684,12 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(CallbackQueryHandler(tk_fix, pattern=fr"^{TK_FIX}:\d+$"))
     app.add_handler(CallbackQueryHandler(tk_fix_redownload, pattern=fr"^{TK_FIX_REDOWNLOAD}:\d+$"))
     app.add_handler(CallbackQueryHandler(tk_fix_mark_failed, pattern=fr"^{TK_FIX_MARK_FAILED}:\d+$"))
+    app.add_handler(CallbackQueryHandler(
+        tk_fix_subtitles,
+        pattern=fr"^({TK_FIX_SUB_SEARCH}|{TK_FIX_SUB_REPLACE}|{TK_FIX_SUB_SYNC}):\d+$"))
+    app.add_handler(CallbackQueryHandler(
+        tk_fix_subtitle_language,
+        pattern=fr"^{TK_FIX_SUB_LANG}:\d+:(none|wrong|sync):{SUBTITLE_CODE_PATTERN}$"))
     app.add_handler(CallbackQueryHandler(ask_admin, pattern=fr"^{ASK_ADMIN}:\d+$"))
     app.add_handler(CallbackQueryHandler(
         stuck_ping, pattern=fr"^{STUCK_PING}:[sr]:.+$"))

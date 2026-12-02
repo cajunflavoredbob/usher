@@ -93,6 +93,7 @@ import asyncio
 import html
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Optional
@@ -108,7 +109,7 @@ from fix_kinds import (KIND_SUBTITLE_REPLACE, KIND_SUBTITLE_SEARCH,
 from http_util import APIError, user_friendly_message
 
 from bot.ask_admin import ask_admin_button
-from bot.callback_prefixes import RESOLVE
+from bot.callback_prefixes import RESOLVE, SUBTITLE_CODE_PATTERN
 from bot.shared import record_btn
 # The Subtitle fetch's time-limited call helpers and the "service did not
 # answer" signal are reused so both jobs treat an outage the same way.
@@ -661,6 +662,243 @@ def _choice_of(search) -> str:
     return CHOICE_NONE
 
 
+# What the report flow and the Admin's Fix menu share
+
+# The most languages a picker lists, and the codes a button can carry.
+SUBTITLE_PICKER_MAX = 30
+_SUBTITLE_CODE = re.compile(SUBTITLE_CODE_PATTERN)
+
+
+async def language_options(bot_data: dict, media: dict, season: Optional[int],
+                           episode: Optional[int], user_langs: list[str]
+                           ) -> list[tuple[str, str]]:
+    """[(code2, name)] for a language picker: `user_langs` (the Reporter's own
+    languages) first, then the languages already on the title's file, then
+    every language the subtitle service has enabled; at most
+    SUBTITLE_PICKER_MAX, each code once and only codes a button can carry.
+    Reads that fail leave their part out."""
+    bazarr = bot_data.get("bazarr")
+    names = await language_names(bazarr) or {}
+    ordered: list[str] = []
+
+    def add(code) -> None:
+        if (isinstance(code, str) and _SUBTITLE_CODE.fullmatch(code)
+                and code not in ordered):
+            ordered.append(code)
+
+    for code in user_langs:
+        add(code)
+    try:
+        target = await resolve_target(bot_data, media, season, episode)
+        row = await read_subtitles(bazarr, target.item_kind, target.item_id)
+        for s in (row.subtitles if row is not None else []):
+            add(s.code2)
+    except Exception:
+        logger.info("Subtitle fix: could not read the languages on the file",
+                    exc_info=True)
+    for code in sorted(names, key=lambda c: names[c].lower()):
+        add(code)
+    return [(c, names.get(c, c)) for c in ordered[:SUBTITLE_PICKER_MAX]]
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """Why a language cannot be fixed this way: the text, and whether No
+    subtitles is offered beside Report to Admin (the Reporter's flow)."""
+    text: str
+    offer_missing: bool = False
+
+
+def admin_already_has_text(name: str) -> str:
+    """What the Admin reads when Search subtitles meets a language the file
+    already has."""
+    return (f"The file already has {name} subtitles, so a search would find "
+            "nothing new. Use Replace subtitles or Sync subtitles for them "
+            "instead.")
+
+
+def admin_no_separate_text(name: str, state: str) -> str:
+    """What the Admin reads when Replace or Sync subtitles has no separate
+    subtitle to work on (`state` from separate_state: "builtin" or "none")."""
+    if state == "builtin":
+        return (f"The {name} subtitles on this file are built into the "
+                "video, so they can't be replaced or re-timed.")
+    return (f"This file has no {name} subtitles to fix. Use Search subtitles "
+            "to look for them.")
+
+
+async def language_refusal(bot_data: dict, media: dict, season: Optional[int],
+                           episode: Optional[int], choice: str, code: str,
+                           *, admin: bool = False) -> Optional[Refusal]:
+    """None when the chosen fix can go ahead for `code`. No subtitles is
+    refused when the title's file already has the language (this fix is for
+    a missing one); Wrong subtitles and Out of sync are refused when the file
+    has no separate subtitle in it (none, or only a built-in one), and for a
+    Reporter, when it has none, No subtitles is offered too. A file that
+    cannot be read is not a refusal: the Fix checks again before it sends
+    anything. `admin` words the refusal for the Admin's Fix menu."""
+    bazarr = bot_data.get("bazarr")
+    if choice == CHOICE_NONE:
+        if not await language_on_file(bot_data, media, season, episode, code):
+            return None
+        name = (await language_names(bazarr) or {}).get(code, code)
+        return Refusal(admin_already_has_text(name) if admin
+                       else already_has_text(name))
+    try:
+        target = await resolve_target(bot_data, media, season, episode)
+        row = await read_subtitles(bazarr, target.item_kind, target.item_id)
+    except Exception:
+        logger.info("Subtitle fix: could not read the languages on the file",
+                    exc_info=True)
+        return None
+    if row is None:
+        return None
+    state = separate_state(row.subtitles, code)
+    if state == "ok":
+        return None
+    name = (await language_names(bazarr) or {}).get(code, code)
+    if admin:
+        return Refusal(admin_no_separate_text(name, state))
+    # No subtitles only helps when the file has none in the language: with a
+    # built-in one it would be refused as already on the file.
+    return Refusal(no_separate_text(name, state),
+                   offer_missing=state == "none")
+
+
+def started_text(choice: str, outcome: StartOutcome, name: str
+                 ) -> tuple[list[str], str]:
+    """The reply lines and the Seerr note for a fix that started (or may
+    have), by choice and by how a replace began (`outcome.how`)."""
+    maybe = outcome.status == MAYBE
+    if maybe:
+        what = {CHOICE_NONE: f"a search for {name} subtitles",
+                CHOICE_WRONG: f"a replacement of the {name} subtitles",
+                CHOICE_SYNC: f"a sync of the {name} subtitles"}[choice]
+        return ([f"⚠️ Subtitle fix: {outcome.message}"],
+                f"Subtitle fix requested by reporter: {what} may have "
+                "started (it could not be confirmed). The video was not "
+                "touched.")
+    if choice == CHOICE_WRONG and outcome.how == "blacklisted":
+        return ([f"🔧 Subtitle fix: removed the {name} subtitle and marked "
+                 "it so it won't be picked again, and started a search for a "
+                 "new one. The video is left alone."],
+                f"Subtitle fix requested by reporter: the {name} subtitle "
+                "was removed and marked so it won't be picked again, and a "
+                "search for a new one was started. The video was not "
+                "touched.")
+    if choice == CHOICE_WRONG:
+        return ([f"🔧 Subtitle fix: replaced the {name} subtitle. The old one "
+                 "is deleted and a search for a new one has started. The "
+                 "video is left alone."],
+                f"Subtitle fix requested by reporter: the {name} subtitle "
+                "was replaced (deleted, and a search for a new one was "
+                "started). The video was not touched.")
+    if choice == CHOICE_SYNC:
+        return ([f"🔧 Subtitle fix: sync started for the {name} subtitles. "
+                 "The video is left alone."],
+                f"Subtitle fix requested by reporter: a sync of the {name} "
+                "subtitles was started. The video was not touched.")
+    return ([f"🔧 Subtitle fix: searching for {name} subtitles. The video is "
+             "left alone."],
+            f"Subtitle fix requested by reporter: a search for {name} "
+            "subtitles was started. The video was not touched.")
+
+
+def watch_line(choice: str) -> str:
+    """The line that says a DM comes when the fix has shown its result (or
+    after the poll's time limit)."""
+    return ("🔔 I'll DM you when "
+            + ("the sync is done" if choice == CHOICE_SYNC
+               else "the new subtitle turns up" if choice == CHOICE_WRONG
+               else "the subtitle turns up")
+            + f" (or after {timeout_minutes_text(choice)}).")
+
+
+NOT_FOLLOWED_LINE = (
+    "⚠️ This fix can't be followed. No completion message will come, so "
+    "check the subtitles later and ask the Admin if they don't turn up.")
+
+
+@dataclass(frozen=True)
+class FixRun:
+    """How `run_fix` went. `started` is True when the fix started or may have
+    (a lost answer): `message` is then empty and `outcome` says which. When it
+    did not start, `message` says why in words a Reporter can read.
+    `pending_id` is the poller row, None when it could not be saved
+    (`started` is still True: the fix may be running unwatched)."""
+    started: bool
+    message: str = ""
+    outcome: Optional[StartOutcome] = None
+    name: str = ""
+    pending_id: Optional[int] = None
+
+
+async def run_fix(bot_data: dict, store, *, user_id: int, chat_id: int,
+                  media: dict, season: Optional[int], episode: Optional[int],
+                  language: str, label: str, ticket_id: int,
+                  ticket_url: str, choice: str,
+                  event_id: Optional[int]) -> FixRun:
+    """Start one subtitle fix of `choice` for `language` on a title whose Fix
+    use (`event_id`, the autofix_events row) is already logged, and save the
+    poller row. The caller holds the per-title lock and logs the use. A fix
+    that did not start gives the use back (release_autofix); one that may have
+    started keeps it. A fix for the same title and language while another is
+    pending is refused. Never raises."""
+    started = False
+    name = language
+    outcome: Optional[StartOutcome] = None
+    try:
+        target = await resolve_target(bot_data, media, season, episode)
+        names = await language_names(bot_data.get("bazarr")) or {}
+        name = names.get(language, language)
+        if await store.has_pending_subtitle_search(
+                target.item_kind, target.item_id, language):
+            msg = (f"a fix for {name} subtitles is already running for "
+                   "this title, so I didn't start another.")
+        else:
+            if choice == CHOICE_WRONG:
+                outcome = await start_replace(bot_data, target, language)
+            elif choice == CHOICE_SYNC:
+                outcome = await start_sync(bot_data, target, language)
+            else:
+                outcome = await start_search(bot_data, target, language, name)
+            started = outcome.status != FAILED
+            if not started:
+                msg = outcome.message
+    except SubtitleFixError as exc:
+        msg = exc.message
+    except Exception as exc:
+        logger.exception("subtitle fix raised")
+        msg = user_friendly_message(exc)
+    if not started:
+        if event_id is not None:
+            try:
+                await store.release_autofix(event_id)
+            except Exception:
+                logger.exception("couldn't release the subtitle fix use")
+        return FixRun(False, msg, None, name)
+    try:
+        # The file the search starts on: a poll that finds another file, or
+        # none, stops the search.
+        file_marker = await read_file_marker(
+            bot_data, target.item_kind, target.item_id) or ""
+    except Exception:
+        file_marker = ""
+    try:
+        pending_id = await store.add_pending_subtitle_search(
+            chat_id=chat_id, user_id=user_id, item_kind=target.item_kind,
+            item_id=target.item_id, language=language, language_name=name,
+            baseline=outcome.baseline, label=label, ticket_id=ticket_id,
+            ticket_url=ticket_url, timeout_minutes=timeout_minutes(choice),
+            event_id=event_id, file_marker=file_marker,
+            fix_kind=FIX_KIND_FOR_CHOICE[choice],
+            baseline_marker=outcome.marker)
+    except Exception:
+        logger.exception("failed to enqueue the subtitle search")
+        return FixRun(True, "", outcome, name, None)
+    return FixRun(True, "", outcome, name, pending_id)
+
+
 # The poller
 
 def _card_text(search, line: str) -> str:
@@ -692,11 +930,17 @@ async def _paint_card(ctx, search, line: str) -> None:
 
 
 async def _comment(ctx, search, text: str) -> None:
-    """Add a comment to the Seerr Ticket as the Reporter when they are still
-    Linked, else as the Admin. Never raises."""
+    """Add a comment to the Seerr Ticket as the person who started the fix
+    when they are still Linked, else as the Admin. A note written "requested
+    by reporter" says "requested by the Admin" when the Admin started it.
+    Never raises."""
     seerr = ctx.bot_data.get("seerr")
     if seerr is None:
         return
+    if search.user_id == ctx.bot_data.get("admin_id"):
+        # A fix the Admin started (their own report, or their Fix menu).
+        text = text.replace("requested by reporter", "requested by the Admin",
+                            1)
     try:
         link = await ctx.bot_data["store"].get(search.user_id)
         token = link.plex_token if link is not None else None
