@@ -127,15 +127,27 @@ def split_languages(value) -> list[str]:
     return out
 
 
+def has_undetermined(value) -> bool:
+    """True when a media info string has a token `split_languages` drops: an
+    empty one, or one that normalises to "und" or "unknown"."""
+    if not isinstance(value, str):
+        return False
+    return any(not part.strip() or normalise(part) in ("und", "unknown", "")
+               for part in _SPLIT.split(value))
+
+
 @dataclass(frozen=True)
 class FileLanguages:
     """What Sonarr or Radarr say about one video file. `audio` and
     `built_in_subtitles` are normalised languages (both empty when the file
     record has no media info). `original` is the title's original language as
-    a normalised code, None when the app did not say."""
+    a normalised code, None when the app did not say. `audio_undetermined` is
+    True when the audio string had a track that is empty, "und" or "unknown"
+    (such a track is not in `audio`)."""
     audio: list[str] = field(default_factory=list)
     built_in_subtitles: list[str] = field(default_factory=list)
     original: Optional[str] = None
+    audio_undetermined: bool = False
 
 
 def original_language(value) -> Optional[str]:
@@ -160,16 +172,20 @@ def from_file_record(record, original=None) -> FileLanguages:
     return FileLanguages(
         audio=split_languages(info.get("audioLanguages")),
         built_in_subtitles=split_languages(info.get("subtitles")),
-        original=original_language(original))
+        original=original_language(original),
+        audio_undetermined=has_undetermined(info.get("audioLanguages")))
 
 
 def audio_lacks_original(languages: FileLanguages) -> Optional[str]:
     """The original language's code when the file's audio is known not to
     hold it, else None. None also when the original language is unknown, the
-    media info has no audio, or an audio token is a language Usher does not
-    know (it may be the original language under a name Usher cannot read)."""
+    media info has no audio, an audio track is undetermined (empty, "und" or
+    "unknown"), or an audio token is a language Usher does not know (it may
+    be the original language under a name Usher cannot read)."""
     original = languages.original
     if original is None or not is_known(original) or not languages.audio:
+        return None
+    if languages.audio_undetermined:
         return None
     if original in languages.audio:
         return None

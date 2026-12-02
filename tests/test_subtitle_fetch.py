@@ -30,7 +30,9 @@ def sub(code, *, path=None, forced=False):
 class FakeBazarr:
     """series: {series id: profile id or None}; a series id left out is
     unknown. movies: {radarr id: (profile id or None, [SubtitleInfo])}.
-    episodes: {episode id: [SubtitleInfo]}. profiles: {profile id: [codes]}."""
+    episodes: {episode id: [SubtitleInfo]}. profiles: {profile id: [codes]};
+    an entry is a code, or a dict of profile item fields (flags are the
+    strings "True" and "False", as Bazarr sends them)."""
 
     def __init__(self):
         self.profiles = {1: ["en"]}
@@ -52,7 +54,8 @@ class FakeBazarr:
     async def get_language_profiles(self):
         await self._gate()
         return [{"profileId": pid, "name": "p",
-                 "items": [{"language": c} for c in codes]}
+                 "items": [c if isinstance(c, dict) else {"language": c}
+                           for c in codes]}
                 for pid, codes in self.profiles.items()]
 
     async def get_series_profile(self, series_id):
@@ -170,6 +173,32 @@ async def test_a_language_in_the_titles_profile_gets_no_search(rig):
     rig.file_ids = {101: 1}
     await rig.run()
     assert rig.bazarr.searches == [("episode", 101, "fr")]
+
+
+@pytest.mark.parametrize("flags", [
+    {"forced": "True"}, {"audio_exclude": "True"},
+    {"audio_only_include": "True"}, {"forced": "true"}])
+async def test_a_profile_item_that_is_forced_or_audio_conditioned_does_not_cover_its_language(
+        rig, flags):
+    rig.bazarr.profiles = {1: [{"language": "en"},
+                               {"language": "fr", **flags}]}
+    await rig.user(ALICE, 1, "en", "fr")
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+    rig.bazarr.episodes = {101: []}
+    rig.file_ids = {101: 1}
+    await rig.run()
+    assert rig.bazarr.searches == [("episode", 101, "fr")]
+
+
+async def test_a_profile_item_with_false_flags_or_hearing_impaired_covers_its_language(rig):
+    rig.bazarr.profiles = {1: [
+        {"language": "en", "forced": "False", "audio_exclude": "False",
+         "audio_only_include": "False", "hi": "False"},
+        {"language": "fr", "hi": "True"}]}
+    await rig.user(ALICE, 1, "en", "fr")
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+    await rig.run()
+    assert rig.bazarr.searches == []
 
 
 async def test_only_profile_languages_wanted_means_no_bazarr_episode_calls(rig):

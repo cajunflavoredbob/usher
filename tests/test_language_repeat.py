@@ -14,7 +14,7 @@ from bot import autofix_poll
 from bot.autofix_poll import poll_pending_autofixes
 from fix_result import FixResult
 from fix_result import ReleaseFingerprint as FP
-from media_languages import FileLanguages
+from media_languages import FileLanguages, from_file_record
 from seerr import IssueListItem
 from store import PendingAutofix, UserStore
 from tests._handler_harness import make_ctx, make_message
@@ -144,6 +144,16 @@ async def test_the_same_release_that_also_lacks_the_language_says_both():
     text = _sent(ctx, 100)[-1]["text"]
     assert "looks like the same release" in text
     assert "It also looks like it still has no English audio" in text
+
+
+@pytest.mark.parametrize("audio", ["und/eng", "/eng", "unknown/eng"])
+async def test_an_audio_track_with_an_undetermined_language_is_no_repeat_and_runs_no_mark_failed(audio):
+    languages = from_file_record(
+        {"mediaInfo": {"audioLanguages": audio}}, {"id": 8, "name": "Japanese"})
+    ctx = await _tick(languages=languages, blocklist=True)
+    ctx.bot_data["store"].mark_autofix_repeat.assert_not_awaited()
+    ctx.bot_data["radarr"].mark_failed.assert_not_awaited()
+    assert "🎉" in _sent(ctx, 100)[-1]["text"]
 
 
 async def test_a_language_check_that_fails_leaves_a_different_release_not_a_repeat():

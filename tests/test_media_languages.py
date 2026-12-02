@@ -75,6 +75,19 @@ def test_audio_with_the_original_language_lacks_nothing():
         FileLanguages(audio=["ja", "en"], original="en")) is None
 
 
+def test_audio_with_an_undetermined_track_lacks_nothing():
+    got = from_file_record({"mediaInfo": {"audioLanguages": "und/eng"}},
+                           {"id": 8, "name": "Japanese"})
+    assert got.audio == ["en"]
+    assert audio_lacks_original(got) is None
+    assert audio_lacks_original(from_file_record(
+        {"mediaInfo": {"audioLanguages": "/eng"}},
+        {"id": 8, "name": "Japanese"})) is None
+    assert audio_lacks_original(from_file_record(
+        {"mediaInfo": {"audioLanguages": "eng"}},
+        {"id": 8, "name": "Japanese"})) == "ja"
+
+
 def test_audio_is_not_judged_without_an_original_language_or_without_audio():
     assert audio_lacks_original(FileLanguages(audio=["fr"])) is None
     assert audio_lacks_original(FileLanguages(audio=[], original="en")) is None
