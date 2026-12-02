@@ -1838,6 +1838,8 @@ class UserStore:
 
     async def clear_subtitle_attempts(self, kind: str, item_id: int,
                                       languages: list[str]) -> None:
+        """Delete the attempt rows of one movie or episode for the given
+        languages (rows that do not exist are ignored)."""
         def _do() -> None:
             with self._conn() as c:
                 c.executemany(

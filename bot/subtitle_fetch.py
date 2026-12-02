@@ -26,15 +26,18 @@ A pass:
 
 Attempts per (movie or episode, language) are stored: after the first search
 the next waits 1 day, then 3 days, then 7 days, then none. A language that is
-now present clears its row; a new file id starts the count again. A row names
+now present, or in the title's profile, or no longer wanted, has its row
+cleared when the title is visited; a new file id starts the count again. A row names
 what was asked of Bazarr for a file, not who wanted it, so an Unlink leaves no
 user data in it.
 
 Every call in a pass has a time limit, and the whole pass has one. Bazarr not
 answering (a timeout, a connection or server error, a rejected key) ends the
 pass with one warning; the next pass starts normally. A failure reading one
-title from Radarr, Sonarr or Seerr skips that title; five titles in a row
-failing ends the pass."""
+title from Radarr or Sonarr skips that title (one episode's failed search
+skips only that episode); a failed Seerr Requests read skips that user's
+Requests; five titles in a row failing ends the pass. A settings save that
+replaces the clients ends the pass quietly."""
 from __future__ import annotations
 
 import asyncio
@@ -77,6 +80,18 @@ class _PassEnd(Exception):
     """The pass stops here (the per-pass cap was reached)."""
 
 
+class _ClientsSwapped(Exception):
+    """A settings save replaced the clients this pass holds (the old ones are
+    closed soon after), so the pass stops; the next one uses the new ones."""
+
+
+class _EpisodesFailed(Exception):
+    """Some episodes of a show could not be searched; the rest were."""
+
+
+_STOPS = (_BazarrDown, _PassEnd, _ClientsSwapped)
+
+
 @dataclass
 class PassResult:
     searches: int = 0
@@ -103,7 +118,8 @@ async def _bz(coro, *, write: bool = False):
     except AmbiguousWriteError as exc:
         raise _BazarrDown(maybe_sent=True) from exc
     except TransientAPIError as exc:
-        raise _BazarrDown() from exc
+        # A 5xx on a write may have landed, like a lost answer.
+        raise _BazarrDown(maybe_sent=write) from exc
     except APIError as exc:
         if exc.status_code in (401, 403):
             raise _BazarrDown() from exc
@@ -118,7 +134,10 @@ def _due(attempt: Optional[tuple], file_id: int, now: float) -> bool:
     _, tries, last = attempt
     if tries > len(RETRY_AFTER_S):
         return False
-    return now - last >= RETRY_AFTER_S[max(tries, 1) - 1]
+    elapsed = now - last
+    if elapsed < 0:  # the clock moved back: do not wait for it to catch up
+        return True
+    return elapsed >= RETRY_AFTER_S[max(tries, 1) - 1]
 
 
 class _Pass:
@@ -131,8 +150,17 @@ class _Pass:
         self.radarr = bd.get("radarr")
         self.sonarr = bd.get("sonarr")
         self.seerr = bd.get("seerr")
+        self._bot_data = bd
         self.result = PassResult()
         self._profiles: Optional[dict[int, set[str]]] = None
+
+    def clients_swapped(self) -> bool:
+        """True when bot_data no longer holds the clients this pass holds."""
+        bd = self._bot_data
+        return (bd.get("bazarr") is not self.bazarr
+                or bd.get("radarr") is not self.radarr
+                or bd.get("sonarr") is not self.sonarr
+                or bd.get("seerr") is not self.seerr)
 
     async def profile_languages(self, profile_id: int) -> Optional[set[str]]:
         """The languages of one Bazarr language profile (lower case), or None
@@ -157,14 +185,12 @@ class _Pass:
                              start) -> bool:
         """Start a search for each wanted language that is missing and due.
         Returns False when the title cannot be searched (no profile, or
-        unknown to Bazarr), so the caller stops with it."""
+        unknown to Bazarr), so the caller stops with it. First deletes the
+        item's attempt rows for languages that are present, in the profile or
+        no longer wanted."""
         present = {s.code2.lower() for s in subtitles if not s.forced}
-        now_present = [lang for lang in wanted
-                       if lang.lower() in present
-                       and (item_id, lang) in attempts]
-        if now_present:
-            await self.store.clear_subtitle_attempts(kind, item_id,
-                                                     now_present)
+        await self.clear_stale(kind, item_id, wanted, present | profile_langs,
+                               attempts)
         for lang in sorted(wanted):
             low = lang.lower()
             if low in present or low in profile_langs:
@@ -177,7 +203,7 @@ class _Pass:
             try:
                 await _bz(start(lang), write=True)
             except TitleNotSearchableError as exc:
-                self._not_searchable(str(exc))
+                self._not_searchable(exc.reason)
                 return False
             except _BazarrDown as exc:
                 if exc.maybe_sent:
@@ -190,8 +216,21 @@ class _Pass:
             self.result.searches += 1
         return True
 
-    def _not_searchable(self, why: str) -> None:
-        if why.startswith("unknown"):
+    async def clear_stale(self, kind: str, item_id: int, wanted: set[str],
+                          covered: set[str], attempts: dict) -> None:
+        """Delete the item's attempt rows whose language is covered (lower
+        case: present or in the profile) or no longer wanted, and drop them
+        from `attempts`."""
+        stale = [lang for (iid, lang) in attempts
+                 if iid == item_id
+                 and (lang not in wanted or lang.lower() in covered)]
+        if stale:
+            await self.store.clear_subtitle_attempts(kind, item_id, stale)
+            for lang in stale:
+                del attempts[(item_id, lang)]
+
+    def _not_searchable(self, reason: str) -> None:
+        if reason == TitleNotSearchableError.UNKNOWN:
             self.result.unknown_to_bazarr += 1
         else:
             self.result.no_profile += 1
@@ -214,14 +253,12 @@ class _Pass:
         if profile_langs is None:
             self.result.no_profile += 1
             return
-        if not any(w.lower() not in profile_langs for w in wanted):
-            return
         file_id = movie.movie_file_id or 0
         attempts = await self.store.get_subtitle_attempts("movie", [movie.id])
         await self.search_missing(
             "movie", movie.id, file_id, wanted, row.subtitles, profile_langs,
             attempts, lambda lang: self.bazarr.start_movie_search(
-                movie.id, lang))
+                movie.id, lang, row.profile_id))
 
     async def show(self, tmdb_id: int, wanted: set[str], tvdb_hint: int,
                    new_numbers: set) -> None:
@@ -246,13 +283,23 @@ class _Pass:
         if profile_langs is None:
             self.result.no_profile += 1
             return
-        if not any(w.lower() not in profile_langs for w in wanted):
-            return
         episodes = [e for e in await _other(
             self.sonarr.get_series_episodes(series.id)) if e.has_file]
+        if not any(w.lower() not in profile_langs for w in wanted):
+            # Nothing to search; only stale attempt rows are cleaned up.
+            ids = [e.id for e in episodes]
+            for i in range(0, len(ids), EPISODE_BATCH):
+                chunk = ids[i:i + EPISODE_BATCH]
+                attempts = await self.store.get_subtitle_attempts(
+                    "episode", chunk)
+                for item_id in chunk:
+                    await self.clear_stale("episode", item_id, wanted,
+                                           profile_langs, attempts)
+            return
         episodes.sort(key=lambda e: (
             (e.season, e.episode) not in new_numbers,
             -(e.season or 0), -(e.episode or 0)))
+        failed = 0
         for i in range(0, len(episodes), EPISODE_BATCH):
             batch = episodes[i:i + EPISODE_BATCH]
             ids = [e.id for e in batch]
@@ -263,13 +310,27 @@ class _Pass:
                 row = by_id.get(e.id)
                 if row is None:
                     continue
-                ok = await self.search_missing(
-                    "episode", e.id, e.episode_file_id or 0, wanted,
-                    row.subtitles, profile_langs, attempts,
-                    lambda lang, e=e: self.bazarr.start_episode_search(
-                        series.id, e.id, lang))
+                try:
+                    ok = await self.search_missing(
+                        "episode", e.id, e.episode_file_id or 0, wanted,
+                        row.subtitles, profile_langs, attempts,
+                        lambda lang, e=e: self.bazarr.start_episode_search(
+                            series.id, e.id, lang, profile_id))
+                except _STOPS:
+                    raise
+                except Exception:
+                    if self.clients_swapped():
+                        raise _ClientsSwapped()
+                    failed += 1
+                    logger.warning("Subtitle fetch: an episode search failed "
+                                   "(tmdb=%d, episode=%d); going on with the "
+                                   "next episode", tmdb_id, e.id,
+                                   exc_info=True)
+                    continue
                 if not ok:
                     return
+        if failed:
+            raise _EpisodesFailed(failed)
 
 
 async def _user_requests(seerr, seerr_id: int) -> list:
@@ -367,6 +428,8 @@ async def run_subtitle_fetch(app, now: Optional[float] = None) -> PassResult:
             for media_type, tmdb_id in order:
                 result.titles += 1
                 try:
+                    if run.clients_swapped():
+                        raise _ClientsSwapped()
                     if media_type == "movie":
                         await run.movie(tmdb_id, tracked[(media_type, tmdb_id)])
                     else:
@@ -375,13 +438,15 @@ async def run_subtitle_fetch(app, now: Optional[float] = None) -> PassResult:
                             tvdb.get(tmdb_id, 0),
                             new_numbers.get(tmdb_id, set()))
                     consecutive_failures = 0
-                except (_BazarrDown, _PassEnd):
+                except _STOPS:
                     raise
                 except Exception:
+                    if run.clients_swapped():
+                        raise _ClientsSwapped()
                     result.failed_titles += 1
                     consecutive_failures += 1
                     logger.warning("Subtitle fetch: a %s could not be "
-                                   "read (tmdb=%d)", media_type, tmdb_id,
+                                   "fully processed (tmdb=%d)", media_type, tmdb_id,
                                    exc_info=True)
                     if consecutive_failures >= TITLE_FAILURES_MAX:
                         logger.warning("Subtitle fetch: %d titles in a row "
@@ -394,6 +459,9 @@ async def run_subtitle_fetch(app, now: Optional[float] = None) -> PassResult:
                        "pass, the next one starts normally")
     except _PassEnd:
         pass
+    except _ClientsSwapped:
+        logger.info("Subtitle fetch: the settings changed during the pass; "
+                    "ending it, the next one uses the new connections")
     except TimeoutError:
         logger.warning("Subtitle fetch: the pass ran past %d minutes; "
                        "ending it", PASS_DEADLINE_S // 60)

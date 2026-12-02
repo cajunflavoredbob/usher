@@ -72,13 +72,18 @@ class FakeBazarr:
                                profile_id=self.movies[i][0])
                 for i in ids if i in self.movies]
 
-    async def start_episode_search(self, series_id, episode_id, language):
+    async def start_episode_search(self, series_id, episode_id, language,
+                                   profile_id=None):
+        # A real client given no profile id would read it first; the pass
+        # must hand over the one it already read.
+        assert profile_id is not None
         await self._gate()
         if self.series.get(series_id) is None:
-            raise TitleNotSearchableError("no language profile")
+            raise TitleNotSearchableError(TitleNotSearchableError.NO_PROFILE)
         self.searches.append(("episode", episode_id, language))
 
-    async def start_movie_search(self, radarr_id, language):
+    async def start_movie_search(self, radarr_id, language, profile_id=None):
+        assert profile_id is not None
         await self._gate()
         self.searches.append(("movie", radarr_id, language))
 
@@ -172,7 +177,7 @@ async def test_only_profile_languages_wanted_means_no_episode_calls(rig):
     await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
     await rig.run()
     assert rig.bazarr.searches == []
-    rig.sonarr.get_series_episodes.assert_not_awaited()
+    assert rig.bazarr.calls == 2  # profile list and series profile only
 
 
 async def test_a_separate_or_built_in_subtitle_is_not_searched(rig):
@@ -326,14 +331,15 @@ async def test_a_pass_with_more_missing_languages_than_the_cap_starts_exactly_th
 async def test_new_imports_are_searched_before_the_back_catalogue(rig):
     await rig.user(ALICE, 1, "fr")
     await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
-    # Episode 103 is the new import; with a cap of 1 it must be the one.
+    # Episode 101 is the new import. Without new-first ordering the highest
+    # numbered episode (103) would go first; with a cap of 1 it must be 101.
     await rig.store.add_new_content("sonarr:1", "episode", SHOW_TMDB, "S",
-                                    season=1, episode=3, tvdb_id=SHOW_TVDB)
+                                    season=1, episode=1, tvdb_id=SHOW_TVDB)
     rig.file_ids = {101: 1, 102: 2, 103: 3}
     rig.bazarr.episodes = {101: [], 102: [], 103: []}
     rig.settings.bazarr_searches_per_pass = 1
     await rig.run()
-    assert rig.bazarr.searches == [("episode", 103, "fr")]
+    assert rig.bazarr.searches == [("episode", 101, "fr")]
 
 
 async def test_a_title_with_a_new_import_is_visited_before_other_titles(rig):
@@ -373,7 +379,11 @@ async def test_a_title_unknown_to_bazarr_is_skipped_and_the_pass_goes_on(rig):
     await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
     await rig.store.add_subscription(ALICE, "movie", MOVIE_TMDB, "M")
     rig.bazarr.series = {}
+    rig.file_ids = {101: 1}
     rig.bazarr.movies = {MOVIE_ID: (1, [])}
+    # The show is visited first (new import), so the movie comes after it.
+    await rig.store.add_new_content("sonarr:1", "episode", SHOW_TMDB, "S",
+                                    season=1, episode=1, tvdb_id=SHOW_TVDB)
     result = await rig.run()
     assert rig.bazarr.searches == [("movie", MOVIE_ID, "fr")]
     assert result.unknown_to_bazarr == 1
@@ -423,7 +433,7 @@ async def test_a_search_whose_answer_is_lost_counts_as_tried(rig):
     await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
     rig.file_ids = {101: 1}
 
-    async def lost(series_id, episode_id, language):
+    async def lost(series_id, episode_id, language, profile_id=None):
         raise AmbiguousWriteError("Bazarr")
     rig.bazarr.start_episode_search = lost
     result = await rig.run()
@@ -438,6 +448,9 @@ async def test_a_sonarr_call_that_hangs_skips_that_title_only(rig, monkeypatch):
     await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
     await rig.store.add_subscription(ALICE, "movie", MOVIE_TMDB, "M")
     rig.bazarr.movies = {MOVIE_ID: (1, [])}
+    # The show is visited first (new import), so the movie comes after it.
+    await rig.store.add_new_content("sonarr:1", "episode", SHOW_TMDB, "S",
+                                    season=1, episode=1, tvdb_id=SHOW_TVDB)
 
     async def hang(tvdb):
         await asyncio.sleep(3600)
@@ -521,3 +534,108 @@ async def test_the_job_is_scheduled_only_with_bazarr_and_the_switch_on(
     settings.bazarr_fetch_subtitles = False
     sf.sync_subtitle_fetch_job(app)
     assert jobs() == ()
+
+
+async def test_a_failed_episode_search_skips_that_episode_only(rig):
+    from http_util import PermanentAPIError
+    await rig.user(ALICE, 1, "fr")
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+    rig.bazarr.episodes = {101: [], 102: [], 103: []}
+    real = rig.bazarr.start_episode_search
+
+    async def start(series_id, episode_id, language, profile_id=None):
+        if episode_id == 103:
+            raise PermanentAPIError("gone", status_code=404, service="Bazarr")
+        await real(series_id, episode_id, language, profile_id)
+    rig.bazarr.start_episode_search = start
+    result = await rig.run()
+    assert rig.bazarr.searches == [("episode", 102, "fr"),
+                                   ("episode", 101, "fr")]
+    assert result.failed_titles == 1
+    assert result.bazarr_down is False
+
+
+async def test_a_5xx_on_the_search_may_have_landed_so_it_counts_as_tried(rig):
+    await rig.user(ALICE, 1, "fr")
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+    rig.file_ids = {101: 1}
+
+    async def boom(series_id, episode_id, language, profile_id=None):
+        raise TransientAPIError("5xx", service="Bazarr")
+    rig.bazarr.start_episode_search = boom
+    result = await rig.run()
+    assert result.bazarr_down is True
+    assert result.searches == 1
+    attempts = await rig.store.get_subtitle_attempts("episode", [101])
+    assert attempts[(101, "fr")][1] == 1
+
+
+async def test_a_timeout_while_reading_the_profile_records_no_attempt(
+        rig, monkeypatch):
+    monkeypatch.setattr(sf, "CALL_DEADLINE_S", 0.05)
+    await rig.user(ALICE, 1, "fr")
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+
+    async def hang(series_id):
+        await asyncio.sleep(3600)
+    rig.bazarr.get_series_profile = hang
+    result = await asyncio.wait_for(rig.run(), 5)
+    assert result.bazarr_down is True
+    assert result.searches == 0
+    assert await rig.store.get_subtitle_attempts("episode", [101]) == {}
+
+
+async def test_a_settings_save_mid_pass_ends_the_pass_quietly(rig, caplog):
+    await rig.user(ALICE, 1, "fr")
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+    await rig.store.add_subscription(ALICE, "movie", MOVIE_TMDB, "M")
+    rig.bazarr.movies = {MOVIE_ID: (1, [])}
+    await rig.store.add_new_content("sonarr:1", "episode", SHOW_TMDB, "S",
+                                    season=1, episode=1, tvdb_id=SHOW_TVDB)
+    rig.file_ids = {101: 1}
+
+    async def closed(*a, **kw):
+        # The settings save swaps the clients, then the old one is closed.
+        rig.app.bot_data["bazarr"] = FakeBazarr()
+        raise RuntimeError("Cannot send a request, as the client has been "
+                           "closed.")
+    rig.bazarr.get_series_profile = closed
+    with caplog.at_level(logging.WARNING, logger="usher"):
+        result = await rig.run()
+    assert result.failed_titles == 0
+    assert result.bazarr_down is False
+    assert result.titles == 1  # the movie after it was not started
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+async def test_a_stale_attempt_row_for_a_language_no_longer_wanted_is_deleted(rig):
+    await rig.user(ALICE, 1, "fr")
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+    rig.file_ids = {101: 1}
+    rig.bazarr.episodes = {101: []}
+    await rig.store.record_subtitle_attempt("episode", 101, "de", 1, NOW)
+    await rig.run()
+    attempts = await rig.store.get_subtitle_attempts("episode", [101])
+    assert set(attempts) == {(101, "fr")}
+
+
+async def test_a_row_for_a_language_now_in_the_profile_is_cleared_even_when_every_wanted_language_is_in_it(rig):
+    await rig.user(ALICE, 1, "en")
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+    await rig.store.add_subscription(ALICE, "movie", MOVIE_TMDB, "M")
+    rig.bazarr.movies = {MOVIE_ID: (1, [])}
+    await rig.store.record_subtitle_attempt("episode", 101, "en", 1001, NOW)
+    await rig.store.record_subtitle_attempt("movie", MOVIE_ID, "en", 900, NOW)
+    await rig.run()
+    assert await rig.store.get_subtitle_attempts("episode", [101]) == {}
+    assert await rig.store.get_subtitle_attempts("movie", [MOVIE_ID]) == {}
+
+
+async def test_a_clock_moved_back_counts_as_due(rig):
+    await rig.user(ALICE, 1, "fr")
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+    rig.file_ids = {101: 1}
+    rig.bazarr.episodes = {101: []}
+    await rig.run(now=NOW)
+    await rig.run(now=NOW - 3600)
+    assert len(rig.bazarr.searches) == 2

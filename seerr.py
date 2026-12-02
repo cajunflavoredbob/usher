@@ -975,8 +975,9 @@ class SeerrClient:
         as_plex_token, Seerr narrows to that user's requests only when the
         user lacks MANAGE_REQUESTS and REQUEST_VIEW; a user holding either
         still gets everyone's, so pass requested_by (a Seerr user id) to
-        pin the list to one user. `skip` is how many results to pass over (paging). Returns (items, total) like list_issues --
-        total can exceed len(items) at `take`."""
+        pin the list to one user. `skip` is how many results to pass over
+        (paging). Returns (items, total) like list_issues -- total can exceed
+        len(items) at `take`."""
         client = await self._client_for(as_plex_token)
         params: dict = {"filter": filter, "take": take, "sort": "added"}
         if requested_by is not None:

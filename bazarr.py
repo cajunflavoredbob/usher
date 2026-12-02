@@ -36,7 +36,14 @@ _MAX_PAGES = 200
 class TitleNotSearchableError(Exception):
     """A search was refused before any call to Bazarr's search route: Bazarr
     does not know the title, or the title has no language profile (Bazarr's
-    queued job would fail for it)."""
+    queued job would fail for it). `reason` is UNKNOWN or NO_PROFILE."""
+    UNKNOWN = "unknown"
+    NO_PROFILE = "no_profile"
+
+    def __init__(self, reason: str):
+        super().__init__("unknown to Bazarr" if reason == self.UNKNOWN
+                         else "no language profile")
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -208,33 +215,42 @@ class BazarrClient:
         return True, _profile_id(rows[0])
 
     async def start_episode_search(self, series_id: int, episode_id: int,
-                                   language: str) -> None:
+                                   language: str,
+                                   profile_id: Optional[int] = None) -> None:
         """Queue a search for one plain (not forced, not hearing-impaired)
         subtitle language of an episode: PATCH /episodes/subtitles. Bazarr
         answers 204 with no body whatever the job later finds, so this says
         only that the search was queued. The series' profile is read first;
         a series Bazarr does not know, or that has no profile, raises
-        TitleNotSearchableError before the PATCH is sent."""
+        TitleNotSearchableError before the PATCH is sent. A caller that has
+        just read the profile passes `profile_id` and saves the second read;
+        without one the client reads it itself, and a missing profile is
+        refused either way."""
         _check_language(language)
-        known, profile = await self.get_series_profile(series_id)
-        if not known or profile is None:
-            raise TitleNotSearchableError(
-                "unknown to Bazarr" if not known else "no language profile")
+        if profile_id is None:
+            known, profile_id = await self.get_series_profile(series_id)
+            if not known:
+                raise TitleNotSearchableError(TitleNotSearchableError.UNKNOWN)
+        if profile_id is None:
+            raise TitleNotSearchableError(TitleNotSearchableError.NO_PROFILE)
         await execute(self._client, "PATCH", "/episodes/subtitles",
                       service=_SERVICE,
                       params={"seriesid": series_id, "episodeid": episode_id,
                               "language": language, "forced": "false",
                               "hi": "false"})
 
-    async def start_movie_search(self, radarr_id: int, language: str) -> None:
+    async def start_movie_search(self, radarr_id: int, language: str,
+                                 profile_id: Optional[int] = None) -> None:
         """Queue a search for one plain subtitle language of a movie:
         PATCH /movies/subtitles, with the same 204 and profile rules as
-        start_episode_search."""
+        start_episode_search (including `profile_id`)."""
         _check_language(language)
-        known, profile = await self.get_movie_profile(radarr_id)
-        if not known or profile is None:
-            raise TitleNotSearchableError(
-                "unknown to Bazarr" if not known else "no language profile")
+        if profile_id is None:
+            known, profile_id = await self.get_movie_profile(radarr_id)
+            if not known:
+                raise TitleNotSearchableError(TitleNotSearchableError.UNKNOWN)
+        if profile_id is None:
+            raise TitleNotSearchableError(TitleNotSearchableError.NO_PROFILE)
         await execute(self._client, "PATCH", "/movies/subtitles",
                       service=_SERVICE,
                       params={"radarrid": radarr_id, "language": language,

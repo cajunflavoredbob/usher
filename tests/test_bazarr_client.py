@@ -312,3 +312,22 @@ async def test_a_search_that_fails_raises_instead_of_claiming_it_started():
     with pytest.raises(PermanentAPIError):
         await client.start_episode_search(7, 11, "fr")
     await client.close()
+
+
+async def test_a_given_profile_id_saves_the_second_read_and_none_is_still_refused():
+    from bazarr import TitleNotSearchableError
+    patches = []
+    routes = _search_routes(None, patches)
+    client = _client(routes)
+    # The routes would say "no profile"; a caller-supplied id skips the read.
+    await client.start_episode_search(7, 11, "fr", profile_id=1)
+    await client.start_movie_search(5, "fr", profile_id=1)
+    assert len(patches) == 2
+    with pytest.raises(TitleNotSearchableError) as caught:
+        await client.start_episode_search(7, 11, "fr")
+    assert caught.value.reason == TitleNotSearchableError.NO_PROFILE
+    with pytest.raises(TitleNotSearchableError) as caught:
+        await client.start_episode_search(8, 11, "fr")
+    assert caught.value.reason == TitleNotSearchableError.UNKNOWN
+    assert len(patches) == 2
+    await client.close()
