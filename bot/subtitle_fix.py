@@ -37,8 +37,9 @@ Starting (`resolve_target`, `start_search`):
   first write is sent but the search is refused or lost, the outcome is MAYBE:
   the old subtitle may be gone, so the use is kept and the row is polled. A
   first write whose answer was lost is MAYBE and no search is sent (`how` is
-  then ""). Either way the Reporter is told the old subtitle was (or may have
-  been) removed and that no new search could be started.
+  then ""). The Reporter is told the old subtitle was (or may have been)
+  removed and that a new search couldn't be started (refused) or couldn't
+  be confirmed to have started (lost answer).
 - A sync is one PATCH with action sync for that file (path as the service
   reports it). The service queues the job and answers at once, and logs a
   "synced" history row for that subtitle file when it rewrote it: the baseline
@@ -168,7 +169,7 @@ class StartOutcome:
     a search (0 for a search that was sent: a language the file has is
     refused), "synced" history rows of the picked file for a sync, or download
     rows of the picked slot for a replace. `marker` is a replace's
-    list of the separate subtitles it started from (see
+    JSON record of the slot's flag and subtitle ids it started from (see
     `baseline_marker`), a sync's the file it synced (see `sync_marker`). A
     replace's `baseline` is the count of download rows for its slot. `how` is
     a replace's first step: "blacklisted" or "replaced" ("" when it did not
@@ -368,7 +369,7 @@ def separate_state(subtitles: list[SubtitleInfo], language: str) -> str:
 def no_separate_text(name: str, state: str) -> str:
     """What a Reporter reads when a replace or sync has no separate subtitle
     to work on (`state` from separate_state: "builtin" or "none"); the flow
-    shows No subtitles and Report to Admin beside it."""
+    shows Report to Admin beside it, and No subtitles too for "none"."""
     if state == "builtin":
         return (f"The {name} subtitles on this file are built into the "
                 "video, so I can't replace or re-time them. Tap Report to "
@@ -481,7 +482,7 @@ async def _prepare(bazarr, target: SubtitleTarget, language: str,
     ((row, profile), pick, history, None) or (None, None, None, a FAILED
     outcome). With `need_profile` (a replace, which searches afterwards) the
     title's language profile is checked too, so a fix never removes a
-    subtitle the search then cannot follow; a sync reads no profile and
+    subtitle for want of a language profile; a sync reads no profile and
     `profile` is None."""
     try:
         row = await read_subtitles(bazarr, target.item_kind, target.item_id)

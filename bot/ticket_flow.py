@@ -1214,8 +1214,8 @@ async def _subtitle_refusal(ctx, choice: str, code: str
     """None when the chosen fix can go ahead for `code`. No subtitles is
     refused when the title's file already has the language (this fix is for
     a missing one); Wrong subtitles and Out of sync are refused when the file
-    has no separate subtitle in it (none, or only a built-in one), and then
-    No subtitles is offered too. A file that cannot be read is not a refusal:
+    has no separate subtitle in it (none, or only a built-in one), and when
+    it has none No subtitles is offered too. A file that cannot be read is not a refusal:
     the Fix checks again before it sends anything."""
     if choice == CHOICE_NONE:
         name = await _name_if_on_file(ctx, code)
@@ -1236,8 +1236,10 @@ async def _subtitle_refusal(ctx, choice: str, code: str
     if state == "ok":
         return None
     names = await language_names(bazarr) or {}
+    # No subtitles only helps when the file has none in the language: with a
+    # built-in one it would be refused as already on the file.
     return _Refusal(no_separate_text(names.get(code, code), state),
-                    offer_missing=True)
+                    offer_missing=state == "none")
 
 
 async def _refuse_language(update: Update, ctx: ContextTypes.DEFAULT_TYPE,

@@ -1803,7 +1803,7 @@ async def test_a_language_with_no_subtitle_on_the_file_offers_no_subtitles_or_re
     assert await fresh_store.count_autofix_24h(USER) == 0
 
 
-async def test_a_built_in_only_subtitle_is_refused_with_the_same_two_offers(
+async def test_a_built_in_only_subtitle_is_refused_with_report_to_admin_only(
         fresh_store):
     ctx = await _wire(fresh_store, languages=["en"])
     bz = ctx.bot_data["bazarr"]
@@ -1813,7 +1813,7 @@ async def test_a_built_in_only_subtitle_is_refused_with_the_same_two_offers(
     edit = update.callback_query.edits[-1]
     assert "built into the video" in edit["text"]
     assert [t for t, _ in _buttons(edit["reply_markup"])] == [
-        "🔎 No subtitles", "📨 Report to Admin"]
+        "📨 Report to Admin"]
     assert bz.calls == []
 
 
