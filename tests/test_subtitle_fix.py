@@ -374,6 +374,14 @@ async def test_a_5xx_on_the_send_may_have_landed():
     assert out.status == sfx.MAYBE
 
 
+async def test_a_connect_failure_on_the_send_gives_the_use_back_and_says_it_was_not_sent():
+    bz = FakeBazarr()
+    bz.search_error = TransientAPIError("no route", service="Bazarr")
+    out = await sfx.start_search(_bd(bz), MOVIE_TARGET, "en")
+    assert out.status == sfx.FAILED
+    assert out.message == sfx._UNREACHABLE
+
+
 async def test_a_client_closed_mid_send_by_a_reload_may_have_landed():
     bz = FakeBazarr()
     bz.search_error = RuntimeError("client closed")

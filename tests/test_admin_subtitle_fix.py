@@ -356,7 +356,7 @@ async def test_a_search_the_service_cannot_take_says_so_deletes_the_card_and_giv
 async def test_a_search_whose_answer_was_lost_is_followed_and_keeps_its_use(
         fresh_store):
     ctx = await _ctx(fresh_store, languages=["fr"])
-    ctx.bot_data["bazarr"].search_error = TransientAPIError("timeout")
+    ctx.bot_data["bazarr"].search_error = TransientAPIError("timeout", status_code=504)
     await _tap(tk_fix_subtitles, ctx, f"{TK_FIX_SUB_SEARCH}:5")
     assert "I couldn't confirm the search started" in _card_texts(ctx)[-1]
     assert len(await fresh_store.list_pending_subtitle_searches()) == 1

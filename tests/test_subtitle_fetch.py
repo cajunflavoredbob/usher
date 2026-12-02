@@ -555,19 +555,37 @@ async def test_a_failed_episode_search_skips_that_episode_only(rig):
     assert result.bazarr_down is False
 
 
-async def test_a_5xx_on_the_search_may_have_landed_so_it_counts_as_tried(rig):
+@pytest.mark.parametrize("status", [503, 408])
+async def test_a_5xx_or_408_on_the_search_may_have_landed_so_it_counts_as_tried(
+        rig, status):
     await rig.user(ALICE, 1, "fr")
     await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
     rig.file_ids = {101: 1}
 
     async def boom(series_id, episode_id, language, profile_id=None):
-        raise TransientAPIError("5xx", service="Bazarr")
+        raise TransientAPIError("late", service="Bazarr", status_code=status)
     rig.bazarr.start_episode_search = boom
     result = await rig.run()
     assert result.bazarr_down is True
     assert result.searches == 1
     attempts = await rig.store.get_subtitle_attempts("episode", [101])
     assert attempts[(101, "fr")][1] == 1
+
+
+@pytest.mark.parametrize("status", [None, 429])
+async def test_a_search_that_never_left_is_not_counted_as_tried(rig, status):
+    await rig.user(ALICE, 1, "fr")
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+    rig.file_ids = {101: 1}
+
+    async def boom(series_id, episode_id, language, profile_id=None):
+        raise TransientAPIError("unsent", service="Bazarr",
+                                status_code=status)
+    rig.bazarr.start_episode_search = boom
+    result = await rig.run()
+    assert result.bazarr_down is True
+    assert result.searches == 0
+    assert await rig.store.get_subtitle_attempts("episode", [101]) == {}
 
 
 async def test_a_timeout_while_reading_the_profile_records_no_attempt(

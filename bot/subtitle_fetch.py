@@ -72,7 +72,8 @@ TITLE_FAILURES_MAX = 5
 
 class _BazarrDown(Exception):
     """Bazarr did not answer in a usable way. `maybe_sent` is True for a write
-    whose outcome is unknown."""
+    whose outcome is unknown. A connect failure or a 429 is not that: the
+    request did not go."""
     def __init__(self, maybe_sent: bool = False):
         super().__init__("no answer")
         self.maybe_sent = maybe_sent
@@ -123,8 +124,11 @@ async def _bz(coro, *, write: bool = False,
     except AmbiguousWriteError as exc:
         raise _BazarrDown(maybe_sent=True) from exc
     except TransientAPIError as exc:
-        # A 5xx on a write may have landed, like a lost answer.
-        raise _BazarrDown(maybe_sent=write) from exc
+        # A write may have landed only when the error came after the send: a
+        # status that is not 429 (a 5xx or 408). A connect failure has no
+        # status and a 429 means the request was not taken, so neither sent it.
+        sent = exc.status_code is not None and exc.status_code != 429
+        raise _BazarrDown(maybe_sent=write and sent) from exc
     except APIError as exc:
         if exc.status_code in (401, 403):
             raise _BazarrDown() from exc
