@@ -128,8 +128,9 @@ def split_languages(value) -> list[str]:
 
 
 def has_undetermined(value) -> bool:
-    """True when a media info string has a token `split_languages` drops: an
-    empty one, or one that normalises to "und" or "unknown"."""
+    """True when a media info string has an empty token, or one that
+    normalises to "und" or "unknown" (the tokens split_languages drops apart
+    from repeats)."""
     if not isinstance(value, str):
         return False
     return any(not part.strip() or normalise(part) in ("und", "unknown", "")
