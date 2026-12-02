@@ -234,7 +234,12 @@ async def start_search(bot_data: dict, target: SubtitleTarget,
     if row is None:
         return StartOutcome(FAILED, _NOT_SET_UP)
     if baseline > 0:
-        return StartOutcome(FAILED, already_has_text(language_name or language))
+        # The Ticket is already filed here (the early check could not read
+        # the file), so there is no Report to Admin button to point at.
+        return StartOutcome(
+            FAILED, f"The file already has {language_name or language} "
+            "subtitles, so no search was started. Your report stays open "
+            "for the Admin.")
     try:
         if target.item_kind == "movie":
             if row.profile_id is None:
@@ -266,7 +271,8 @@ async def start_search(bot_data: dict, target: SubtitleTarget,
 
 
 def already_has_text(name: str) -> str:
-    """What a Reporter reads when the file already has the language."""
+    """What a Reporter reads when the file already has the language and no
+    Ticket has been filed yet (Report to Admin is offered beside it)."""
     return (f"The file already has {name} subtitles. If they are wrong or out "
             "of sync, tap Report to Admin and the Admin will look at it.")
 

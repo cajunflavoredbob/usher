@@ -2801,7 +2801,7 @@ class UserStore:
 
     async def prune_autofix_history(self) -> tuple[int, int]:
         """Delete rows nothing reads anymore, so the tables do not grow for
-        the life of the install: pending_autofixes rows in a terminal state
+        the life of the install. Among other things: pending_autofixes rows in a terminal state
         (only 'pending' is ever polled) older than 7 days;
         pending_subtitle_searches rows that are no longer pending, also older
         than 7 days (not counted in the return value); autofix_events older
