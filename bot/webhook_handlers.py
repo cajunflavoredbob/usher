@@ -34,6 +34,12 @@ from bot.shared import (
 
 logger = logging.getLogger("usher")
 
+# The Admin's new-Ticket DM for an Audio Ticket links this, so the cause (the
+# language custom formats) can be fixed and not only the file.
+_TRASH_LANGUAGE_GUIDE = (
+    "https://trash-guides.info/Sonarr/Tips/"
+    "How-to-setup-language-custom-formats")
+
 
 async def _issue_party_ids(
     app: Application, ticket_id: int,
@@ -403,6 +409,9 @@ async def handle_seerr_reported(app: Application, payload: dict) -> None:
                 playback_lines(app.bot_data, issue),
                 ticket_languages_line(app.bot_data, issue))
             lines += languages + playback
+    if issue_type_str == "AUDIO":
+        lines.append(f'<a href="{_TRASH_LANGUAGE_GUIDE}">TRaSH guide: '
+                     f'language custom formats in Sonarr</a>')
     lines += [
         "",
         "<b>Description:</b>",

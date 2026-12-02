@@ -66,6 +66,7 @@ from bot.shared import (
     DESCRIPTION,
     ISSUE_KEYS,
     ISSUE_OWNER_KEY,
+    ISSUE_TYPE_AUDIO,
     ISSUE_TYPE_SUBTITLES,
     ISSUE_TYPES,
     OFFER_AUTOFIX,
@@ -106,7 +107,7 @@ from bot.subtitle_fix import (CHOICE_NONE, CHOICE_SYNC, CHOICE_WRONG,
                               PICKER_QUESTION, Refusal, language_buttons,
                               language_options, language_refusal, run_fix,
                               started_text, watch_line)
-from bot.tickets import describe_fix_target, run_arr_action
+from bot.tickets import FixAction, describe_fix_target, run_arr_action
 from telegram.helpers import escape_markdown
 from const import (
     AUTOFIX_TIMEOUT_HOURS,
@@ -900,6 +901,7 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     if (issue_type == ISSUE_TYPE_SUBTITLES
             and ctx.bot_data.get("bazarr") is not None):
         return await _offer_subtitle_fix(update, ctx, recent, remaining_msg)
+    skips_release = _auto_fix_skips_release(issue_type)
     version = _current_version(ctx)
     report_btn = InlineKeyboardButton(
         "📨 Report to Admin",
@@ -912,8 +914,8 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
                 callback_data=f"{TICKET_AUTOFIX_OFFER}:{version}:yes"),
         ]]
         question = (
-            f"{_retry_warning(recent)}\n\n"
-            "Try auto-fix anyway? This will delete the file and trigger a new search."
+            f"{_retry_warning(recent, skips_release=skips_release)}\n\n"
+            f"Try auto-fix anyway? {_auto_fix_effect(skips_release)}"
         )
     else:
         rows = [[
@@ -922,7 +924,7 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
                 callback_data=f"{TICKET_AUTOFIX_OFFER}:{version}:yes"),
             report_btn,
         ]]
-        question = "Try to auto-fix? This will delete the file and trigger a new search."
+        question = f"Try to auto-fix? {_auto_fix_effect(skips_release)}"
     sent = await update.effective_message.reply_text(
         f"{question}{remaining_msg}",
         reply_markup=InlineKeyboardMarkup(rows),
@@ -951,7 +953,25 @@ def _fix_age_text(seconds: int) -> str:
     return f"{days} day{'s' if days != 1 else ''} ago"
 
 
-def _retry_warning(event) -> str:
+def _auto_fix_skips_release(issue_type) -> bool:
+    """An Audio Ticket's Auto-fix is a Mark Failed: it blocklists the current
+    release, so the same wrong-language release is not grabbed again."""
+    return issue_type == ISSUE_TYPE_AUDIO
+
+
+def _auto_fix_action(issue_type) -> FixAction:
+    return "mark_failed" if _auto_fix_skips_release(issue_type) else "fix"
+
+
+def _auto_fix_effect(skips_release: bool) -> str:
+    """What the Auto-fix offer says the Fix does."""
+    if skips_release:
+        return ("This will delete the file, skip this release and trigger "
+                "a new search.")
+    return "This will delete the file and trigger a new search."
+
+
+def _retry_warning(event, *, skips_release: bool = False) -> str:
     kind = _FIX_KIND_NAMES.get(event.kind, "A Fix")
     if event.kind in _SUBTITLE_KINDS:
         # It left the video alone, so "the same file" would be wrong.
@@ -962,8 +982,13 @@ def _retry_warning(event) -> str:
                      KIND_SUBTITLE_SYNC: " It could not be confirmed."
                      }[event.kind]
         return text
-    text = (f"⚠️ {kind} ran on this title {_fix_age_text(event.age_seconds)}, "
-            f"and another Auto-fix will likely grab the same file.")
+    if skips_release:
+        # The next Auto-fix skips the release now on disk, so "the same file"
+        # would be wrong.
+        text = f"⚠️ {kind} ran on this title {_fix_age_text(event.age_seconds)}."
+    else:
+        text = (f"⚠️ {kind} ran on this title {_fix_age_text(event.age_seconds)}, "
+                f"and another Auto-fix will likely grab the same file.")
     if event.outcome == OUTCOME_REPEAT:
         text += " It came back as a repeat."
     return text
@@ -1006,8 +1031,13 @@ async def ticket_offer_autofix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -
         ctx.user_data.get("media") or {}, ctx.user_data.get("season"),
         ctx.user_data.get("episode"), ctx.bot_data.get("sonarr"))
     target_text = f"{escape_markdown(target)}\n\n" if target else ""
+    if _auto_fix_skips_release(ctx.user_data.get("issue_type")):
+        effect = ("*delete the current file* from disk, skip this release "
+                  "and trigger a new download")
+    else:
+        effect = "*delete the current file* from disk and trigger a new download"
     sent = await q.edit_message_text(
-        f"{target_text}⚠️ This will *delete the current file* from disk and trigger a new download. Confirm?",
+        f"{target_text}⚠️ This will {effect}. Confirm?",
         reply_markup=InlineKeyboardMarkup(rows),
         parse_mode="Markdown",
     )
@@ -1530,7 +1560,9 @@ async def _submit_ticket_inner(
                     else:
                         plex_target = await _read_plex_target_for(
                             ctx, created.id, media["type"], season, episode)
-                        result = await run_arr_action(media, season, episode, radarr, sonarr, action="fix")
+                        result = await run_arr_action(
+                            media, season, episode, radarr, sonarr,
+                            action=_auto_fix_action(issue_type))
                 except Exception as exc:
                     logger.exception("auto-fix raised")
                     result = FixResult.failed(user_friendly_message(exc))
@@ -1551,8 +1583,13 @@ async def _submit_ticket_inner(
                     fix_note = f"{_FIX_NOTE_FAILED}: {result.message}"
                 else:
                     # A fresh download only started when the search step ran.
-                    fix_note = (_FIX_NOTE_RAN if result.should_poll
-                                else f"{_FIX_NOTE_NO_SEARCH}: {result.message}")
+                    if not result.should_poll:
+                        fix_note = f"{_FIX_NOTE_NO_SEARCH}: {result.message}"
+                    elif _auto_fix_skips_release(issue_type):
+                        # Whether the release was blocklisted is in the message.
+                        fix_note = f"{_FIX_NOTE_RAN} {result.message}"
+                    else:
+                        fix_note = _FIX_NOTE_RAN
                     # ok or partial: always log the autofix event; only enqueue the
                     # completion poller when search actually ran.
                     if result.should_poll:
