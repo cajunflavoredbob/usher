@@ -110,11 +110,14 @@ async def _other(coro):
     return await asyncio.wait_for(coro, CALL_DEADLINE_S)
 
 
-async def _bz(coro, *, write: bool = False):
-    """A Bazarr call under the time limit. Anything that says Bazarr is down
-    or unusable becomes _BazarrDown; other errors pass through."""
+async def _bz(coro, *, write: bool = False,
+              deadline: Optional[float] = None):
+    """A Bazarr call under the time limit (`deadline` seconds, CALL_DEADLINE_S
+    unless a caller needs longer). Anything that says Bazarr is down or
+    unusable becomes _BazarrDown; other errors pass through."""
     try:
-        return await asyncio.wait_for(coro, CALL_DEADLINE_S)
+        return await asyncio.wait_for(
+            coro, CALL_DEADLINE_S if deadline is None else deadline)
     except asyncio.TimeoutError as exc:
         raise _BazarrDown(maybe_sent=write) from exc
     except AmbiguousWriteError as exc:

@@ -1128,7 +1128,7 @@ ISSUE_KEYS: Final = ("media", "search_results", "seasons", "season", "episode",
                      "issue_type", "description", "research_parent",
                      "submitting_ticket", "rq_jump_media", "hub_origin",
                      "issue_chat", "issue_chat_draft", "subtitle_lang",
-                     "subtitle_offered")
+                     "subtitle_offered", "subtitle_choice")
 # The ones force-ending the /issue conversation leaves alone: a jump that
 # ends it hands the Hub origin to the next flow, and submitting_ticket belongs
 # to the in-flight submit (it pops its own marker itself).

@@ -108,7 +108,7 @@ A movie or show a User Requested, Follows or has a Subscription to, whatever the
 Usher asking Bazarr ahead of time for the missing Subtitle languages of every Tracked title, so subtitles are usually there before the User presses play. Only the Admin's Bazarr connection and its "Fetch subtitles for tracked titles" setting turn it on.
 
 **Subtitle fix**:
-A Fix through Bazarr that leaves the video file alone: search for a subtitle, replace the current one, or re-time it. Searching ("No subtitles" on a Subtitles Ticket) is built; replacing and re-timing are not yet. It takes a daily-limit slot like an Auto-fix and is logged as a subtitle search.
+A Fix through Bazarr that leaves the video file alone: search for a subtitle, replace the current one, or re-time it. Searching ("No subtitles" on a Subtitles Ticket), replacing ("Wrong subtitles") and re-timing ("Out of sync") are all built; the last two need a separate subtitle file in the language. It takes a daily-limit slot like an Auto-fix and is logged as a subtitle search, subtitle replace or subtitle sync.
 _Avoid_: Redownload (that deletes the video)
 
 ## Requests and notifications

@@ -14,15 +14,17 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from bazarr import SubtitleInfo, TitleNotSearchableError, TitleSubtitles
+from bazarr import (HistoryEntry, SubtitleInfo, TitleNotSearchableError,
+                    TitleSubtitles)
 from bot import subtitle_fix as sfx
 from bot import ticket_flow
 from bot.callback_prefixes import (ASK_ADMIN, TICKET_AUTOFIX_OFFER,
                                    TICKET_SUBFIX_LANG, TICKET_SUBFIX_OFFER)
 from bot.shared import (ISSUE_OWNER_KEY, PICK_SUBTITLE_FIX, PICK_SUBTITLE_LANG,
                         try_begin_action, media_action_key)
-from fix_kinds import (KIND_AUTO_FIX, KIND_SUBTITLE_SEARCH, OUTCOME_COMPLETE,
-                       OUTCOME_TIMEOUT)
+from fix_kinds import (KIND_AUTO_FIX, KIND_SUBTITLE_REPLACE,
+                       KIND_SUBTITLE_SEARCH, KIND_SUBTITLE_SYNC,
+                       OUTCOME_COMPLETE, OUTCOME_TIMEOUT)
 from http_util import PermanentAPIError, TransientAPIError
 from radarr import RadarrMovie
 from seerr import CreatedIssue
@@ -38,8 +40,16 @@ SHOW = {"type": "tv", "tmdb_id": 500, "tvdb_id": 5000, "seerr_media_id": 12,
         "title": "A Show", "year": "2025"}
 
 
-def sub(code, *, forced=False, path=None):
-    return SubtitleInfo(code2=code, forced=forced, path=path)
+def sub(code, *, forced=False, path=None, hi=False, size=None, sid=None):
+    return SubtitleInfo(code2=code, forced=forced, hi=hi, path=path,
+                        file_size=size, sub_id=sid)
+
+
+def hist(action=1, code="en", *, provider="prov", subs_id="s-1",
+         path="/m/a.en.srt", forced=False, hi=False):
+    return HistoryEntry(action=action, code2=code, forced=forced, hi=hi,
+                        provider=provider, subs_id=subs_id,
+                        subtitles_path=path)
 
 
 class FakeBazarr:
@@ -57,6 +67,55 @@ class FakeBazarr:
         self.episode_searches: list = []
         self.read_error = None
         self.search_error = None
+        # #100: history, the writes in the order they were made, and the
+        # error each write raises (by name: blacklist, delete, sync).
+        self.movie_history: dict = {60: []}
+        self.episode_history: dict = {70: []}
+        self.series_profile = (True, 1)
+        self.history_error = None
+        self.calls: list = []
+        self.write_errors: dict = {}
+
+    def _write(self, name, *args):
+        self.calls.append((name, *args))
+        if name in self.write_errors:
+            raise self.write_errors[name]
+
+    async def get_movie_history(self, radarr_id):
+        if self.history_error is not None:
+            raise self.history_error
+        return list(self.movie_history.get(radarr_id, []))
+
+    async def get_episode_history(self, episode_id):
+        if self.history_error is not None:
+            raise self.history_error
+        return list(self.episode_history.get(episode_id, []))
+
+    async def get_series_profile(self, series_id):
+        return self.series_profile
+
+    async def blacklist_movie_subtitle(self, radarr_id, provider, subs_id,
+                                       language, path):
+        self._write("blacklist", "movie", radarr_id, provider, subs_id,
+                    language, path)
+
+    async def blacklist_episode_subtitle(self, series_id, episode_id, provider,
+                                         subs_id, language, path):
+        self._write("blacklist", "episode", series_id, episode_id, provider,
+                    subs_id, language, path)
+
+    async def delete_movie_subtitle(self, radarr_id, language, forced, hi,
+                                    path):
+        self._write("delete", "movie", radarr_id, language, forced, hi, path)
+
+    async def delete_episode_subtitle(self, series_id, episode_id, language,
+                                      forced, hi, path):
+        self._write("delete", "episode", series_id, episode_id, language,
+                    forced, hi, path)
+
+    async def start_subtitle_sync(self, kind, item_id, language, path,
+                                  forced=False, hi=False):
+        self._write("sync", kind, item_id, language, path, forced, hi)
 
     async def get_movie_subtitles(self, ids):
         if self.read_error is not None:
@@ -72,12 +131,14 @@ class FakeBazarr:
                 for i in ids if i in self.episode_subs]
 
     async def start_movie_search(self, radarr_id, language, profile_id=None):
+        self.calls.append(("search", "movie", radarr_id, language))
         if self.search_error is not None:
             raise self.search_error
         self.movie_searches.append((radarr_id, language, profile_id))
 
     async def start_episode_search(self, series_id, episode_id, language,
                                    profile_id=None):
+        self.calls.append(("search", "episode", episode_id, language))
         if self.search_error is not None:
             raise self.search_error
         self.episode_searches.append((series_id, episode_id, language))
@@ -368,11 +429,12 @@ def _poll_ctx(store, bazarr, *, admin=ADMIN):
 
 
 async def _started(store, *, user=USER, baseline=0, message_id=None,
-                   minutes=30, file_marker=""):
-    event = await store.log_autofix(user, "movie", 600,
-                                    kind=KIND_SUBTITLE_SEARCH)
+                   minutes=30, file_marker="", kind=KIND_SUBTITLE_SEARCH,
+                   marker=""):
+    event = await store.log_autofix(user, "movie", 600, kind=kind)
     sid = await _row(store, user_id=user, baseline=baseline, event_id=event,
-                     timeout_minutes=minutes, file_marker=file_marker)
+                     timeout_minutes=minutes, file_marker=file_marker,
+                     fix_kind=kind, baseline_marker=marker)
     if message_id:
         await store.set_subtitle_search_message(sid, message_id, "")
     return sid, event
@@ -841,19 +903,6 @@ async def test_the_daily_allowance_is_shown_on_the_subtitle_choice(fresh_store):
     assert "(Auto-fixes remaining today: 3)" in reply["text"]
 
 
-async def test_wrong_subtitles_and_out_of_sync_say_coming_soon_and_start_nothing(
-        fresh_store):
-    ctx = await _wire(fresh_store, languages=["en"])
-    await _describe(ctx)
-    for choice in ("wrong", "sync"):
-        state, update = await _tap(ctx, f"{TICKET_SUBFIX_OFFER}:{_v(ctx)}:{choice}")
-        assert state is None
-        text, alert = update.callback_query.answers[-1]
-        assert "coming soon" in text and alert
-    ctx.bot_data["seerr"].create_issue.assert_not_awaited()
-    assert ctx.bot_data["bazarr"].movie_searches == []
-
-
 async def test_report_to_admin_files_the_ticket_with_no_fix(fresh_store):
     ctx = await _wire(fresh_store, languages=["en"])
     await _describe(ctx)
@@ -982,8 +1031,10 @@ async def test_when_no_language_can_be_listed_the_report_goes_to_the_admin_witho
 # --- the Fix itself ------------------------------------------------------------------
 
 
-async def _run_fix(ctx, user=USER, lang="en"):
+async def _run_fix(ctx, user=USER, lang="en", choice=None):
     ctx.user_data["subtitle_lang"] = lang
+    if choice is not None:
+        ctx.user_data["subtitle_choice"] = choice
     update = make_update(callback_data="x", user_id=user)
     await ticket_flow._submit_ticket_inner(update, ctx, autofix=True)
     return update
@@ -1182,3 +1233,694 @@ async def test_a_subtitle_language_left_in_the_draft_is_ignored_on_a_video_ticke
         await ticket_flow._submit_ticket_inner(update, ctx, autofix=True)
     arr.assert_awaited_once()
     assert ctx.bot_data["bazarr"].movie_searches == []
+
+
+# --- #100: wrong subtitles and out of sync -------------------------------------
+
+EN_PATH = "/m/a.en.srt"
+
+
+def _with_en(bz, *subs, history=()):
+    """A movie that has a separate English subtitle (and the given history)."""
+    bz.movie_subs[60] = (1, list(subs) or [sub("en", path=EN_PATH, size=10,
+                                                sid=1)])
+    bz.movie_history[60] = list(history)
+
+
+async def test_a_replace_with_a_matching_history_row_blacklists_it_once_then_searches_once():
+    bz = FakeBazarr()
+    _with_en(bz, history=[hist(provider="opensubtitlescom", subs_id="abc")])
+    out = await sfx.start_replace(_bd(bz), MOVIE_TARGET, "en")
+    assert out.status == sfx.STARTED and out.how == "blacklisted"
+    assert bz.calls == [
+        ("blacklist", "movie", 60, "opensubtitlescom", "abc", "en", EN_PATH),
+        ("search", "movie", 60, "en")]
+
+
+async def test_an_episode_replace_blacklists_with_the_series_and_episode_ids():
+    bz = FakeBazarr()
+    bz.episode_subs[70] = [sub("en", path="/tv/a.en.srt", size=5, sid=2)]
+    bz.episode_history[70] = [hist(path="/tv/a.en.srt", subs_id="e1")]
+    out = await sfx.start_replace(_bd(bz), EPISODE_TARGET, "en")
+    assert out.how == "blacklisted"
+    assert bz.calls == [
+        ("blacklist", "episode", 7, 70, "prov", "e1", "en", "/tv/a.en.srt"),
+        ("search", "episode", 70, "en")]
+
+
+async def test_a_replace_with_no_matching_history_row_deletes_once_then_searches_once():
+    bz = FakeBazarr()
+    # A row for another file, a sync row and a row with no provider id do
+    # not identify this subtitle.
+    _with_en(bz, history=[hist(path="/m/other.en.srt"),
+                          hist(action=5, provider=None, subs_id=None),
+                          hist(subs_id=None)])
+    out = await sfx.start_replace(_bd(bz), MOVIE_TARGET, "en")
+    assert out.status == sfx.STARTED and out.how == "replaced"
+    assert bz.calls == [
+        ("delete", "movie", 60, "en", False, False, EN_PATH),
+        ("search", "movie", 60, "en")]
+
+
+async def test_a_replace_uses_the_newest_matching_history_row():
+    bz = FakeBazarr()
+    _with_en(bz, history=[hist(subs_id="new"), hist(subs_id="old")])
+    await sfx.start_replace(_bd(bz), MOVIE_TARGET, "en")
+    assert bz.calls[0][4] == "new"
+
+
+async def test_a_replace_works_on_the_plain_subtitle_and_leaves_the_hearing_impaired_one():
+    bz = FakeBazarr()
+    _with_en(bz, sub("en", path="/m/hi.srt", hi=True, size=1, sid=1),
+             sub("en", path=EN_PATH, size=2, sid=2))
+    await sfx.start_replace(_bd(bz), MOVIE_TARGET, "en")
+    assert bz.calls[0][-1] == EN_PATH
+
+
+async def test_a_replace_with_no_subtitle_in_the_language_writes_nothing():
+    bz = FakeBazarr()
+    bz.movie_subs[60] = (1, [sub("fr", path="/m/a.fr.srt")])
+    out = await sfx.start_replace(_bd(bz), MOVIE_TARGET, "en")
+    assert out.status == sfx.FAILED and bz.calls == []
+
+
+async def test_a_replace_with_only_a_built_in_or_forced_subtitle_writes_nothing():
+    bz = FakeBazarr()
+    bz.movie_subs[60] = (1, [sub("en"), sub("en", forced=True, path="/m/f.srt")])
+    out = await sfx.start_replace(_bd(bz), MOVIE_TARGET, "en")
+    assert out.status == sfx.FAILED and bz.calls == []
+
+
+async def test_a_replace_on_a_title_with_no_profile_writes_nothing_so_nothing_is_lost():
+    bz = FakeBazarr()
+    _with_en(bz, history=[hist()])
+    bz.movie_subs[60] = (None, bz.movie_subs[60][1])
+    out = await sfx.start_replace(_bd(bz), MOVIE_TARGET, "en")
+    assert out.status == sfx.FAILED and bz.calls == []
+    bz.episode_subs[70] = [sub("en", path="/tv/a.srt")]
+    bz.series_profile = (True, None)
+    out = await sfx.start_replace(_bd(bz), EPISODE_TARGET, "en")
+    assert out.status == sfx.FAILED and bz.calls == []
+
+
+async def test_a_history_read_that_fails_before_any_write_is_a_failure():
+    bz = FakeBazarr()
+    _with_en(bz)
+    bz.history_error = TransientAPIError("down", service="Bazarr")
+    out = await sfx.start_replace(_bd(bz), MOVIE_TARGET, "en")
+    assert out.status == sfx.FAILED and bz.calls == []
+
+
+async def test_a_blacklist_the_service_refuses_is_a_failure_and_no_search_is_sent():
+    bz = FakeBazarr()
+    _with_en(bz, history=[hist()])
+    bz.write_errors["blacklist"] = PermanentAPIError(
+        "no", service="Bazarr", status_code=404)
+    out = await sfx.start_replace(_bd(bz), MOVIE_TARGET, "en")
+    assert out.status == sfx.FAILED
+    assert [c[0] for c in bz.calls] == ["blacklist"]
+
+
+async def test_a_blacklist_whose_answer_was_lost_may_have_landed_and_sends_no_search():
+    bz = FakeBazarr()
+    _with_en(bz, history=[hist()])
+    bz.write_errors["blacklist"] = asyncio.TimeoutError()
+    out = await sfx.start_replace(_bd(bz), MOVIE_TARGET, "en")
+    assert out.status == sfx.MAYBE
+    assert [c[0] for c in bz.calls] == ["blacklist"]
+
+
+async def test_a_delete_that_gets_a_5xx_may_have_landed():
+    bz = FakeBazarr()
+    _with_en(bz)
+    bz.write_errors["delete"] = TransientAPIError(
+        "boom", service="Bazarr", status_code=500)
+    out = await sfx.start_replace(_bd(bz), MOVIE_TARGET, "en")
+    assert out.status == sfx.MAYBE
+    assert [c[0] for c in bz.calls] == ["delete"]
+
+
+async def test_a_search_that_fails_after_the_old_subtitle_was_removed_is_maybe_not_failed():
+    bz = FakeBazarr()
+    _with_en(bz, history=[hist()])
+    bz.search_error = PermanentAPIError("bad", service="Bazarr", status_code=400)
+    out = await sfx.start_replace(_bd(bz), MOVIE_TARGET, "en")
+    assert out.status == sfx.MAYBE and out.how == "blacklisted"
+    assert "may be gone" in out.message
+
+
+async def test_the_blacklist_gets_a_longer_wait_than_the_other_calls(monkeypatch):
+    waits = []
+    real = sfx._bz
+
+    async def spy(coro, *, write=False, deadline=None):
+        waits.append((write, deadline))
+        return await real(coro, write=write, deadline=deadline)
+    monkeypatch.setattr(sfx, "_bz", spy)
+    bz = FakeBazarr()
+    _with_en(bz, history=[hist()])
+    await sfx.start_replace(_bd(bz), MOVIE_TARGET, "en")
+    long_waits = [d for w, d in waits if d is not None]
+    assert long_waits == [sfx.BLACKLIST_DEADLINE_S]
+
+
+async def test_a_replace_with_no_subtitle_client_is_a_failure():
+    out = await sfx.start_replace(_bd(None), MOVIE_TARGET, "en")
+    assert out.status == sfx.FAILED
+
+
+async def test_a_sync_is_sent_once_for_the_file_the_service_reported():
+    bz = FakeBazarr()
+    _with_en(bz, history=[hist(action=5, provider=None, subs_id=None),
+                          hist(action=5, code="fr", provider=None, subs_id=None),
+                          hist(action=1)])
+    out = await sfx.start_sync(_bd(bz), MOVIE_TARGET, "en")
+    assert out.status == sfx.STARTED
+    assert out.baseline == 1       # one finished sync of English already
+    assert bz.calls == [("sync", "movie", 60, "en", EN_PATH, False, False)]
+
+
+async def test_an_episode_sync_names_the_episode_id_and_kind():
+    bz = FakeBazarr()
+    bz.episode_subs[70] = [sub("fr", path="/tv/a.fr.srt", hi=True)]
+    await sfx.start_sync(_bd(bz), EPISODE_TARGET, "fr")
+    assert bz.calls == [("sync", "episode", 70, "fr", "/tv/a.fr.srt", False,
+                         True)]
+
+
+async def test_a_sync_with_no_separate_subtitle_sends_nothing():
+    bz = FakeBazarr()
+    bz.movie_subs[60] = (1, [sub("en")])         # built in only
+    out = await sfx.start_sync(_bd(bz), MOVIE_TARGET, "en")
+    assert out.status == sfx.FAILED and bz.calls == []
+
+
+async def test_a_sync_whose_answer_was_lost_may_have_landed_and_a_refusal_did_not():
+    bz = FakeBazarr()
+    _with_en(bz)
+    bz.write_errors["sync"] = asyncio.TimeoutError()
+    assert (await sfx.start_sync(_bd(bz), MOVIE_TARGET, "en")).status == sfx.MAYBE
+    bz.write_errors["sync"] = PermanentAPIError(
+        "no", service="Bazarr", status_code=409)
+    assert (await sfx.start_sync(_bd(bz), MOVIE_TARGET, "en")).status == sfx.FAILED
+
+
+async def test_a_sync_whose_history_cannot_be_read_sends_nothing():
+    bz = FakeBazarr()
+    _with_en(bz)
+    bz.history_error = RuntimeError("client closed")
+    out = await sfx.start_sync(_bd(bz), MOVIE_TARGET, "en")
+    assert out.status == sfx.FAILED and bz.calls == []
+
+
+def test_a_subtitle_replaced_in_place_with_a_new_size_or_row_id_counts_as_new_and_a_deletion_does_not():
+    before = [sub("en", path="/a.srt", size=10, sid=1)]
+    marker = sfx.baseline_marker(before, "en")
+    assert not sfx.has_new_separate(before, "en", marker)
+    assert not sfx.has_new_separate([], "en", marker)
+    assert sfx.has_new_separate([sub("en", path="/a.srt", size=11, sid=1)],
+                                "en", marker)
+    assert sfx.has_new_separate([sub("en", path="/a.srt", size=10, sid=2)],
+                                "en", marker)
+    assert sfx.has_new_separate([sub("en", path="/b.srt", size=10, sid=1)],
+                                "en", marker)
+    # Other languages, forced and built-in subtitles never count.
+    assert not sfx.has_new_separate(
+        [sub("fr", path="/x.srt"), sub("en", forced=True, path="/f.srt"),
+         sub("en")], "en", marker)
+
+
+# The poller for a replace and a sync
+
+async def _replace_row(store, *, size=10, **kw):
+    """A pending replace that started with one English subtitle."""
+    marker = sfx.baseline_marker(
+        [sub("en", path=EN_PATH, size=size, sid=1)], "en")
+    return await _started(store, kind=KIND_SUBTITLE_REPLACE, marker=marker,
+                          **kw)
+
+
+async def test_a_replace_is_done_when_the_subtitle_is_replaced_in_place_with_a_new_size(
+        fresh_store):
+    await _link(fresh_store, USER)
+    bz = FakeBazarr()
+    _with_en(bz)
+    ctx = _poll_ctx(fresh_store, bz)
+    await _replace_row(fresh_store, message_id=77)
+    await sfx.poll_subtitle_searches(ctx)             # unchanged
+    assert len(await fresh_store.list_pending_subtitle_searches()) == 1
+    bz.movie_subs[60] = (1, [sub("en", path=EN_PATH, size=99, sid=1)])
+    await sfx.poll_subtitle_searches(ctx)
+    assert await fresh_store.list_pending_subtitle_searches() == []
+    (edit,) = ctx.bot.edit_message_text.await_args_list
+    assert "English subtitles were replaced" in edit.kwargs["text"]
+    (comment,) = ctx.bot_data["seerr"].add_issue_comment.await_args_list
+    assert "replaced with a new one" in comment.args[1]
+    (dm,) = ctx.bot.send_message.await_args_list
+    assert "has new English subtitles" in dm.kwargs["text"]
+    assert "Did this resolve the problem?" in dm.kwargs["text"]
+    assert (await fresh_store.recent_fix_event("movie", 600)).outcome == "complete"
+
+
+async def test_a_replace_is_not_done_when_the_old_subtitle_is_only_deleted(
+        fresh_store):
+    bz = FakeBazarr()
+    _with_en(bz)
+    ctx = _poll_ctx(fresh_store, bz)
+    await _replace_row(fresh_store)
+    bz.movie_subs[60] = (1, [])
+    await sfx.poll_subtitle_searches(ctx)
+    assert len(await fresh_store.list_pending_subtitle_searches()) == 1
+    ctx.bot.send_message.assert_not_awaited()
+
+
+async def test_a_replace_that_finds_nothing_new_times_out_and_gives_the_use_back(
+        fresh_store, tmp_db_path):
+    await _link(fresh_store, USER)
+    bz = FakeBazarr()
+    _with_en(bz)
+    ctx = _poll_ctx(fresh_store, bz)
+    sid, _ = await _replace_row(fresh_store)
+    await sfx.poll_subtitle_searches(ctx)
+    _expire(tmp_db_path, sid)
+    await sfx.poll_subtitle_searches(ctx)
+    assert await fresh_store.count_autofix_24h(USER) == 0
+    recent = await fresh_store.recent_fix_event("movie", 600)
+    assert (recent.kind, recent.outcome) == ("subtitle replace", "timeout")
+    (dm,) = ctx.bot.send_message.await_args_list
+    assert "No new English subtitle was found" in dm.kwargs["text"]
+    assert "given back" in dm.kwargs["text"]
+
+
+async def test_a_file_that_changed_mid_replace_ends_it_neutrally_with_the_use_back(
+        fresh_store):
+    await _link(fresh_store, USER)
+    bz = FakeBazarr()
+    _with_en(bz)
+    ctx = _poll_ctx(fresh_store, bz)
+    await _replace_row(fresh_store, file_marker="a.mkv|100")
+    ctx.bot_data["radarr"].movie_new_file.return_value = ("b.mkv", 1)
+    await sfx.poll_subtitle_searches(ctx)
+    await _assert_stopped_because_the_file_changed(ctx, fresh_store)
+
+
+async def _sync_row(store, *, baseline=0, **kw):
+    return await _started(store, kind=KIND_SUBTITLE_SYNC, baseline=baseline,
+                          minutes=15, **kw)
+
+
+async def test_a_sync_is_done_when_a_new_finished_sync_shows_in_the_history(
+        fresh_store):
+    await _link(fresh_store, USER)
+    bz = FakeBazarr()
+    _with_en(bz, history=[hist(action=5, provider=None, subs_id=None)])
+    ctx = _poll_ctx(fresh_store, bz)
+    await _sync_row(fresh_store, baseline=1, message_id=77)
+    await sfx.poll_subtitle_searches(ctx)             # same count as before
+    assert len(await fresh_store.list_pending_subtitle_searches()) == 1
+    bz.movie_history[60] = [hist(action=5, provider=None, subs_id=None),
+                            hist(action=5, provider=None, subs_id=None)]
+    await sfx.poll_subtitle_searches(ctx)
+    assert await fresh_store.list_pending_subtitle_searches() == []
+    (edit,) = ctx.bot.edit_message_text.await_args_list
+    assert "English subtitles were synced" in edit.kwargs["text"]
+    (dm,) = ctx.bot.send_message.await_args_list
+    assert "were synced" in dm.kwargs["text"]
+    assert (await fresh_store.recent_fix_event("movie", 600)).kind == "subtitle sync"
+
+
+async def test_a_sync_of_another_language_or_a_download_does_not_finish_a_sync(
+        fresh_store):
+    bz = FakeBazarr()
+    _with_en(bz, history=[hist(action=5, code="fr", provider=None, subs_id=None),
+                          hist(action=1)])
+    ctx = _poll_ctx(fresh_store, bz)
+    await _sync_row(fresh_store)
+    await sfx.poll_subtitle_searches(ctx)
+    assert len(await fresh_store.list_pending_subtitle_searches()) == 1
+
+
+async def test_a_sync_with_no_new_history_by_the_deadline_says_it_could_not_be_confirmed_and_keeps_the_use(
+        fresh_store, tmp_db_path):
+    await _link(fresh_store, USER)
+    bz = FakeBazarr()
+    _with_en(bz)
+    ctx = _poll_ctx(fresh_store, bz)
+    sid, _ = await _sync_row(fresh_store)
+    await sfx.poll_subtitle_searches(ctx)
+    _expire(tmp_db_path, sid)
+    await sfx.poll_subtitle_searches(ctx)
+    assert await fresh_store.count_autofix_24h(USER) == 1
+    (dm,) = ctx.bot.send_message.await_args_list
+    text = dm.kwargs["text"]
+    assert "couldn't confirm" in text and "15 minutes" in text
+    assert "given back" not in text
+    (comment,) = ctx.bot_data["seerr"].add_issue_comment.await_args_list
+    assert "not confirmed within 15 minutes" in comment.args[1]
+
+
+async def test_a_history_read_that_fails_leaves_a_sync_for_the_next_tick(
+        fresh_store):
+    bz = FakeBazarr()
+    _with_en(bz)
+    bz.history_error = RuntimeError("client closed")
+    ctx = _poll_ctx(fresh_store, bz)
+    await _sync_row(fresh_store)
+    await sfx.poll_subtitle_searches(ctx)
+    assert len(await fresh_store.list_pending_subtitle_searches()) == 1
+    ctx.bot.send_message.assert_not_awaited()
+    bz.history_error = None
+    bz.movie_history[60] = [hist(action=5, provider=None, subs_id=None)]
+    await sfx.poll_subtitle_searches(ctx)
+    assert await fresh_store.list_pending_subtitle_searches() == []
+
+
+async def test_a_file_that_is_gone_mid_sync_ends_it_neutrally_with_the_use_back(
+        fresh_store):
+    await _link(fresh_store, USER)
+    bz = FakeBazarr()
+    _with_en(bz)
+    ctx = _poll_ctx(fresh_store, bz)
+    await _sync_row(fresh_store, file_marker="a.mkv|100")
+    ctx.bot_data["radarr"].movie_new_file.return_value = None
+    await sfx.poll_subtitle_searches(ctx)
+    await _assert_stopped_because_the_file_changed(ctx, fresh_store)
+
+
+async def test_the_replace_and_sync_messages_never_name_a_service(
+        fresh_store, tmp_db_path):
+    await _link(fresh_store, USER)
+    shown = []
+    for kind in (KIND_SUBTITLE_REPLACE, KIND_SUBTITLE_SYNC):
+        bz = FakeBazarr()
+        _with_en(bz, history=[hist(action=5, provider=None, subs_id=None)])
+        ctx = _poll_ctx(fresh_store, bz)
+        if kind == KIND_SUBTITLE_REPLACE:
+            await _replace_row(fresh_store, message_id=77)
+            bz.movie_subs[60] = (1, [sub("en", path=EN_PATH, size=99, sid=1)])
+        else:
+            await _sync_row(fresh_store, message_id=77)
+        await sfx.poll_subtitle_searches(ctx)
+        shown += [c.kwargs["text"] for c in ctx.bot.send_message.await_args_list
+                  + ctx.bot.edit_message_text.await_args_list]
+        shown += [c.args[1] for c in
+                  ctx.bot_data["seerr"].add_issue_comment.await_args_list]
+        # And the timeout wording of each kind.
+        sid2, _ = await _started(fresh_store, kind=kind, message_id=78)
+        _expire(tmp_db_path, sid2)
+        bz.movie_history[60] = []
+        bz.movie_subs[60] = (1, [sub("en", path=EN_PATH, size=10, sid=1)])
+        ctx2 = _poll_ctx(fresh_store, bz)
+        await sfx.poll_subtitle_searches(ctx2)
+        shown += [c.kwargs["text"] for c in ctx2.bot.send_message.await_args_list
+                  + ctx2.bot.edit_message_text.await_args_list]
+        shown += [c.args[1] for c in
+                  ctx2.bot_data["seerr"].add_issue_comment.await_args_list]
+    assert len(shown) >= 8
+    for text in shown:
+        for name in ("Bazarr", "Radarr", "Sonarr", "Seerr", "blacklist"):
+            assert name not in text
+
+
+async def test_a_row_made_before_the_fix_kind_column_reads_as_a_search(
+        tmp_db_path, fresh_token_crypto):
+    with sqlite3.connect(tmp_db_path) as c:
+        c.execute("""CREATE TABLE pending_subtitle_searches (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL, item_kind TEXT NOT NULL,
+            item_id INTEGER NOT NULL, language TEXT NOT NULL,
+            language_name TEXT NOT NULL DEFAULT '',
+            baseline INTEGER NOT NULL DEFAULT 0,
+            label TEXT NOT NULL DEFAULT '', ticket_id INTEGER NOT NULL,
+            ticket_url TEXT NOT NULL DEFAULT '',
+            started_at TEXT NOT NULL DEFAULT (datetime('now')),
+            timeout_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+            event_id INTEGER, message_id INTEGER,
+            reply_markup TEXT NOT NULL DEFAULT '',
+            file_marker TEXT NOT NULL DEFAULT '')""")
+        c.execute("INSERT INTO pending_subtitle_searches (chat_id, user_id, "
+                  "item_kind, item_id, language, ticket_id, timeout_at) "
+                  "VALUES (1, 2, 'movie', 60, 'en', 88, datetime('now'))")
+    store = UserStore(tmp_db_path, crypto=fresh_token_crypto)
+    (row,) = await store.list_pending_subtitle_searches()
+    assert (row.fix_kind, row.baseline_marker) == ("subtitle search", "")
+
+
+# the report flow: wrong subtitles and out of sync
+
+async def _choose(ctx, choice, user=USER):
+    await _describe(ctx, user=user)
+    return await _tap(ctx, f"{TICKET_SUBFIX_OFFER}:{_v(ctx)}:{choice}", user)
+
+
+async def test_wrong_subtitles_with_the_users_one_language_files_the_ticket_blacklists_and_searches(
+        fresh_store):
+    import json
+    ctx = await _wire(fresh_store, languages=["en"], limit=5)
+    bz = ctx.bot_data["bazarr"]
+    _with_en(bz, history=[hist(provider="opensubtitlescom", subs_id="abc")])
+    state, update = await _choose(ctx, "wrong")
+    assert state == ticket_flow.ConversationHandler.END
+    assert bz.calls == [
+        ("blacklist", "movie", 60, "opensubtitlescom", "abc", "en", EN_PATH),
+        ("search", "movie", 60, "en")]
+    _arr_delete_not_called(ctx)
+    ctx.bot_data["seerr"].create_issue.assert_awaited_once()
+    event = await fresh_store.recent_fix_event("movie", 600)
+    assert (event.kind, event.outcome) == ("subtitle replace", "pending")
+    assert await fresh_store.count_autofix_24h(USER) == 1
+    (row,) = await fresh_store.list_pending_subtitle_searches()
+    assert row.fix_kind == "subtitle replace"
+    assert json.loads(row.baseline_marker) == [f"{EN_PATH}|10|1"]
+    text = _text(update)
+    assert "blacklisted the English subtitle" in text
+    assert "The video is left alone" in text
+
+
+async def test_wrong_subtitles_with_no_history_row_says_replaced_not_blacklisted(
+        fresh_store):
+    ctx = await _wire(fresh_store, languages=["en"])
+    bz = ctx.bot_data["bazarr"]
+    _with_en(bz)
+    _, update = await _choose(ctx, "wrong")
+    assert [c[0] for c in bz.calls] == ["delete", "search"]
+    text = _text(update)
+    assert "replaced the English subtitle" in text
+    assert "blacklisted" not in text
+    note = ctx.bot_data["seerr"].add_issue_comment.await_args_list[0].args[1]
+    assert "was replaced" in note and "blacklist" not in note
+
+
+async def test_out_of_sync_files_the_ticket_and_sends_one_sync_for_the_reported_path(
+        fresh_store):
+    ctx = await _wire(fresh_store, languages=["en"], limit=5)
+    bz = ctx.bot_data["bazarr"]
+    _with_en(bz, history=[hist(action=5, provider=None, subs_id=None)])
+    state, update = await _choose(ctx, "sync")
+    assert state == ticket_flow.ConversationHandler.END
+    assert bz.calls == [("sync", "movie", 60, "en", EN_PATH, False, False)]
+    event = await fresh_store.recent_fix_event("movie", 600)
+    assert event.kind == "subtitle sync"
+    (row,) = await fresh_store.list_pending_subtitle_searches()
+    assert (row.fix_kind, row.baseline) == ("subtitle sync", 1)
+    window = (datetime.fromisoformat(row.timeout_at)
+              - datetime.fromisoformat(row.started_at))
+    assert window == timedelta(minutes=15)
+    assert "sync started for the English subtitles" in _text(update)
+    assert "15 minutes" in _text(update)
+
+
+async def test_an_episode_out_of_sync_sends_the_episode_sync(fresh_store):
+    ctx = await _wire(fresh_store, media=SHOW, season=1, episode=2,
+                      languages=["fr"])
+    bz = ctx.bot_data["bazarr"]
+    bz.episode_subs[70] = [sub("fr", path="/tv/a.fr.srt")]
+    await _choose(ctx, "sync")
+    assert bz.calls == [("sync", "episode", 70, "fr", "/tv/a.fr.srt", False,
+                         False)]
+
+
+async def test_a_language_with_no_subtitle_on_the_file_offers_no_subtitles_or_report_to_admin_and_writes_nothing(
+        fresh_store):
+    ctx = await _wire(fresh_store, languages=["en"], limit=5)
+    bz = ctx.bot_data["bazarr"]
+    for choice in ("wrong", "sync"):
+        ctx.user_data.pop("subtitle_choice", None)
+        state, update = await _choose(ctx, choice)
+        assert state == PICK_SUBTITLE_FIX
+        edit = update.callback_query.edits[-1]
+        assert "no English subtitles to fix" in edit["text"]
+        assert [t for t, _ in _buttons(edit["reply_markup"])] == [
+            "No subtitles", "📨 Report to Admin"]
+    assert bz.calls == []
+    ctx.bot_data["seerr"].create_issue.assert_not_awaited()
+    assert await fresh_store.count_autofix_24h(USER) == 0
+
+
+async def test_a_built_in_only_subtitle_is_refused_with_the_same_two_offers(
+        fresh_store):
+    ctx = await _wire(fresh_store, languages=["en"])
+    bz = ctx.bot_data["bazarr"]
+    bz.movie_subs[60] = (1, [sub("en")])
+    state, update = await _choose(ctx, "wrong")
+    assert state == PICK_SUBTITLE_FIX
+    edit = update.callback_query.edits[-1]
+    assert "built into the video" in edit["text"]
+    assert [t for t, _ in _buttons(edit["reply_markup"])] == [
+        "No subtitles", "📨 Report to Admin"]
+    assert bz.calls == []
+
+
+async def test_a_refused_language_can_still_go_to_no_subtitles(fresh_store):
+    ctx = await _wire(fresh_store, languages=["fr"])
+    bz = ctx.bot_data["bazarr"]
+    _, update = await _choose(ctx, "wrong")
+    buttons = _buttons(update.callback_query.edits[-1]["reply_markup"])
+    state, _ = await _tap(ctx, buttons[0][1])          # No subtitles
+    assert state == ticket_flow.ConversationHandler.END
+    assert bz.movie_searches == [(60, "fr", 1)]
+    assert [c[0] for c in bz.calls] == ["search"]
+
+
+async def test_report_to_admin_on_a_refused_out_of_sync_files_with_no_fix(
+        fresh_store):
+    ctx = await _wire(fresh_store, languages=["fr"])
+    _, update = await _choose(ctx, "sync")
+    buttons = _buttons(update.callback_query.edits[-1]["reply_markup"])
+    await _tap(ctx, buttons[1][1])
+    ctx.bot_data["seerr"].create_issue.assert_awaited_once()
+    assert ctx.bot_data["bazarr"].calls == []
+
+
+async def test_the_picker_asks_which_language_is_wrong_and_a_pick_runs_that_fix(
+        fresh_store):
+    ctx = await _wire(fresh_store)
+    bz = ctx.bot_data["bazarr"]
+    bz.movie_subs[60] = (1, [sub("de", path="/m/a.de.srt", size=3, sid=4)])
+    bz.movie_history[60] = []
+    state, update = await _choose(ctx, "wrong")
+    assert state == PICK_SUBTITLE_LANG
+    (edit,) = [e for e in update.callback_query.edits if e.get("reply_markup")]
+    assert edit["text"] == "Which language has the wrong subtitles?"
+    state, _ = await _tap(ctx, f"{TICKET_SUBFIX_LANG}:{_v(ctx)}:de")
+    assert state == ticket_flow.ConversationHandler.END
+    assert [c[:2] for c in bz.calls] == [("delete", "movie"),
+                                          ("search", "movie")]
+    assert bz.calls[0][-1] == "/m/a.de.srt"
+
+
+async def test_the_picker_for_out_of_sync_asks_which_language_is_out_of_sync(
+        fresh_store):
+    ctx = await _wire(fresh_store)
+    _, update = await _choose(ctx, "sync")
+    (edit,) = [e for e in update.callback_query.edits if e.get("reply_markup")]
+    assert edit["text"] == "Which language is out of sync?"
+
+
+async def test_picking_a_language_with_no_separate_subtitle_after_wrong_subtitles_is_refused(
+        fresh_store):
+    ctx = await _wire(fresh_store)
+    bz = ctx.bot_data["bazarr"]
+    bz.movie_subs[60] = (1, [sub("de", path="/m/a.de.srt")])
+    await _choose(ctx, "wrong")
+    state, update = await _tap(ctx, f"{TICKET_SUBFIX_LANG}:{_v(ctx)}:fr")
+    assert state == PICK_SUBTITLE_LANG
+    assert "no French subtitles to fix" in update.callback_query.edits[-1]["text"]
+    assert bz.calls == []
+    ctx.bot_data["seerr"].create_issue.assert_not_awaited()
+
+
+async def test_a_fix_for_a_title_and_language_with_another_pending_is_refused_whatever_its_kind(
+        fresh_store):
+    ctx = await _wire(fresh_store, limit=5)
+    _with_en(ctx.bot_data["bazarr"])
+    await _run_fix(ctx, choice="sync")
+    for choice in ("wrong", "sync", "none"):
+        again = await _wire(fresh_store, limit=5)
+        _with_en(again.bot_data["bazarr"])
+        update = await _run_fix(again, choice=choice)
+        assert "already running" in _text(update)
+        assert again.bot_data["bazarr"].calls == []
+    assert await fresh_store.count_autofix_24h(USER) == 1
+    assert len(await fresh_store.list_pending_subtitle_searches()) == 1
+
+
+async def test_a_replace_the_service_refuses_gives_the_use_back_and_files_no_row(
+        fresh_store):
+    ctx = await _wire(fresh_store, limit=5)
+    bz = ctx.bot_data["bazarr"]
+    _with_en(bz, history=[hist()])
+    bz.write_errors["blacklist"] = PermanentAPIError(
+        "no", service="Bazarr", status_code=404)
+    update = await _run_fix(ctx, choice="wrong")
+    assert "Subtitle fix didn't run" in _text(update)
+    assert await fresh_store.count_autofix_24h(USER) == 0
+    assert await fresh_store.list_pending_subtitle_searches() == []
+    ctx.bot_data["seerr"].create_issue.assert_awaited_once()
+
+
+async def test_a_blacklist_whose_answer_was_lost_keeps_the_use_and_is_still_watched(
+        fresh_store):
+    ctx = await _wire(fresh_store, limit=5)
+    bz = ctx.bot_data["bazarr"]
+    _with_en(bz, history=[hist()])
+    bz.write_errors["blacklist"] = asyncio.TimeoutError()
+    update = await _run_fix(ctx, choice="wrong")
+    assert "couldn't confirm" in _text(update)
+    assert await fresh_store.count_autofix_24h(USER) == 1
+    (row,) = await fresh_store.list_pending_subtitle_searches()
+    assert row.fix_kind == "subtitle replace"
+    note = ctx.bot_data["seerr"].add_issue_comment.await_args_list[0].args[1]
+    assert "may have started" in note
+
+
+async def test_a_sync_whose_answer_was_lost_keeps_the_use_and_is_still_watched(
+        fresh_store):
+    ctx = await _wire(fresh_store, limit=5)
+    bz = ctx.bot_data["bazarr"]
+    _with_en(bz)
+    bz.write_errors["sync"] = asyncio.TimeoutError()
+    update = await _run_fix(ctx, choice="sync")
+    assert "couldn't confirm the sync started" in _text(update)
+    assert await fresh_store.count_autofix_24h(USER) == 1
+    assert len(await fresh_store.list_pending_subtitle_searches()) == 1
+
+
+async def test_a_replace_and_a_sync_at_the_daily_limit_are_refused_and_write_nothing(
+        fresh_store):
+    for choice in ("wrong", "sync"):
+        ctx = await _wire(fresh_store, limit=1)
+        _with_en(ctx.bot_data["bazarr"])
+        await fresh_store.log_autofix(USER, "movie", 1)
+        update = await _run_fix(ctx, choice=choice)
+        assert "Auto-fix skipped: you've used your 1 auto-fixes today" \
+            in _text(update)
+        assert ctx.bot_data["bazarr"].calls == []
+    assert await fresh_store.list_pending_subtitle_searches() == []
+
+
+async def test_a_replacement_and_a_sync_are_named_in_the_recent_fix_warning(
+        fresh_store):
+    ctx = await _wire(fresh_store)
+    await fresh_store.log_autofix(5, "movie", 600, kind=KIND_SUBTITLE_REPLACE)
+    _, _, reply = await _describe(ctx)
+    assert reply["text"].startswith(
+        "⚠️ A subtitle replacement ran on this title less than an hour ago.")
+    assert "same file" not in reply["text"]
+    ctx2 = await _wire(fresh_store)
+    e = await fresh_store.log_autofix(5, "movie", 600, kind=KIND_SUBTITLE_SYNC)
+    await fresh_store.finish_subtitle_search(
+        await _row(fresh_store, event_id=e), OUTCOME_TIMEOUT)
+    _, _, reply = await _describe(ctx2)
+    assert reply["text"].startswith(
+        "⚠️ A subtitle sync ran on this title less than an hour ago. "
+        "It could not be confirmed.")
+
+
+async def test_the_submit_message_names_what_each_choice_is_doing(fresh_store):
+    for n, (choice, words) in enumerate((("wrong", "replacing the subtitles"),
+                                         ("sync", "syncing the subtitles"))):
+        ctx = await _wire(fresh_store, languages=["en"] if n == 0 else ())
+        _with_en(ctx.bot_data["bazarr"])
+        _, update = await _choose(ctx, choice)
+        assert words in update.callback_query.edits[0]["text"]

@@ -1,5 +1,11 @@
 """The Subtitle fix: a Subtitles Ticket on one episode or a movie asks the
-subtitle service for a missing subtitle instead of deleting the video.
+subtitle service for a missing subtitle, a replacement or a re-timing instead
+of deleting the video. Three kinds, chosen by the Reporter:
+- "none" (No subtitles): search for a missing language (KIND_SUBTITLE_SEARCH).
+- "wrong" (Wrong subtitles): replace the separate subtitle in a language
+  (KIND_SUBTITLE_REPLACE).
+- "sync" (Out of sync): re-time the separate subtitle in a language
+  (KIND_SUBTITLE_SYNC).
 
 This module holds what the report flow (bot/ticket_flow.py) calls and the
 poller that finishes the fix.
@@ -15,6 +21,23 @@ Starting (`resolve_target`, `start_search`):
   sent: this fix is for a missing subtitle, and wrong subtitles are another
   case. A title the service does not know, or that has no language profile,
   is refused too (the client guards the profile as well).
+- A replace and a sync both need a separate subtitle file in the language
+  (not forced). With none, or only a built-in one, they are refused before
+  anything is sent (`separate_state` tells the report flow which case it is).
+- A replace reads the title's subtitle history first. When a download row
+  matches the subtitle file (same path and language, with a provider and a
+  provider subtitle id), the subtitle is blacklisted through the service
+  (`how` "blacklisted"), which deletes the file; with no matching row the file
+  is deleted through the service (`how` "replaced"). Either way one search for
+  the language follows (the service's own re-search after a blacklist only
+  fetches the profile's missing languages). If the first write is sent but the
+  search is refused or lost, the outcome is MAYBE: the old subtitle may be
+  gone, so the use is kept and the row is polled. A blacklist whose answer was
+  lost is MAYBE and no search is sent.
+- A sync is one PATCH with action sync for that file (path as the service
+  reports it). The service queues the job and answers at once, and logs a
+  "synced" history row when it rewrote the file: the baseline is the count of
+  those rows for the language.
 - One search for that language is then sent through the same client calls the
   Subtitle fetch uses (start_movie_search, start_episode_search). Whether the
   search landed is known only when the answer came back: a lost answer, a
@@ -24,9 +47,14 @@ Starting (`resolve_target`, `start_search`):
 
 Finishing (`poll_subtitle_searches`, every minute from the job queue):
 - The row lives in pending_subtitle_searches, so a restart resumes the poll.
-- A tick reads the video's subtitles. The search is done when the count of
-  non-forced subtitles in the language is above the baseline (0: the fix is
-  only started when the language is missing): the Progress card is edited, a
+- A tick reads the video's subtitles (a sync row also reads the title's
+  history). The fix is done when: for a search, the count of non-forced
+  subtitles in the language is above the baseline (0: it is only started when
+  the language is missing); for a replace, a separate non-forced subtitle in
+  the language has a path, size or row id that was not in the baseline list
+  (so a subtitle replaced in place counts, and a deletion alone does not); for
+  a sync, the count of "synced" history rows for the language is above the
+  baseline. Then the Progress card is edited, a
   comment is added to the Seerr Ticket and the Reporter is DMed "Did this
   resolve the problem?" with Ask the Admin (the Admin, as Reporter, gets no
   Ask button).
@@ -34,9 +62,11 @@ Finishing (`poll_subtitle_searches`, every minute from the job queue):
   gone or replaced (the row keeps the file's name and size from the start),
   ends the search with a neutral message: the file changed, so the search
   was stopped. The use is given back.
-- After SUBTITLE_FIX_TIMEOUT_MINUTES with nothing new, the search times out:
-  the Reporter is told none was found, the daily-limit use is given back
-  (the Admin's Fixes are never counted), and a comment goes on the Ticket.
+- After SUBTITLE_FIX_TIMEOUT_MINUTES (SUBTITLE_SYNC_TIMEOUT_MINUTES for a
+  sync) with nothing new, the fix times out: the Reporter is told none was
+  found (a sync: it could not be confirmed), the daily-limit use is given back
+  for a search or replace (never for a sync, which may have run; the Admin's
+  Fixes are never counted), and a comment goes on the Ticket.
   When the last read failed, the search waits one more tick
   (SUBTITLE_GRACE_S) and, if the read still fails, says the check could not
   be made instead of "none was found".
@@ -58,8 +88,11 @@ from typing import Optional
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 
-from bazarr import TitleNotSearchableError
-from fix_kinds import OUTCOME_COMPLETE, OUTCOME_FAILED, OUTCOME_TIMEOUT
+from bazarr import (BLACKLIST_TIMEOUT_S, HISTORY_ACTION_SYNCED,
+                    HistoryEntry, SubtitleInfo, TitleNotSearchableError)
+from fix_kinds import (KIND_SUBTITLE_REPLACE, KIND_SUBTITLE_SEARCH,
+                       KIND_SUBTITLE_SYNC, OUTCOME_COMPLETE, OUTCOME_FAILED,
+                       OUTCOME_TIMEOUT)
 from http_util import APIError, user_friendly_message
 
 from bot.ask_admin import ask_admin_button
@@ -74,10 +107,21 @@ logger = logging.getLogger("usher")
 
 SUBTITLE_POLL_INTERVAL_S = 60
 SUBTITLE_FIX_TIMEOUT_MINUTES = 30
+SUBTITLE_SYNC_TIMEOUT_MINUTES = 15
+# The blacklist answers after the service's own search ran: a longer wait.
+BLACKLIST_DEADLINE_S = BLACKLIST_TIMEOUT_S + 10
 # After the deadline a search whose read failed waits this long for one more
 # tick before it gives up.
 SUBTITLE_GRACE_S = SUBTITLE_POLL_INTERVAL_S
 ASK_LABEL = "🙋 Ask the Admin"
+
+# What the Reporter chose.
+CHOICE_NONE = "none"
+CHOICE_WRONG = "wrong"
+CHOICE_SYNC = "sync"
+FIX_KIND_FOR_CHOICE = {CHOICE_NONE: KIND_SUBTITLE_SEARCH,
+                       CHOICE_WRONG: KIND_SUBTITLE_REPLACE,
+                       CHOICE_SYNC: KIND_SUBTITLE_SYNC}
 
 STARTED = "started"
 MAYBE = "maybe"
@@ -108,13 +152,19 @@ class SubtitleTarget:
 
 @dataclass(frozen=True)
 class StartOutcome:
-    """How starting a search went: STARTED (queued), MAYBE (the send may
-    have landed) or FAILED (nothing was queued). `baseline` is the count of
-    non-forced subtitles in the language before the search (0 for a search
-    that was sent: a language the file has is refused)."""
+    """How starting a fix went: STARTED (queued), MAYBE (a send may have
+    landed) or FAILED (nothing was changed or queued). `baseline` is the
+    count the poll compares with: non-forced subtitles in the language before
+    a search (0 for a search that was sent: a language the file has is
+    refused), or "synced" history rows for a sync. `marker` is a replace's
+    list of the separate subtitles it started from (see
+    `baseline_marker`). `how` is a replace's first step: "blacklisted" or
+    "replaced" ("" when it did not get that far)."""
     status: str
     message: str = ""
     baseline: int = 0
+    marker: str = ""
+    how: str = ""
 
 
 def _count(subtitles: list, language: str) -> int:
@@ -240,15 +290,27 @@ async def start_search(bot_data: dict, target: SubtitleTarget,
             FAILED, f"The file already has {language_name or language} "
             "subtitles, so no search was started. Your report stays open "
             "for the Admin.")
+    if target.item_kind == "movie" and row.profile_id is None:
+        return StartOutcome(FAILED, _NOT_SET_UP)
+    return await _send_search(bazarr, target, language, row.profile_id,
+                             baseline)
+
+
+async def _send_search(bazarr, target: SubtitleTarget, language: str,
+                       profile_id: Optional[int],
+                       baseline: int) -> StartOutcome:
+    """Send the one search. STARTED when the answer came back; MAYBE when the
+    send may have landed (a timeout, a 5xx, a lost answer, a closed client);
+    FAILED when the service refused it or could not be reached before the
+    send. `profile_id` is the title's profile when the caller has read it."""
     try:
         if target.item_kind == "movie":
-            if row.profile_id is None:
-                return StartOutcome(FAILED, _NOT_SET_UP)
             call = bazarr.start_movie_search(target.item_id, language,
-                                             row.profile_id)
+                                             profile_id)
         else:
             call = bazarr.start_episode_search(target.series_id,
-                                               target.item_id, language)
+                                               target.item_id, language,
+                                               profile_id)
         await _bz(call, write=True)
     except TitleNotSearchableError:
         return StartOutcome(FAILED, _NOT_SET_UP)
@@ -270,6 +332,219 @@ async def start_search(bot_data: dict, target: SubtitleTarget,
     return StartOutcome(STARTED, "", baseline)
 
 
+# Wrong subtitles and Out of sync
+
+def separate_subtitles(subtitles: list[SubtitleInfo],
+                       language: str) -> list[SubtitleInfo]:
+    """The title's separate (file on disk), non-forced subtitles in
+    `language`."""
+    low = language.lower()
+    return [s for s in subtitles
+            if s.path and not s.forced and s.code2.lower() == low]
+
+
+def separate_state(subtitles: list[SubtitleInfo], language: str) -> str:
+    """"ok" when a separate non-forced subtitle in `language` exists;
+    otherwise "builtin" when only a built-in non-forced one exists, else
+    "none"."""
+    if separate_subtitles(subtitles, language):
+        return "ok"
+    return "builtin" if _count(subtitles, language) else "none"
+
+
+def no_separate_text(name: str, state: str) -> str:
+    """What a Reporter reads when a replace or sync has no separate subtitle
+    to work on (`state` from separate_state: "builtin" or "none"); the flow
+    shows No subtitles and Report to Admin beside it."""
+    if state == "builtin":
+        return (f"The {name} subtitles on this file are built into the "
+                "video, so I can't replace or re-time them. Tap Report to "
+                "Admin and the Admin will look at it.")
+    return (f"This file has no {name} subtitles to fix. If they are missing, "
+            "tap No subtitles; otherwise tap Report to Admin.")
+
+
+def pick_separate(subtitles: list[SubtitleInfo],
+                  language: str) -> Optional[SubtitleInfo]:
+    """The separate subtitle a replace or sync works on: the first one that is
+    not hearing-impaired, else the first. None when there is none."""
+    found = separate_subtitles(subtitles, language)
+    return next((s for s in found if not s.hi), found[0] if found else None)
+
+
+def _identity(sub: SubtitleInfo) -> str:
+    return f"{sub.path}|{sub.file_size}|{sub.sub_id}"
+
+
+def baseline_marker(subtitles: list[SubtitleInfo], language: str) -> str:
+    """The separate subtitles in `language` now, as a JSON list of their
+    path, recorded size and row id: what a replace compares against."""
+    return json.dumps(sorted(_identity(s)
+                             for s in separate_subtitles(subtitles, language)))
+
+
+def has_new_separate(subtitles: list[SubtitleInfo], language: str,
+                     marker: str) -> bool:
+    """True when a separate subtitle in `language` has a path, size or row id
+    that `marker` (from baseline_marker) does not hold. A subtitle replaced
+    in place with a new size or row id counts; a deleted one does not. An
+    unreadable marker counts every separate subtitle as new."""
+    try:
+        before = set(json.loads(marker)) if marker else set()
+    except (ValueError, TypeError):
+        before = set()
+    return any(_identity(s) not in before
+               for s in separate_subtitles(subtitles, language))
+
+
+def match_history(history: list[HistoryEntry],
+                  sub: SubtitleInfo) -> Optional[HistoryEntry]:
+    """The newest history row that downloaded `sub`: same file path and
+    language, with a provider and a provider subtitle id. The rows come
+    newest first."""
+    return next((h for h in history
+                 if h.provider and h.subs_id and sub.path
+                 and h.subtitles_path == sub.path and not h.forced
+                 and h.code2.lower() == sub.code2.lower()), None)
+
+
+def synced_count(history: list[HistoryEntry], language: str) -> int:
+    """How many finished-sync rows the history holds for `language`."""
+    low = language.lower()
+    return sum(1 for h in history
+               if h.action == HISTORY_ACTION_SYNCED and not h.forced
+               and h.code2.lower() == low)
+
+
+async def read_history(bazarr, item_kind: str, item_id: int
+                       ) -> list[HistoryEntry]:
+    """The title's subtitle history, time-limited; _BazarrDown when the
+    service did not answer."""
+    if item_kind == "movie":
+        return await _bz(bazarr.get_movie_history(item_id))
+    return await _bz(bazarr.get_episode_history(item_id))
+
+
+async def _prepare(bazarr, target: SubtitleTarget, language: str):
+    """The reads a replace or sync makes before it writes anything: the
+    title's row, the separate subtitle to work on and the history. Returns
+    (row, pick, history, None) or (None, None, None, a FAILED outcome); the
+    title's language profile is checked too, so a fix never removes a
+    subtitle the search then cannot follow."""
+    try:
+        row = await read_subtitles(bazarr, target.item_kind, target.item_id)
+        if row is None:
+            return None, None, None, StartOutcome(FAILED, _NOT_SET_UP)
+        if target.item_kind == "movie":
+            profile = row.profile_id
+        else:
+            _known, profile = await _bz(
+                bazarr.get_series_profile(target.series_id))
+        if profile is None:
+            return None, None, None, StartOutcome(FAILED, _NOT_SET_UP)
+        pick = pick_separate(row.subtitles, language)
+        if pick is None:
+            return None, None, None, StartOutcome(
+                FAILED, _NO_SEPARATE_STARTED)
+        history = await read_history(bazarr, target.item_kind, target.item_id)
+    except _BazarrDown:
+        return None, None, None, StartOutcome(FAILED, _UNREACHABLE)
+    except Exception as exc:
+        logger.warning("Subtitle fix: could not read the title (%s)",
+                       type(exc).__name__, exc_info=True)
+        return None, None, None, StartOutcome(
+            FAILED, user_friendly_message(exc))
+    return (row, profile), pick, history, None
+
+
+async def start_replace(bot_data: dict, target: SubtitleTarget, language: str
+                        ) -> StartOutcome:
+    """Wrong subtitles: blacklist the title's separate subtitle in `language`
+    when the history shows which download it was (`how` "blacklisted"), else
+    delete it ("replaced"), then send one search for the language. Nothing is
+    raised. See the module docstring for FAILED and MAYBE: before the first
+    write only a definite refusal or a failed read is FAILED; after it, a
+    search that did not start is MAYBE, because the old subtitle may be
+    gone."""
+    bazarr = bot_data.get("bazarr")
+    if bazarr is None:
+        return StartOutcome(FAILED, "Subtitles aren't set up right now.")
+    state, pick, history, failed = await _prepare(bazarr, target, language)
+    if failed is not None:
+        return failed
+    row, profile = state
+    marker = baseline_marker(row.subtitles, language)
+    entry = match_history(history, pick)
+    how = "blacklisted" if entry is not None else "replaced"
+    try:
+        if entry is not None:
+            if target.item_kind == "movie":
+                call = bazarr.blacklist_movie_subtitle(
+                    target.item_id, entry.provider, entry.subs_id, language,
+                    pick.path)
+            else:
+                call = bazarr.blacklist_episode_subtitle(
+                    target.series_id, target.item_id, entry.provider,
+                    entry.subs_id, language, pick.path)
+            await _bz(call, write=True, deadline=BLACKLIST_DEADLINE_S)
+        else:
+            if target.item_kind == "movie":
+                call = bazarr.delete_movie_subtitle(
+                    target.item_id, language, False, pick.hi, pick.path)
+            else:
+                call = bazarr.delete_episode_subtitle(
+                    target.series_id, target.item_id, language, False,
+                    pick.hi, pick.path)
+            await _bz(call, write=True)
+    except _BazarrDown as exc:
+        if exc.maybe_sent:
+            return StartOutcome(MAYBE, _REPLACE_UNCONFIRMED, 0, marker)
+        return StartOutcome(FAILED, _UNREACHABLE)
+    except APIError as exc:
+        logger.warning("Subtitle fix: the %s was refused (%s)", how,
+                       type(exc).__name__, exc_info=True)
+        return StartOutcome(FAILED, user_friendly_message(exc))
+    except Exception:
+        logger.warning("Subtitle fix: the %s ended in an error; treating it "
+                       "as maybe sent", how, exc_info=True)
+        return StartOutcome(MAYBE, _REPLACE_UNCONFIRMED, 0, marker)
+    sent = await _send_search(bazarr, target, language, profile, 0)
+    if sent.status != STARTED:
+        return StartOutcome(MAYBE, _SEARCH_AFTER_REMOVAL, 0, marker, how)
+    return StartOutcome(STARTED, "", 0, marker, how)
+
+
+async def start_sync(bot_data: dict, target: SubtitleTarget, language: str
+                     ) -> StartOutcome:
+    """Out of sync: send one sync of the title's separate subtitle in
+    `language`. The baseline is the count of finished-sync history rows for
+    the language. Nothing is raised."""
+    bazarr = bot_data.get("bazarr")
+    if bazarr is None:
+        return StartOutcome(FAILED, "Subtitles aren't set up right now.")
+    _state, pick, history, failed = await _prepare(bazarr, target, language)
+    if failed is not None:
+        return failed
+    baseline = synced_count(history, language)
+    try:
+        await _bz(bazarr.start_subtitle_sync(
+            target.item_kind, target.item_id, language, pick.path, False,
+            pick.hi), write=True)
+    except _BazarrDown as exc:
+        if exc.maybe_sent:
+            return StartOutcome(MAYBE, _SYNC_UNCONFIRMED, baseline)
+        return StartOutcome(FAILED, _UNREACHABLE)
+    except APIError as exc:
+        logger.warning("Subtitle fix: the sync was refused (%s)",
+                       type(exc).__name__, exc_info=True)
+        return StartOutcome(FAILED, user_friendly_message(exc))
+    except Exception:
+        logger.warning("Subtitle fix: the sync send ended in an error; "
+                       "treating it as maybe sent", exc_info=True)
+        return StartOutcome(MAYBE, _SYNC_UNCONFIRMED, baseline)
+    return StartOutcome(STARTED, "", baseline)
+
+
 def already_has_text(name: str) -> str:
     """What a Reporter reads when the file already has the language and no
     Ticket has been filed yet (Report to Admin is offered beside it)."""
@@ -283,10 +558,36 @@ _NOT_SET_UP = ("This title isn't set up for subtitle searches yet, so nothing "
                "was started.")
 _UNCONFIRMED = ("I couldn't confirm the search started, so I'll keep "
                 "checking for a while.")
+_REPLACE_UNCONFIRMED = ("I couldn't confirm the old subtitle was replaced, so "
+                        "I'll keep checking for a while.")
+_SEARCH_AFTER_REMOVAL = ("The old subtitle may be gone, and I couldn't "
+                         "confirm the search for a new one started, so I'll "
+                         "keep checking for a while.")
+_SYNC_UNCONFIRMED = ("I couldn't confirm the sync started, so I'll keep "
+                     "checking for a while.")
+_NO_SEPARATE_STARTED = ("The file has no separate subtitles in that language "
+                        "to fix, so nothing was started. Your report stays "
+                        "open for the Admin.")
 
 
-def timeout_minutes_text() -> str:
-    return f"{SUBTITLE_FIX_TIMEOUT_MINUTES} minutes"
+def timeout_minutes_text(choice: str = CHOICE_NONE) -> str:
+    """The wait a fix of this kind is polled for, in words."""
+    minutes = (SUBTITLE_SYNC_TIMEOUT_MINUTES if choice == CHOICE_SYNC
+               else SUBTITLE_FIX_TIMEOUT_MINUTES)
+    return f"{minutes} minutes"
+
+
+def timeout_minutes(choice: str) -> int:
+    return (SUBTITLE_SYNC_TIMEOUT_MINUTES if choice == CHOICE_SYNC
+            else SUBTITLE_FIX_TIMEOUT_MINUTES)
+
+
+def _choice_of(search) -> str:
+    """The Reporter's choice behind a row, from the Fix kind it logged."""
+    for choice, kind in FIX_KIND_FOR_CHOICE.items():
+        if kind == search.fix_kind:
+            return choice
+    return CHOICE_NONE
 
 
 # The poller
@@ -352,10 +653,30 @@ async def _finish_found(ctx, search) -> None:
             search.id, OUTCOME_COMPLETE):
         return
     name = html.escape(search.language_name)
-    await _paint_card(ctx, search, f"🎉 Found {name} subtitles.")
-    await _comment(ctx, search, (
-        f"Subtitle fix requested by reporter: {search.language_name} "
-        "subtitles were found and added. The video was not touched."))
+    choice = _choice_of(search)
+    if choice == CHOICE_WRONG:
+        card = f"🎉 The {name} subtitles were replaced."
+        note = (f"Subtitle fix requested by reporter: the "
+                f"{search.language_name} subtitles were replaced with a new "
+                "one. The video was not touched.")
+        head = (f"🎉 Subtitle fix complete: <b>{html.escape(search.label)}"
+                f"</b> has new {name} subtitles.")
+    elif choice == CHOICE_SYNC:
+        card = f"🎉 The {name} subtitles were synced."
+        note = (f"Subtitle fix requested by reporter: the "
+                f"{search.language_name} subtitles were synced. The video "
+                "was not touched.")
+        head = (f"🎉 Subtitle fix complete: the {name} subtitles for "
+                f"<b>{html.escape(search.label)}</b> were synced.")
+    else:
+        card = f"🎉 Found {name} subtitles."
+        note = (f"Subtitle fix requested by reporter: "
+                f"{search.language_name} subtitles were found and added. "
+                "The video was not touched.")
+        head = (f"🎉 Subtitle fix complete: <b>{html.escape(search.label)}"
+                f"</b> now has {name} subtitles.")
+    await _paint_card(ctx, search, card)
+    await _comment(ctx, search, note)
     keyboard = [[
         InlineKeyboardButton(
             "✅ Yes, close it", callback_data=f"{RESOLVE}:{search.ticket_id}:yes"),
@@ -365,19 +686,17 @@ async def _finish_found(ctx, search) -> None:
     if search.user_id != ctx.bot_data.get("admin_id"):
         keyboard.append([ask_admin_button(search.ticket_id, ASK_LABEL)])
     await _send(ctx, search, [
-        f"🎉 Subtitle fix complete: <b>{html.escape(search.label)}</b> now "
-        f"has {name} subtitles.",
-        *_ticket_line(search), "",
+        head, *_ticket_line(search), "",
         "Did this resolve the problem?"], keyboard)
 
 
 async def _finish_unfound(ctx, search, outcome: str, card: str, head: str,
-                          note: str) -> None:
-    """End a search that found nothing (timeout, or the file changed): the
-    use is given back to a Reporter, the card, the Ticket and the Reporter's
-    DM say `card`, `note` and `head`."""
+                          note: str, give_back: bool = True) -> None:
+    """End a fix that did not finish (timeout, or the file changed): the use
+    is given back to a Reporter unless `give_back` is False, the card, the
+    Ticket and the Reporter's DM say `card`, `note` and `head`."""
     admin_id = ctx.bot_data.get("admin_id")
-    refund = search.user_id != admin_id
+    refund = give_back and search.user_id != admin_id
     if not await ctx.bot_data["store"].finish_subtitle_search(
             search.id, outcome, refund=refund):
         return
@@ -402,21 +721,38 @@ async def _finish_timeout(ctx, search, checked: bool) -> None:
     """The deadline passed. `checked` is True when the last read worked; when
     it did not, the text says the check could not be made."""
     name = html.escape(search.language_name)
-    window = timeout_minutes_text()
+    choice = _choice_of(search)
+    window = timeout_minutes_text(choice)
     label = html.escape(search.label)
-    if checked:
-        card = f"⏱️ No {name} subtitle was found after {window}."
-        head = f"⏱️ No {name} subtitle was found for <b>{label}</b> after {window}."
-        note = (f"Subtitle fix requested by reporter: no "
-                f"{search.language_name} subtitle was found within {window}.")
-    else:
+    plain = search.language_name
+    if not checked:
         card = f"⏱️ Couldn't check for {name} subtitles in {window}."
         head = (f"⏱️ Couldn't check whether {name} subtitles turned up for "
                 f"<b>{label}</b> in {window}.")
-        note = (f"Subtitle fix requested by reporter: no "
-                f"{search.language_name} subtitle was confirmed within "
-                f"{window} (the check itself could not be made).")
-    await _finish_unfound(ctx, search, OUTCOME_TIMEOUT, card, head, note)
+        note = (f"Subtitle fix requested by reporter: no {plain} subtitle "
+                f"was confirmed within {window} (the check itself could not "
+                "be made).")
+    elif choice == CHOICE_SYNC:
+        card = (f"⏱️ I couldn't confirm the {name} subtitles were synced "
+                f"after {window}.")
+        head = (f"⏱️ I couldn't confirm the {name} subtitles for "
+                f"<b>{label}</b> were synced after {window}.")
+        note = (f"Subtitle fix requested by reporter: a sync of the {plain} "
+                f"subtitles was not confirmed within {window}.")
+    elif choice == CHOICE_WRONG:
+        card = f"⏱️ No new {name} subtitle was found after {window}."
+        head = (f"⏱️ No new {name} subtitle was found for <b>{label}</b> "
+                f"after {window}.")
+        note = (f"Subtitle fix requested by reporter: no new {plain} "
+                f"subtitle was found within {window}.")
+    else:
+        card = f"⏱️ No {name} subtitle was found after {window}."
+        head = f"⏱️ No {name} subtitle was found for <b>{label}</b> after {window}."
+        note = (f"Subtitle fix requested by reporter: no {plain} subtitle "
+                f"was found within {window}.")
+    # A sync may have run without a history row, so its use is kept.
+    await _finish_unfound(ctx, search, OUTCOME_TIMEOUT, card, head, note,
+                          give_back=choice != CHOICE_SYNC)
 
 
 async def _finish_file_changed(ctx, search) -> None:
@@ -460,14 +796,29 @@ async def _file_changed(ctx, search) -> bool:
                               and marker != search.file_marker)
 
 
+def _is_done(search, row, synced: int) -> bool:
+    """True when the title now shows what the fix was after (see the module
+    docstring). `synced` is the finished-sync row count, read for a sync."""
+    if search.fix_kind == KIND_SUBTITLE_REPLACE:
+        return has_new_separate(row.subtitles, search.language,
+                                search.baseline_marker)
+    if search.fix_kind == KIND_SUBTITLE_SYNC:
+        return synced > search.baseline
+    return _count(row.subtitles, search.language) > search.baseline
+
+
 async def _tick_one(ctx, search) -> None:
     bazarr = ctx.bot_data.get("bazarr")
     row = None
+    synced = 0
     read_ok = False
     if bazarr is not None:
         try:
             row = await read_subtitles(bazarr, search.item_kind,
                                        search.item_id)
+            if row is not None and search.fix_kind == KIND_SUBTITLE_SYNC:
+                synced = synced_count(await read_history(
+                    bazarr, search.item_kind, search.item_id), search.language)
             read_ok = True
         except _BazarrDown:
             logger.debug("subtitle search %d: the check got no answer",
@@ -480,7 +831,7 @@ async def _tick_one(ctx, search) -> None:
     if read_ok and (row is None or await _file_changed(ctx, search)):
         await _finish_file_changed(ctx, search)
         return
-    if read_ok and _count(row.subtitles, search.language) > search.baseline:
+    if read_ok and _is_done(search, row, synced):
         await _finish_found(ctx, search)
         return
     late = _seconds_past_deadline(search)

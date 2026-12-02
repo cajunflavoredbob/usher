@@ -29,7 +29,8 @@ from cryptography.fernet import Fernet, InvalidToken
 from const import (ACCESS_ASK_IGNORE_DAYS, ACCESS_ASK_KEEP_DAYS,
                    BROADCAST_KEEP_DAYS,
                    ACCESS_ASK_MAX_OPEN, AUTOFIX_TIMEOUT_HOURS)
-from fix_kinds import (KIND_AUTO_FIX, OUTCOME_COMPLETE, OUTCOME_FAILED,
+from fix_kinds import (KIND_AUTO_FIX, KIND_SUBTITLE_SEARCH, OUTCOME_COMPLETE,
+                       OUTCOME_FAILED,
                        OUTCOME_PENDING, OUTCOME_REPEAT, OUTCOME_TIMEOUT)
 from former_name import legacy_env
 from fix_result import ReleaseFingerprint
@@ -187,7 +188,8 @@ class Broadcast:
 @dataclass(frozen=True)
 class RecentFixEvent:
     """A Fix event on an item: kind ('auto-fix', 'redownload', 'mark
-    failed', 'subtitle search'), outcome, and how many seconds ago it ran."""
+    failed', 'subtitle search', 'subtitle replace', 'subtitle sync'), outcome,
+    and how many seconds ago it ran."""
     kind: str
     outcome: str
     age_seconds: int
@@ -234,8 +236,11 @@ class PendingSubtitleSearch:
     item_id: int                        # the Radarr movie id or Sonarr episode id
     language: str                       # the subtitle service's code2
     language_name: str                  # shown to the Reporter
-    baseline: int                       # separate or built-in subtitles in the
-                                        # language (not forced) when it started
+    baseline: int                       # search: separate or built-in
+                                        # subtitles in the language (not
+                                        # forced) when it started; sync: the
+                                        # "synced" history rows for the
+                                        # language; replace: 0
     label: str
     ticket_id: int
     ticket_url: str
@@ -246,6 +251,11 @@ class PendingSubtitleSearch:
     reply_markup: str = ""              # the card's keyboard as JSON
     file_marker: str = ""               # "name|size" of the video's file
                                         # when it started ("" = not read)
+    fix_kind: str = KIND_SUBTITLE_SEARCH  # the Fix kind it logged: search,
+                                        # replace or sync
+    baseline_marker: str = ""           # replace: JSON list of the separate
+                                        # subtitles in the language before the
+                                        # Fix (path, size and id each)
 
 
 @dataclass
@@ -736,7 +746,9 @@ class UserStore:
                     event_id INTEGER,
                     message_id INTEGER,
                     reply_markup TEXT NOT NULL DEFAULT '',
-                    file_marker TEXT NOT NULL DEFAULT ''
+                    file_marker TEXT NOT NULL DEFAULT '',
+                    fix_kind TEXT NOT NULL DEFAULT 'subtitle search',
+                    baseline_marker TEXT NOT NULL DEFAULT ''
                 )
                 """
             )
@@ -828,6 +840,9 @@ class UserStore:
         "pending_subtitle_searches": [
             # "name|size" of the video's file when the search started.
             ("file_marker", "ALTER TABLE pending_subtitle_searches ADD COLUMN file_marker TEXT NOT NULL DEFAULT ''"),
+            # Which Subtitle fix the row is, and what a replace compares.
+            ("fix_kind", "ALTER TABLE pending_subtitle_searches ADD COLUMN fix_kind TEXT NOT NULL DEFAULT 'subtitle search'"),
+            ("baseline_marker", "ALTER TABLE pending_subtitle_searches ADD COLUMN baseline_marker TEXT NOT NULL DEFAULT ''"),
         ],
         "request_watches": [
             # JSON list of the requested season numbers (TV cards); NULL
@@ -2025,7 +2040,8 @@ class UserStore:
     ) -> Optional[int]:
         """Record a Fix event; returns its id so the caller can tie it to
         the pending fix row (add_pending_autofix event_id=). kind is
-        'auto-fix', 'redownload', 'mark failed' or 'subtitle search'. With
+        'auto-fix', 'redownload', 'mark failed', 'subtitle search',
+        'subtitle replace' or 'subtitle sync'. With
         limit, the daily count and the insert happen in one write transaction and None comes
         back, with nothing recorded, when the user already has limit uses in
         the last 24 hours: overlapping submits cannot all pass a count taken
@@ -2374,16 +2390,19 @@ class UserStore:
     _SUBTITLE_SEARCH_COLUMNS = (
         "id, chat_id, user_id, item_kind, item_id, language, language_name, "
         "baseline, label, ticket_id, ticket_url, started_at, timeout_at, "
-        "event_id, message_id, reply_markup, file_marker")
+        "event_id, message_id, reply_markup, file_marker, fix_kind, "
+        "baseline_marker")
 
     async def add_pending_subtitle_search(
             self, *, chat_id: int, user_id: int, item_kind: str, item_id: int,
             language: str, language_name: str, baseline: int, label: str,
             ticket_id: int, ticket_url: str, timeout_minutes: int,
-            event_id: Optional[int] = None, file_marker: str = "") -> int:
-        """Start polling a subtitle search; returns the row id. event_id is
-        the autofix_events row the search logged, where its outcome and any
-        refund are written."""
+            event_id: Optional[int] = None, file_marker: str = "",
+            fix_kind: str = KIND_SUBTITLE_SEARCH,
+            baseline_marker: str = "") -> int:
+        """Start polling a subtitle fix; returns the row id. event_id is
+        the autofix_events row the fix logged, where its outcome and any
+        refund are written. fix_kind is the Fix kind it logged."""
         def _do() -> int:
             with self._conn() as c:
                 return c.execute(
@@ -2391,13 +2410,15 @@ class UserStore:
                     INSERT INTO pending_subtitle_searches (
                         chat_id, user_id, item_kind, item_id, language,
                         language_name, baseline, label, ticket_id, ticket_url,
-                        event_id, file_marker, timeout_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                        event_id, file_marker, fix_kind, baseline_marker,
+                        timeout_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                               datetime('now', ?))
                     """,
                     (chat_id, user_id, item_kind, item_id, language,
                      language_name, baseline, label, ticket_id, ticket_url,
-                     event_id, file_marker, f"+{int(timeout_minutes)} minutes"),
+                     event_id, file_marker, fix_kind, baseline_marker,
+                     f"+{int(timeout_minutes)} minutes"),
                 ).lastrowid
         return await self._run(_do)
 
@@ -2415,7 +2436,9 @@ class UserStore:
             language=r[5], language_name=r[6] or r[5], baseline=r[7] or 0,
             label=r[8] or "", ticket_id=r[9], ticket_url=r[10] or "",
             started_at=r[11], timeout_at=r[12], event_id=r[13],
-            message_id=r[14], reply_markup=r[15] or "", file_marker=r[16] or "")
+            message_id=r[14], reply_markup=r[15] or "", file_marker=r[16] or "",
+            fix_kind=r[17] or KIND_SUBTITLE_SEARCH,
+            baseline_marker=r[18] or "")
             for r in await self._run(_do)]
 
     async def set_subtitle_search_message(self, search_id: int,

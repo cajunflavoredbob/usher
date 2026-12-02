@@ -331,3 +331,159 @@ async def test_a_given_profile_id_saves_the_second_read_and_none_is_still_refuse
     assert caught.value.reason == TitleNotSearchableError.UNKNOWN
     assert len(patches) == 2
     await client.close()
+
+
+# --- the fix calls of #100: history, blacklist, delete, sync ------------------
+
+
+def _capture(seen, status=200):
+    def route(request):
+        seen.append(request)
+        return httpx.Response(status)
+    return route
+
+
+async def test_an_episode_blacklist_posts_the_six_named_params():
+    seen = []
+    client = _client({"/api/episodes/blacklist": _capture(seen)})
+    await client.blacklist_episode_subtitle(
+        7, 11, "opensubtitlescom", "sub-9", "en", "/tv/a.en.srt")
+    assert len(seen) == 1 and seen[0].method == "POST"
+    assert dict(seen[0].url.params) == {
+        "seriesid": "7", "episodeid": "11", "provider": "opensubtitlescom",
+        "subs_id": "sub-9", "language": "en", "subtitles_path": "/tv/a.en.srt"}
+    await client.close()
+
+
+async def test_a_movie_blacklist_posts_radarrid_and_the_four_other_params():
+    seen = []
+    client = _client({"/api/movies/blacklist": _capture(seen)})
+    await client.blacklist_movie_subtitle(
+        5, "opensubtitlescom", "sub-9", "en", "/m/a.en.srt")
+    assert seen[0].method == "POST"
+    assert dict(seen[0].url.params) == {
+        "radarrid": "5", "provider": "opensubtitlescom", "subs_id": "sub-9",
+        "language": "en", "subtitles_path": "/m/a.en.srt"}
+    await client.close()
+
+
+async def test_the_blacklist_is_not_resent_after_an_answer_that_was_lost():
+    from http_util import AmbiguousWriteError
+    seen = []
+
+    def route(request):
+        seen.append(request)
+        raise httpx.ReadTimeout("slow", request=request)
+    client = _client({"/api/movies/blacklist": route})
+    with pytest.raises(AmbiguousWriteError):
+        await client.blacklist_movie_subtitle(5, "p", "s", "en", "/m/a.srt")
+    assert len(seen) == 1
+    await client.close()
+
+
+async def test_a_subtitle_delete_names_the_file_and_sends_true_false_strings():
+    ep, mv = [], []
+    client = _client({"/api/episodes/subtitles": _capture(ep, 204),
+                      "/api/movies/subtitles": _capture(mv, 204)})
+    await client.delete_episode_subtitle(7, 11, "en", False, True, "/tv/a.srt")
+    await client.delete_movie_subtitle(5, "fr", False, False, "/m/a.srt")
+    assert ep[0].method == "DELETE" and mv[0].method == "DELETE"
+    assert dict(ep[0].url.params) == {
+        "seriesid": "7", "episodeid": "11", "language": "en",
+        "forced": "false", "hi": "true", "path": "/tv/a.srt"}
+    assert dict(mv[0].url.params) == {
+        "radarrid": "5", "language": "fr", "forced": "false", "hi": "false",
+        "path": "/m/a.srt"}
+    await client.close()
+
+
+async def test_a_subtitle_delete_is_not_resent_after_an_answer_that_was_lost():
+    from http_util import AmbiguousWriteError
+    seen = []
+
+    def route(request):
+        seen.append(request)
+        raise httpx.ReadTimeout("slow", request=request)
+    client = _client({"/api/movies/subtitles": route})
+    with pytest.raises(AmbiguousWriteError):
+        await client.delete_movie_subtitle(5, "en", False, False, "/m/a.srt")
+    assert len(seen) == 1
+    await client.close()
+
+
+async def test_a_sync_patches_subtitles_with_action_type_id_language_and_the_path():
+    seen = []
+    client = _client({"/api/subtitles": _capture(seen, 204)})
+    await client.start_subtitle_sync("episode", 11, "en", "/tv/a.en.srt")
+    await client.start_subtitle_sync("movie", 5, "fr", "/m/a.fr.srt", hi=True)
+    assert [r.method for r in seen] == ["PATCH", "PATCH"]
+    assert dict(seen[0].url.params) == {
+        "action": "sync", "type": "episode", "id": "11", "language": "en",
+        "path": "/tv/a.en.srt", "forced": "False", "hi": "False"}
+    assert dict(seen[1].url.params) == {
+        "action": "sync", "type": "movie", "id": "5", "language": "fr",
+        "path": "/m/a.fr.srt", "forced": "False", "hi": "True"}
+    await client.close()
+
+
+async def test_a_sync_for_an_unknown_title_kind_is_refused_before_any_call():
+    seen = []
+    client = _client({"/api/subtitles": _capture(seen, 204)})
+    with pytest.raises(ValueError):
+        await client.start_subtitle_sync("season", 1, "en", "/a.srt")
+    assert seen == []
+    await client.close()
+
+
+async def test_a_history_read_keeps_only_the_titles_own_rows_and_reads_their_fields():
+    seen = []
+
+    def ep(request):
+        seen.append(request)
+        return httpx.Response(200, json={"total": 3, "data": [
+            {"action": 1, "sonarrEpisodeId": 11, "provider": "p1",
+             "subs_id": "s1", "subtitles_path": "/tv/a.en.srt",
+             "language": {"code2": "en", "forced": False, "hi": True}},
+            {"action": 5, "sonarrEpisodeId": 11, "provider": None,
+             "subs_id": None, "subtitles_path": "/tv/a.en.srt",
+             "language": {"code2": "en", "forced": False, "hi": False}},
+            {"action": 1, "sonarrEpisodeId": 12, "provider": "p",
+             "subs_id": "x", "subtitles_path": "/tv/b.srt",
+             "language": {"code2": "en"}},
+            {"action": 1, "sonarrEpisodeId": 11, "language": None}]})
+    client = _client({"/api/episodes/history": ep})
+    rows = await client.get_episode_history(11)
+    assert dict(seen[0].url.params) == {"episodeid": "11"}
+    assert [(r.action, r.code2, r.hi, r.provider, r.subs_id,
+             r.subtitles_path) for r in rows] == [
+        (1, "en", True, "p1", "s1", "/tv/a.en.srt"),
+        (5, "en", False, None, None, "/tv/a.en.srt")]
+    await client.close()
+
+
+async def test_a_movie_history_read_filters_on_radarrid():
+    seen = []
+
+    def mv(request):
+        seen.append(request)
+        return httpx.Response(200, json={"total": 1, "data": [
+            {"action": 5, "radarrId": 5,
+             "language": {"code2": "fr", "forced": False, "hi": False}},
+            {"action": 5, "radarrId": 6,
+             "language": {"code2": "fr", "forced": False, "hi": False}}]})
+    client = _client({"/api/movies/history": mv})
+    rows = await client.get_movie_history(5)
+    assert dict(seen[0].url.params) == {"radarrid": "5"}
+    assert len(rows) == 1
+    await client.close()
+
+
+async def test_a_subtitles_read_carries_each_ones_size_and_row_id():
+    client = _client({"/api/movies": {"data": [
+        {"radarrId": 5, "profileId": 1, "subtitles": [
+            {"code2": "en", "path": "/m/a.srt", "forced": False, "hi": False,
+             "file_size": 123, "id": 9}]}]}})
+    (row,) = await client.get_movie_subtitles([5])
+    info = row.subtitles[0]
+    assert (info.path, info.file_size, info.sub_id) == ("/m/a.srt", 123, 9)
+    await client.close()

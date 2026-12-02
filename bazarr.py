@@ -7,10 +7,14 @@ list endpoints wrap rows as `{"data": [...]}`; the languages and language
 profiles lists are bare arrays. Every shape here was read from Bazarr's source
 (commit bfe4593), not from a live Bazarr; see docs/agents/DECISIONS.md.
 
-The only call here that changes anything in Bazarr is the search start
+The calls here that change anything in Bazarr: the search start
 (`start_episode_search`, `start_movie_search`), which queues a search inside
-Bazarr and answers at once whether or not the job later finds anything. It
-never writes Bazarr's settings or language profiles.
+Bazarr and answers at once whether or not the job later finds anything; the
+subtitle blacklist (`blacklist_*_subtitle`), which deletes the subtitle file,
+records it as blacklisted and then runs Bazarr's own search for the title's
+missing languages before it answers; the subtitle delete (`delete_*_subtitle`);
+and the sync start (`start_subtitle_sync`), which queues a job and answers 204
+at once. It never writes Bazarr's settings or language profiles.
 """
 from __future__ import annotations
 
@@ -32,6 +36,11 @@ _SERVICE = "Bazarr"
 _PAGE_SIZE = 500
 _MAX_PAGES = 200
 
+# The blacklist call answers only after Bazarr ran its own search, so it gets
+# a longer wait than the client's other calls (the shared request ceiling in
+# http_util still applies).
+BLACKLIST_TIMEOUT_S = 55.0
+
 
 class TitleNotSearchableError(Exception):
     """A search was refused before any call to Bazarr's search route: Bazarr
@@ -50,11 +59,34 @@ class TitleNotSearchableError(Exception):
 class SubtitleInfo:
     """One subtitle of a title: its language (Bazarr's code2), the forced and
     hearing-impaired flags, and the path of the separate file (None when the
-    subtitle is built into the video)."""
+    subtitle is built into the video). `file_size` and `sub_id` are Bazarr's
+    recorded size and row id for it (None when Bazarr leaves them out)."""
     code2: str
     forced: bool = False
     hi: bool = False
     path: Optional[str] = None
+    file_size: Optional[int] = None
+    sub_id: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class HistoryEntry:
+    """One row of a title's subtitle history: Bazarr's `action` number (5 is a
+    finished sync; a download carries a provider and subtitle id), the
+    language's code2 and flags, the provider and provider subtitle id (None
+    when the row has none) and the subtitle file's path."""
+    action: int
+    code2: str
+    forced: bool = False
+    hi: bool = False
+    provider: Optional[str] = None
+    subs_id: Optional[str] = None
+    subtitles_path: Optional[str] = None
+
+
+# Bazarr's history `action` for a subtitle that a sync finished on (what the
+# subtitle syncer logs after it rewrote the file).
+HISTORY_ACTION_SYNCED = 5
 
 
 @dataclass
@@ -257,6 +289,125 @@ class BazarrClient:
                               "forced": "false", "hi": "false"})
 
 
+    async def get_episode_history(self, episode_id: int) -> list[HistoryEntry]:
+        """GET /episodes/history?episodeid=...: the subtitle history of one
+        Sonarr episode, newest first. Rows of other episodes are dropped."""
+        return await self._history("/episodes/history", "episodeid",
+                                   "sonarrEpisodeId", episode_id,
+                                   "episode history")
+
+    async def get_movie_history(self, radarr_id: int) -> list[HistoryEntry]:
+        """GET /movies/history?radarrid=...: the subtitle history of one
+        Radarr movie, newest first. Rows of other movies are dropped."""
+        return await self._history("/movies/history", "radarrid", "radarrId",
+                                   radarr_id, "movie history")
+
+    async def _history(self, path: str, id_param: str, id_key: str,
+                       item_id: int, what: str) -> list[HistoryEntry]:
+        body = await self._get(path, what, params={id_param: int(item_id)})
+        return [e for e in (_history_entry(row) for row in _rows(body, what)
+                            if isinstance(row, dict)
+                            and row.get(id_key) == int(item_id))
+                if e is not None]
+
+    async def blacklist_episode_subtitle(
+            self, series_id: int, episode_id: int, provider: str,
+            subs_id: str, language: str, subtitles_path: str) -> None:
+        """POST /episodes/blacklist: delete the episode's subtitle file at
+        `subtitles_path` (as Bazarr's subtitles read reports it), blacklist
+        the provider's subtitle `subs_id` for it and let Bazarr search for
+        the profile's missing languages. Bazarr answers only after that
+        search ran, so the request gets BLACKLIST_TIMEOUT_S."""
+        _check_language(language)
+        await execute(self._client, "POST", "/episodes/blacklist",
+                      service=_SERVICE, timeout=BLACKLIST_TIMEOUT_S,
+                      params={"seriesid": series_id, "episodeid": episode_id,
+                              "provider": provider, "subs_id": subs_id,
+                              "language": language,
+                              "subtitles_path": subtitles_path})
+
+    async def blacklist_movie_subtitle(
+            self, radarr_id: int, provider: str, subs_id: str, language: str,
+            subtitles_path: str) -> None:
+        """POST /movies/blacklist: the movie form of
+        blacklist_episode_subtitle."""
+        _check_language(language)
+        await execute(self._client, "POST", "/movies/blacklist",
+                      service=_SERVICE, timeout=BLACKLIST_TIMEOUT_S,
+                      params={"radarrid": radarr_id, "provider": provider,
+                              "subs_id": subs_id, "language": language,
+                              "subtitles_path": subtitles_path})
+
+    async def delete_episode_subtitle(
+            self, series_id: int, episode_id: int, language: str,
+            forced: bool, hi: bool, subtitles_path: str) -> None:
+        """DELETE /episodes/subtitles: delete one separate subtitle file of an
+        episode through Bazarr. Not retried after the request was sent: a
+        second delete of a file that is already gone would answer 500."""
+        _check_language(language)
+        await execute(self._client, "DELETE", "/episodes/subtitles",
+                      service=_SERVICE, idempotent=False,
+                      params={"seriesid": series_id, "episodeid": episode_id,
+                              "language": language, "forced": _flag(forced),
+                              "hi": _flag(hi), "path": subtitles_path})
+
+    async def delete_movie_subtitle(
+            self, radarr_id: int, language: str, forced: bool, hi: bool,
+            subtitles_path: str) -> None:
+        """DELETE /movies/subtitles: the movie form of
+        delete_episode_subtitle."""
+        _check_language(language)
+        await execute(self._client, "DELETE", "/movies/subtitles",
+                      service=_SERVICE, idempotent=False,
+                      params={"radarrid": radarr_id, "language": language,
+                              "forced": _flag(forced), "hi": _flag(hi),
+                              "path": subtitles_path})
+
+    async def start_subtitle_sync(
+            self, item_kind: str, item_id: int, language: str,
+            subtitles_path: str, forced: bool = False,
+            hi: bool = False) -> None:
+        """PATCH /subtitles with action=sync: queue a sync of one separate
+        subtitle file against the video. `item_kind` is "episode" (item_id the
+        Sonarr episode id) or "movie" (the Radarr id); `subtitles_path` is the
+        path as Bazarr's subtitles read reports it (Bazarr checks it on its
+        own disk). Bazarr answers 204 at once; no reference is sent, so its
+        defaults pick one. A sync that worked shows later as a history row of
+        action HISTORY_ACTION_SYNCED."""
+        _check_language(language)
+        if item_kind not in ("episode", "movie"):
+            raise ValueError(f"not a title kind: {item_kind!r}")
+        await execute(self._client, "PATCH", "/subtitles", service=_SERVICE,
+                      params={"action": "sync", "type": item_kind,
+                              "id": item_id, "language": language,
+                              "path": subtitles_path,
+                              "forced": "True" if forced else "False",
+                              "hi": "True" if hi else "False"})
+
+
+def _flag(value: bool) -> str:
+    return "true" if value else "false"
+
+
+def _history_entry(row: dict) -> Optional[HistoryEntry]:
+    action = row.get("action")
+    lang = row.get("language")
+    if (not isinstance(action, int) or isinstance(action, bool)
+            or not isinstance(lang, dict)
+            or not isinstance(lang.get("code2"), str)):
+        return None
+
+    def text(key: str) -> Optional[str]:
+        value = row.get(key)
+        return value if isinstance(value, str) and value else None
+
+    return HistoryEntry(action=action, code2=lang["code2"],
+                        forced=bool(lang.get("forced")),
+                        hi=bool(lang.get("hi")), provider=text("provider"),
+                        subs_id=text("subs_id"),
+                        subtitles_path=text("subtitles_path"))
+
+
 def _check_language(language: str) -> None:
     if not isinstance(language, str) or not (1 <= len(language) <= 16):
         raise ValueError(f"not a subtitle language code: {language!r}")
@@ -278,7 +429,15 @@ def _subtitle_info(row) -> Optional[SubtitleInfo]:
     path = row.get("path")
     return SubtitleInfo(code2=code2, forced=bool(row.get("forced")),
                         hi=bool(row.get("hi")),
-                        path=path if isinstance(path, str) and path else None)
+                        path=path if isinstance(path, str) and path else None,
+                        file_size=_int_or_none(row.get("file_size")),
+                        sub_id=_int_or_none(row.get("id")))
+
+
+def _int_or_none(value) -> Optional[int]:
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
 
 
 def _subtitle_list(rows) -> list[SubtitleInfo]:

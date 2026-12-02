@@ -10,6 +10,8 @@ KIND_AUTO_FIX: Final = "auto-fix"
 KIND_REDOWNLOAD: Final = "redownload"
 KIND_MARK_FAILED: Final = "mark failed"
 KIND_SUBTITLE_SEARCH: Final = "subtitle search"
+KIND_SUBTITLE_REPLACE: Final = "subtitle replace"
+KIND_SUBTITLE_SYNC: Final = "subtitle sync"
 
 # How it ended.
 OUTCOME_PENDING: Final = "pending"
