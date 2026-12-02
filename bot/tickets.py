@@ -795,9 +795,10 @@ async def _run_subtitle_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     language, or has no separate subtitle to fix), a second fix on the title
     or a fix that didn't run leaves its reason on the tapped message with
     "⬅️ Ticket" (and Try again before it when a fix that didn't run was opened
-    from the list); once the fix starts the Ticket card shows the Ticket
-    again and the result goes on a new Progress card that the poller edits
-    when the fix has shown its result. A fix for the same title and language
+    from the list); the Ticket card is restored before the fix is started,
+    and a fix that doesn't start then replaces it with its reason; a started
+    fix's result goes on a new Progress card that the poller edits when the
+    fix has shown its result. A fix for the same title and language
     that is still pending is refused. The Admin has no daily limit, and the
     video is never deleted. A use logged for a fix that raised is given
     back."""

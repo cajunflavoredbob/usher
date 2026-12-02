@@ -1,6 +1,7 @@
 """The Subtitle fix: a Subtitles Ticket on one episode or a movie asks the
 subtitle service for a missing subtitle, a replacement or a re-timing instead
-of deleting the video. Three kinds, chosen by the Reporter:
+of deleting the video. Three kinds, chosen by the Reporter, or by the Admin
+from the Fix menu:
 - "none" (No subtitles): search for a missing language (KIND_SUBTITLE_SEARCH).
 - "wrong" (Wrong subtitles): replace the separate subtitle in a language
   (KIND_SUBTITLE_REPLACE).

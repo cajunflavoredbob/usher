@@ -396,7 +396,7 @@ async def test_only_the_admin_can_use_the_subtitle_actions(fresh_store,
     assert upd.callback_query.edits == []
 
 
-def test_app_py_registers_the_two_subtitle_handlers_for_the_button_patterns():
+def test_the_two_handler_names_and_the_button_pattern_strings_appear_in_app_py():
     src = (pathlib.Path(__file__).resolve().parent.parent
            / "bot" / "app.py").read_text(encoding="utf-8")
     assert "tk_fix_subtitles," in src and "tk_fix_subtitle_language," in src
