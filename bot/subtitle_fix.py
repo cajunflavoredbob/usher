@@ -254,24 +254,6 @@ async def read_file_marker(bot_data: dict, item_kind: str,
     return None if info is None else f"{info[0]}|{info[1]}"
 
 
-async def language_on_file(bot_data: dict, media: dict, season: Optional[int],
-                           episode: Optional[int], language: str) -> bool:
-    """True when the title's file already has a non-forced subtitle in
-    `language`. False when that cannot be read: the search then checks again
-    before it sends anything."""
-    bazarr = bot_data.get("bazarr")
-    if bazarr is None:
-        return False
-    try:
-        target = await resolve_target(bot_data, media, season, episode)
-        row = await read_subtitles(bazarr, target.item_kind, target.item_id)
-    except Exception:
-        logger.info("Subtitle fix: could not read the languages on the file",
-                    exc_info=True)
-        return False
-    return row is not None and _count(row.subtitles, language) > 0
-
-
 async def language_names(bazarr) -> Optional[dict[str, str]]:
     """{code2: name} for the languages the service has enabled; None when
     there is no client, the read fails, or it runs past the time limit."""
@@ -639,13 +621,18 @@ async def start_sync(bot_data: dict, target: SubtitleTarget, language: str
     return StartOutcome(STARTED, "", baseline, marker)
 
 
-def already_has_text(name: str) -> str:
+def already_has_text(name: str, fixable: bool = True) -> str:
     """What a Reporter reads when the file already has the language and no
-    Ticket has been filed yet (Wrong subtitles, Out of sync and Report to
-    Admin are offered beside it)."""
-    return (f"The file already has {name} subtitles. If they are wrong or out "
-            "of sync, tap Wrong subtitles, Out of sync or Report to Admin and "
-            "the Admin will look at it.")
+    Ticket has been filed yet. `fixable` is whether the file has a separate
+    subtitle in it: Wrong subtitles and Out of sync are offered beside Report
+    to Admin then, and only Report to Admin when the subtitles are built in."""
+    if fixable:
+        return (f"The file already has {name} subtitles. If they are wrong "
+                "or out of sync, tap Wrong subtitles, Out of sync or Report "
+                "to Admin and the Admin will look at it.")
+    return (f"The file already has {name} subtitles, built into the video. "
+            "If they are wrong or out of sync, tap Report to Admin and the "
+            "Admin will look at it.")
 
 
 _UNREACHABLE = ("I couldn't reach the subtitle service just now, so nothing "
@@ -753,8 +740,8 @@ async def language_options(bot_data: dict, media: dict, season: Optional[int],
 class Refusal:
     """Why a language cannot be fixed this way: the text, whether No
     subtitles is offered beside Report to Admin (the Reporter's flow), and
-    whether Wrong subtitles and Out of sync are (the file already has the
-    language)."""
+    whether Wrong subtitles and Out of sync are (the file already has a
+    separate subtitle in the language)."""
     text: str
     offer_missing: bool = False
     offer_fixes: bool = False
@@ -789,13 +776,8 @@ async def language_refusal(bot_data: dict, media: dict, season: Optional[int],
     cannot be read is not a refusal: the Fix checks again before it sends
     anything. `admin` words the refusal for the Admin's Fix menu."""
     bazarr = bot_data.get("bazarr")
-    if choice == CHOICE_NONE:
-        if not await language_on_file(bot_data, media, season, episode, code):
-            return None
-        name = (await language_names(bazarr) or {}).get(code, code)
-        if admin:
-            return Refusal(admin_already_has_text(name))
-        return Refusal(already_has_text(name), offer_fixes=True)
+    if bazarr is None and choice == CHOICE_NONE:
+        return None
     try:
         target = await resolve_target(bot_data, media, season, episode)
         row = await read_subtitles(bazarr, target.item_kind, target.item_id)
@@ -805,6 +787,16 @@ async def language_refusal(bot_data: dict, media: dict, season: Optional[int],
         return None
     if row is None:
         return None
+    if choice == CHOICE_NONE:
+        if _count(row.subtitles, code) == 0:
+            return None
+        name = (await language_names(bazarr) or {}).get(code, code)
+        if admin:
+            return Refusal(admin_already_has_text(name))
+        # Wrong subtitles and Out of sync can only be refused again when the
+        # language is built in only, so they are offered for a separate one.
+        fixable = separate_state(row.subtitles, code) == "ok"
+        return Refusal(already_has_text(name, fixable), offer_fixes=fixable)
     state = separate_state(row.subtitles, code)
     if state == "ok":
         return None

@@ -257,7 +257,7 @@ async def test_with_two_reporter_languages_the_admin_gets_a_picker_ordered_repor
     assert ctx.bot.send_message.await_count == 0
 
 
-async def test_replace_shows_the_picker_even_with_one_reporter_language_and_search_and_sync_do_not(
+async def test_replace_shows_the_picker_even_with_one_reporter_language_and_sync_does_not(
         fresh_store):
     ctx = await _ctx(fresh_store, languages=["fr"])
     bz = ctx.bot_data["bazarr"]

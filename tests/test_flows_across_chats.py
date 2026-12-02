@@ -1543,12 +1543,9 @@ async def test_a_report_confirm_holds_its_marker_before_it_answers(
 
 
 @pytest.mark.parametrize("step,data", [
-    ("ticket_subtitle_fix_offer", f"{TICKET_SUBFIX_OFFER}:3:none"),
-    ("ticket_subtitle_fix_offer", f"{TICKET_SUBFIX_OFFER}:3:wrong"),
     ("ticket_subtitle_fix_offer", f"{TICKET_SUBFIX_OFFER}:3:no"),
-    ("ticket_subtitle_language", f"{TICKET_SUBFIX_LANG}:3:fr"),
 ])
-async def test_a_subtitle_tap_holds_its_marker_before_it_answers(
+async def test_the_report_to_admin_tap_holds_its_marker_before_it_answers(
         monkeypatch, step, data):
     from unittest.mock import AsyncMock
     from telegram.ext import ConversationHandler

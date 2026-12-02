@@ -970,7 +970,7 @@ async def test_two_languages_open_a_picker_ordered_user_then_file_then_enabled(
 async def test_a_language_the_file_already_has_is_not_searched_and_points_to_report_to_admin(
         fresh_store):
     ctx = await _wire(fresh_store, languages=["en"], limit=5)
-    ctx.bot_data["bazarr"].movie_subs[60] = (1, [sub("en")])
+    ctx.bot_data["bazarr"].movie_subs[60] = (1, [sub("en", path="/m/a.en.srt")])
     await _describe(ctx)
     state, update = await _tap(ctx, f"{TICKET_SUBFIX_OFFER}:{_v(ctx)}:none")
     assert state == PICK_SUBTITLE_FIX
@@ -988,6 +988,23 @@ async def test_a_language_the_file_already_has_is_not_searched_and_points_to_rep
     # The Report to Admin button on that message still works.
     await _tap(ctx, _buttons(edit["reply_markup"])[-1][1])
     ctx.bot_data["seerr"].create_issue.assert_awaited_once()
+
+
+async def test_a_language_the_file_only_has_built_in_offers_report_to_admin_alone(
+        fresh_store):
+    ctx = await _wire(fresh_store, languages=["en"], limit=5)
+    ctx.bot_data["bazarr"].movie_subs[60] = (1, [sub("en")])
+    await _describe(ctx)
+    state, update = await _tap(ctx, f"{TICKET_SUBFIX_OFFER}:{_v(ctx)}:none")
+    assert state == PICK_SUBTITLE_FIX
+    edit = update.callback_query.edits[-1]
+    assert "already has English subtitles" in edit["text"]
+    assert "built into the video" in edit["text"]
+    assert "Wrong subtitles" not in edit["text"]
+    assert "Out of sync" not in edit["text"]
+    buttons = _buttons(edit["reply_markup"])
+    assert [t for t, _ in buttons] == ["📨 Report to Admin"]
+    ctx.bot_data["seerr"].create_issue.assert_not_awaited()
 
 
 async def test_the_wrong_subtitles_button_on_that_refusal_runs_the_replace_in_the_same_draft(
@@ -2238,7 +2255,8 @@ async def test_an_episode_search_for_a_series_with_no_profile_sends_nothing(answ
 
 def _slow_check(update, ctx, seen, *, during=None, refusal=None):
     """A stand-in for language_refusal that records what the tap looked like
-    while the (slow) check ran: answered, marker held, message edited."""
+    while the (slow) check ran: answered, marker held (it is not), message
+    edited."""
     q = update.callback_query
 
     async def check(*a, **k):
@@ -2270,7 +2288,7 @@ async def _picked_tap(fresh_store, **kw):
 
 
 @pytest.mark.parametrize("path", ["one_language", "picked"])
-async def test_the_language_check_runs_after_the_tap_is_answered_with_the_buttons_gone_and_the_marker_held(
+async def test_the_language_check_runs_after_the_tap_is_answered_with_the_buttons_gone_and_no_marker_held(
         fresh_store, path):
     ctx, update = await (_one_language_tap if path == "one_language"
                          else _picked_tap)(fresh_store)
@@ -2280,7 +2298,7 @@ async def test_the_language_check_runs_after_the_tap_is_answered_with_the_button
     with _slow_check(update, ctx, seen):
         state = await handler(update, ctx)
     assert state == ticket_flow.ConversationHandler.END
-    assert seen["answers"] == 1 and seen["marker"] is True
+    assert seen["answers"] == 1 and seen["marker"] is False
     assert seen["edits"] and all(m is None for _, m in seen["edits"])
     assert len(update.callback_query.answers) == 1
     ctx.bot_data["seerr"].create_issue.assert_awaited_once()
@@ -2296,12 +2314,17 @@ async def test_a_second_tap_during_the_language_check_files_nothing_more(
     second: list = []
 
     async def tap_again():
+        if second:
+            return
+        second.append(None)
         again = make_update(callback_data=update.callback_query.data,
                             user_id=USER)
-        second.append(await handler(again, ctx))
+        second[0] = await handler(again, ctx)
     with _slow_check(update, ctx, {}, during=tap_again):
-        await handler(update, ctx)
+        first = await handler(update, ctx)
+    # The tap that finishes its check second finds the report filed and stops.
     assert second == [ticket_flow.ConversationHandler.END]
+    assert first is None
     ctx.bot_data["seerr"].create_issue.assert_awaited_once()
 
 
@@ -2323,7 +2346,7 @@ async def test_a_newer_report_started_during_the_language_check_files_nothing(
 
 
 @pytest.mark.parametrize("path", ["one_language", "picked"])
-async def test_a_refused_language_releases_the_marker_so_the_next_tap_can_file(
+async def test_a_refused_language_leaves_no_marker(
         fresh_store, path):
     ctx, update = await (_one_language_tap if path == "one_language"
                          else _picked_tap)(fresh_store)
@@ -2334,6 +2357,33 @@ async def test_a_refused_language_releases_the_marker_so_the_next_tap_can_file(
         await handler(update, ctx)
     assert "submitting_ticket" not in ctx.user_data
     ctx.bot_data["seerr"].create_issue.assert_not_awaited()
+
+
+@pytest.mark.parametrize("path", ["one_language", "picked"])
+async def test_a_cancel_during_the_language_check_then_a_refusal_files_nothing_and_ends_the_conversation(
+        fresh_store, path):
+    ctx, update = await (_one_language_tap if path == "one_language"
+                         else _picked_tap)(fresh_store)
+    handler = (ticket_flow.ticket_subtitle_fix_offer if path == "one_language"
+               else ticket_flow.ticket_subtitle_language)
+    cancelled: list = []
+
+    async def cancel():
+        typed = make_update(text="/cancel", user_id=USER)
+        cancelled.append(await ticket_flow.ticket_cancel(typed, ctx))
+        cancelled.append(" ".join(
+            c["text"] for c in typed.effective_message.reply_calls))
+    with _slow_check(update, ctx, {}, during=cancel,
+                     refusal=sfx.Refusal("It already has French.", True)):
+        state = await handler(update, ctx)
+    assert cancelled[0] == ticket_flow.ConversationHandler.END
+    assert "Already sending" not in cancelled[1]
+    assert state is None
+    ctx.bot_data["seerr"].create_issue.assert_not_awaited()
+    assert all("It already has French." not in e["text"]
+               and "Search context changed" not in e["text"]
+               for e in update.callback_query.edits)
+    assert "submitting_ticket" not in ctx.user_data
 
 
 @pytest.mark.parametrize("path", ["one_language", "picked"])
