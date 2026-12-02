@@ -46,7 +46,7 @@ ADMIN_ONLY = {
     ("bot/app.py", "Seerr"): "client label in the Admin's connection status",
     ("bot/app.py", "Radarr"): "client label in the Admin's connection status",
     ("bot/app.py", "Sonarr"): "client label in the Admin's connection status",
-    ("bot/app.py", "Bazarr"): "client label in the Admin's connection status",
+    ("bot/app.py", "Bazarr"): "client name in the bot's log lines",
     ("bot/app.py", "SABnzbd"): "client label in the Admin's connection status",
     ("bot/app.py", "Tautulli"): "client label in the Admin's connection status",
     ("bot/app.py", "Seerr webhook"): "the Admin's connection status",

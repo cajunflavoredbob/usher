@@ -3157,8 +3157,8 @@ async def test_telegram(request: web.Request) -> web.Response:
 _PING_LABEL = {"seerr": "Seerr", "radarr": "Radarr", "sonarr": "Sonarr",
                "bazarr": "Bazarr",
                "tautulli": "Tautulli", "sabnzbd": "SABnzbd"}
-# Seerr, Radarr, Sonarr and Bazarr report a bare version number; the others
-# already say what it is.
+# Seerr, Radarr, Sonarr and Bazarr get a v in front of the version they
+# return; the others print theirs as returned.
 _PING_VERSION_PREFIX = {"seerr": "v", "radarr": "v", "sonarr": "v",
                         "bazarr": "v"}
 

@@ -56,8 +56,7 @@ class _FakeHTTP:
 
 
 class _FakeArr:
-    """Stand-in for SeerrClient/RadarrClient/SonarrClient (ping + close);
-    _FakeBazarr builds on it."""
+    """Stand-in for a client with ping and close; _FakeBazarr builds on it."""
 
     def __init__(self, *a, version="9.9.9", exc=None, **kw):
         self._version = version
