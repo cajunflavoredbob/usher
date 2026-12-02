@@ -25,6 +25,7 @@ from telegram.ext import (
 from auth_util import parse_trusted_proxies
 from http_util import user_friendly_message
 from plex import PlexClient
+from bazarr import BazarrClient
 from radarr import RadarrClient
 from seerr import SeerrClient, REQUIRED_WEBHOOK_TYPES
 from settings import SettingsStore, load_or_create_session_secret, public_base_url
@@ -284,7 +285,7 @@ def _build_clients_from_settings(app: Application) -> None:
     # the time it ran (race) and close those instead. Capture-then-close is
     # the only safe order.
     old_clients: list[tuple[str, object]] = []
-    for key in ("seerr", "radarr", "sonarr", "sabnzbd", "tautulli",
+    for key in ("seerr", "radarr", "sonarr", "bazarr", "sabnzbd", "tautulli",
                 "plex_server"):
         c = app.bot_data.get(key)
         if c is not None and hasattr(c, "close"):
@@ -311,6 +312,8 @@ def _build_clients_from_settings(app: Application) -> None:
                      s.radarr_url, s.radarr_api_key)
     sonarr = _client("Sonarr", lambda: SonarrClient(s.sonarr_url, s.sonarr_api_key),
                      s.sonarr_url, s.sonarr_api_key)
+    bazarr = _client("Bazarr", lambda: BazarrClient(s.bazarr_url, s.bazarr_api_key),
+                     s.bazarr_url, s.bazarr_api_key)
     sabnzbd = _client("SABnzbd", lambda: SabnzbdClient(s.sabnzbd_url, s.sabnzbd_api_key),
                       s.sabnzbd_url, s.sabnzbd_api_key)
     tautulli = _client("Tautulli", lambda: TautulliClient(s.tautulli_url, s.tautulli_api_key),
@@ -327,6 +330,7 @@ def _build_clients_from_settings(app: Application) -> None:
     app.bot_data["seerr"] = seerr
     app.bot_data["radarr"] = radarr
     app.bot_data["sonarr"] = sonarr
+    app.bot_data["bazarr"] = bazarr
     app.bot_data["sabnzbd"] = sabnzbd
     app.bot_data["tautulli"] = tautulli
     app.bot_data["plex_server"] = plex_server
@@ -376,10 +380,11 @@ def _build_clients_from_settings(app: Application) -> None:
             pass
 
     logger.info(
-        "Clients (re)built: Seerr=%s Radarr=%s Sonarr=%s SABnzbd=%s Tautulli=%s PlexServer=%s allowlist=%d",
+        "Clients (re)built: Seerr=%s Radarr=%s Sonarr=%s Bazarr=%s SABnzbd=%s Tautulli=%s PlexServer=%s allowlist=%d",
         "yes" if seerr else "no",
         "yes" if radarr else "no",
         "yes" if sonarr else "no",
+        "yes" if bazarr else "no",
         "yes" if sabnzbd else "no",
         "yes" if tautulli else "no",
         "yes" if plex_server else "no",
@@ -1097,7 +1102,7 @@ async def _post_shutdown(app: Application) -> None:
     # Close current API clients explicitly so httpx connection pools don't
     # leak. PlexClient is built once at startup and stashed under "plex";
     # the arr clients are managed by _build_clients_from_settings.
-    for key in ("seerr", "radarr", "sonarr", "sabnzbd", "tautulli", "plex",
+    for key in ("seerr", "radarr", "sonarr", "bazarr", "sabnzbd", "tautulli", "plex",
                 "plex_server"):
         client = app.bot_data.get(key)
         if client is not None and hasattr(client, "close"):

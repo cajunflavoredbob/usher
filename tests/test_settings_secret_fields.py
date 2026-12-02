@@ -21,6 +21,7 @@ VALUES = {
     "seerr_api_key": "STORED-seerr-key",
     "radarr_api_key": "STORED-radarr-key",
     "sonarr_api_key": "STORED-sonarr-key",
+    "bazarr_api_key": "STORED-bazarr-key",
     "sabnzbd_api_key": "STORED-sab-key",
     "tautulli_api_key": "STORED-tautulli-key",
     "plex_server_token": "STORED-plex-token",
@@ -40,6 +41,7 @@ async def client(tmp_path, monkeypatch):
     st.seerr_url = "http://192.0.2.10:5056"
     st.radarr_url = "http://192.0.2.10:7878"
     st.sonarr_url = "http://192.0.2.10:8989"
+    st.bazarr_url = "http://192.0.2.10:6767"
     st.sabnzbd_url = "http://192.0.2.10:8080"
     st.tautulli_url = "http://192.0.2.10:8181"
     st.plex_server_url = "http://192.0.2.10:32400"
@@ -64,7 +66,7 @@ async def _post(c, path, fields):
     return await c.post(path, data=data, cookies=_cookies())
 
 
-PAGES = ("seerr", "plex", "radarr", "sonarr", "tautulli", "sabnzbd",
+PAGES = ("seerr", "plex", "radarr", "sonarr", "bazarr", "tautulli", "sabnzbd",
          "telegram", "autofix", "tickets")
 
 
@@ -105,6 +107,8 @@ async def test_save_response_page_renders_no_stored_secret(client):
      "radarr_api_key"),
     ("/admin/sonarr", {"sonarr_url": "http://192.0.2.10:8989"},
      "sonarr_api_key"),
+    ("/admin/bazarr", {"bazarr_url": "http://192.0.2.10:6767",
+                       "bazarr_searches_per_pass": "20"}, "bazarr_api_key"),
     ("/admin/sabnzbd", {"sabnzbd_url": "http://192.0.2.10:8080"},
      "sabnzbd_api_key"),
     ("/admin/tautulli", {"tautulli_url": "http://192.0.2.10:8181",

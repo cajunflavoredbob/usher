@@ -5,16 +5,16 @@ Routes (auth middleware covers everything except setup/login):
   GET/POST /admin/login      -- session login
   POST     /admin/logout
   GET      /admin            -- Settings overview (old ?tab= links redirect)
-  GET      /admin/{seerr|plex|radarr|sonarr|tautulli|sabnzbd|telegram|autofix
+  GET      /admin/{seerr|plex|radarr|sonarr|bazarr|tautulli|sabnzbd|telegram|autofix
            |messages|alarms|retries|tickets|password|backup}
                              -- one page per topic
   POST     /admin/telegram | /admin/messages | /admin/alarms
            | /admin/retries | /admin/seerr | /admin/radarr | /admin/sonarr
            | /admin/autofix | /admin/tickets | /admin/sabnzbd
-           | /admin/tautulli | /admin/plex
+           | /admin/tautulli | /admin/plex | /admin/bazarr
                              -- save one topic page each (the webhook secret
                                 saves with Seerr)
-  POST     /admin/test/{telegram|seerr|radarr|sonarr|sabnzbd|tautulli|plex
+  POST     /admin/test/{telegram|seerr|radarr|sonarr|bazarr|sabnzbd|tautulli|plex
            |webhook}
                              -- connection tests (JSON)
   GET      /admin/seerr/newplex-warning          -- banner state (JSON)
@@ -79,6 +79,7 @@ from procutil import restart_pending, schedule_clean_exit
 from backup_crypto import is_wrapped, unwrap, wrap
 from settings import (
     DEFAULT_AUTOCLOSE_DAYS,
+    DEFAULT_BAZARR_SEARCHES_PER_PASS,
     DEFAULT_DAILY_AUTOFIX_LIMIT,
     DEFAULT_FOLLOWUP_DELAY_DAYS,
     PBKDF2_ITERATIONS,
@@ -92,6 +93,7 @@ from settings import (
     verify_password,
 )
 from http_util import TransientAPIError, user_friendly_message
+from bazarr import BazarrClient, collect_warnings as bazarr_warnings, failure_text as bazarr_failure
 from radarr import RadarrClient
 from seerr import SeerrClient
 from sonarr import SonarrClient
@@ -981,6 +983,11 @@ TOPICS = (
            "Optional. Lets Auto-fix delete an episode's file and search for a "
            "replacement.",
            affects="Auto-fix cannot fix episodes."),
+    _Topic("bazarr", "Bazarr", "connections",
+           "Fetches and fixes subtitles",
+           "Optional. Lets Usher ask Bazarr for subtitles. Press Test to see "
+           "what Bazarr is missing.",
+           affects="Subtitles will not be fetched or fixed through Bazarr."),
     _Topic("tautulli", "Tautulli", "connections",
            "Watch stats and playback details",
            "Optional. Lets Usher show watch stats and playback details. Every "
@@ -1053,6 +1060,7 @@ _CONN_FIELDS = {
     "plex": ("plex_server_url", "plex_server_token"),
     "radarr": ("radarr_url", "radarr_api_key"),
     "sonarr": ("sonarr_url", "sonarr_api_key"),
+    "bazarr": ("bazarr_url", "bazarr_api_key"),
     "tautulli": ("tautulli_url", "tautulli_api_key"),
     "sabnzbd": ("sabnzbd_url", "sabnzbd_api_key"),
 }
@@ -1102,6 +1110,10 @@ def _status_radarr(s: Settings) -> _Status:
 
 def _status_sonarr(s: Settings) -> _Status:
     return _connection_status(s, "sonarr")
+
+
+def _status_bazarr(s: Settings) -> _Status:
+    return _connection_status(s, "bazarr")
 
 
 def _status_tautulli(s: Settings) -> _Status:
@@ -1179,6 +1191,7 @@ def _status_backup(s: Settings) -> _Status:
 _STATUS = {
     "seerr": _status_seerr, "plex": _status_plex,
     "radarr": _status_radarr, "sonarr": _status_sonarr,
+    "bazarr": _status_bazarr,
     "tautulli": _status_tautulli, "sabnzbd": _status_sabnzbd,
     "telegram": _status_telegram, "messages": _status_messages,
     "alarms": _status_alarms, "retries": _status_retries,
@@ -1464,6 +1477,36 @@ def _form_sonarr(c: _Ctx) -> str:
     return _form_arr(c, "Sonarr", "sonarr", "8989")
 
 
+def _form_bazarr(c: _Ctx) -> str:
+    s, v = c.s, c.v
+    return f"""
+<form id="bazarr-form" method="POST" action="/admin/bazarr">
+  {c.csrf}
+  <label>Bazarr URL <span class="note">optional</span></label>
+  <input type="text" name="bazarr_url" value="{_esc(v.text("bazarr_url"))}" placeholder="http://192.0.2.10:6767">
+  <label>Bazarr API Key</label>
+  {_secret_field("bazarr_api_key", s.bazarr_api_key, clearable=True)}
+  <div class="note">In Bazarr: Settings → General → Security → API Key.</div>
+
+  <label class="inline-check" for="bazarr-fetch">
+    <input type="checkbox" id="bazarr-fetch" name="bazarr_fetch_subtitles"{v.checked("bazarr_fetch_subtitles")}>
+    Fetch subtitles for tracked titles
+  </label>
+  <div class="note">Usher asks Bazarr ahead of time for the subtitle languages Users picked, for every title they Request, Follow or Subscribe to. Does nothing until Bazarr is connected.</div>
+
+  <label>Searches per pass <span class="note">1 to {BAZARR_SEARCHES_MAX}</span></label>
+  <input type="text" name="bazarr_searches_per_pass" value="{_esc(v.text("bazarr_searches_per_pass"))}" inputmode="numeric" pattern="[0-9]+" required>
+  <div class="note">The most subtitle searches Usher asks Bazarr for in one pass. Default {DEFAULT_BAZARR_SEARCHES_PER_PASS}.</div>
+
+  <div class="btn-row divided">
+    <button type="button" class="test-btn" data-test="bazarr" data-form="bazarr-form">Test</button>
+    <button type="submit">Save</button>{c.marker("bazarr")}
+    <span class="test-detail" data-detail="bazarr"></span>
+  </div>
+</form>
+"""
+
+
 def _relies_on_html(s: Settings, keys) -> str:
     """"Relies on" pills (a dot or ring plus the service and its status) for
     the connections a feature really depends on, and a note with a link for
@@ -1598,7 +1641,8 @@ def _form_backup(c: _Ctx) -> str:
 
 _FORMS = {
     "seerr": _form_seerr, "plex": _form_plex, "radarr": _form_radarr,
-    "sonarr": _form_sonarr, "tautulli": _form_tautulli,
+    "sonarr": _form_sonarr, "bazarr": _form_bazarr,
+    "tautulli": _form_tautulli,
     "sabnzbd": _form_sabnzbd, "telegram": _form_telegram,
     "messages": _form_messages, "alarms": _form_alarms,
     "retries": _form_retries,
@@ -2506,6 +2550,34 @@ async def sonarr_post(request: web.Request) -> web.Response:
     return await _arr_post(request, "sonarr", "Sonarr")
 
 
+BAZARR_SEARCHES_MAX = 500
+
+
+async def bazarr_post(request: web.Request) -> web.Response:
+    """The Bazarr page: its URL and key, whether to fetch subtitles for
+    tracked titles, and the searches-per-pass cap."""
+    store: SettingsStore = request.app["settings_store"]
+    form = await request.post()
+    csrf_resp = _csrf_check_or_403(request, form)
+    if csrf_resp is not None:
+        return csrf_resp
+    s = store.settings
+    url = (form.get("bazarr_url") or "").strip()
+    url_err = validate_public_url(url) if url else None
+    if url_err:
+        return _topic_error(request, "bazarr", f"Bazarr URL: {url_err}", form)
+    searches, err = _whole_number(form, s, "bazarr_searches_per_pass",
+                                  "Searches per pass", 1, BAZARR_SEARCHES_MAX)
+    if err:
+        return _topic_error(request, "bazarr", err, form)
+    s.bazarr_url = url
+    s.bazarr_api_key = _form_secret(
+        form, "bazarr_api_key", s.bazarr_api_key, clearable=True)
+    s.bazarr_fetch_subtitles = form.get("bazarr_fetch_subtitles") is not None
+    s.bazarr_searches_per_pass = searches
+    return await _save_and_render(request, topic="bazarr", test_key="bazarr")
+
+
 async def autofix_post(request: web.Request) -> web.Response:
     """The Auto-fix page: who can use it, the daily limit and repeats."""
     store: SettingsStore = request.app["settings_store"]
@@ -3083,10 +3155,12 @@ async def test_telegram(request: web.Request) -> web.Response:
 
 
 _PING_LABEL = {"seerr": "Seerr", "radarr": "Radarr", "sonarr": "Sonarr",
+               "bazarr": "Bazarr",
                "tautulli": "Tautulli", "sabnzbd": "SABnzbd"}
 # Seerr, Radarr and Sonarr report a bare version number; the others already
 # say what it is.
-_PING_VERSION_PREFIX = {"seerr": "v", "radarr": "v", "sonarr": "v"}
+_PING_VERSION_PREFIX = {"seerr": "v", "radarr": "v", "sonarr": "v",
+                        "bazarr": "v"}
 
 
 # One Test's whole budget. The clients retry a failed call (10 seconds a
@@ -3117,9 +3191,18 @@ async def _ping_once(key: str, url: str, secret: str) -> tuple[bool, str]:
     client = _make_client(key, url, secret)
     try:
         version = await client.ping()
-        return True, (f"Connected ({_PING_LABEL[key]} "
-                      f"{_PING_VERSION_PREFIX.get(key, '')}{version})")
+        line = (f"Connected ({_PING_LABEL[key]} "
+                f"{_PING_VERSION_PREFIX.get(key, '')}{version})")
+        if key == "bazarr":
+            # Reached and the key works: what Bazarr is missing is a warning,
+            # never a FAIL.
+            warnings = await bazarr_warnings(client)
+            if warnings:
+                line += ". Warnings: " + " ".join(warnings)
+        return True, line
     except Exception as exc:
+        if key == "bazarr":
+            return False, bazarr_failure(exc)
         return False, user_friendly_message(exc, admin=True)
     finally:
         await client.close()
@@ -3132,6 +3215,8 @@ def _make_client(key: str, url: str, secret: str):
         return RadarrClient(url, secret)
     if key == "sonarr":
         return SonarrClient(url, secret)
+    if key == "bazarr":
+        return BazarrClient(url, secret)
     if key == "tautulli":
         from tautulli import TautulliClient
         return TautulliClient(url, secret)
@@ -3266,6 +3351,10 @@ async def test_radarr(request: web.Request) -> web.Response:
 
 async def test_sonarr(request: web.Request) -> web.Response:
     return await _test_arr(request, "sonarr", "Sonarr")
+
+
+async def test_bazarr(request: web.Request) -> web.Response:
+    return await _test_arr(request, "bazarr", "Bazarr")
 
 
 async def test_tautulli(request: web.Request) -> web.Response:
@@ -3578,6 +3667,7 @@ def attach_webui(
     app.router.add_post("/admin/seerr", seerr_post)
     app.router.add_post("/admin/radarr", radarr_post)
     app.router.add_post("/admin/sonarr", sonarr_post)
+    app.router.add_post("/admin/bazarr", bazarr_post)
     app.router.add_post("/admin/autofix", autofix_post)
     app.router.add_post("/admin/tickets", tickets_post)
     app.router.add_post("/admin/sabnzbd", sabnzbd_post)
@@ -3587,6 +3677,7 @@ def attach_webui(
     app.router.add_post("/admin/test/seerr", test_seerr)
     app.router.add_post("/admin/test/radarr", test_radarr)
     app.router.add_post("/admin/test/sonarr", test_sonarr)
+    app.router.add_post("/admin/test/bazarr", test_bazarr)
     app.router.add_post("/admin/test/sabnzbd", test_sabnzbd)
     app.router.add_post("/admin/test/tautulli", test_tautulli)
     app.router.add_post("/admin/test/plex", test_plex)

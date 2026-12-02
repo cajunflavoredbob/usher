@@ -269,3 +269,106 @@ async def test_webhook_no_saved_secret(client, monkeypatch):
     body = await _body(r)
     assert body["ok"] is False
     assert "No saved secret" in body["detail"]
+
+
+# --- bazarr -----------------------------------------------------------------
+
+class _FakeBazarr(_FakeArr):
+    """Bazarr stand-in: ping plus the reads the warnings come from."""
+
+    def __init__(self, *a, version="1.6.2", exc=None, **kw):
+        super().__init__(version=version, exc=exc)
+
+    async def get_health(self):
+        return []
+
+    async def get_language_profiles(self):
+        return [{"profileId": 1}]
+
+    async def get_providers(self):
+        return [{"name": "p", "status": "Good", "retry": "-"}]
+
+    async def count_titles_without_profile(self, kind):
+        return (0, 1)
+
+    async def get_plex_refresh(self):
+        return {"use_plex": True, "update_movies": True,
+                "update_series": True}
+
+
+BAZARR_FIELDS = {"bazarr_url": "http://bazarr.test",
+                 "bazarr_api_key": "bk"}
+
+
+async def test_bazarr_pass_with_the_version_when_nothing_is_missing(client, monkeypatch):
+    monkeypatch.setattr(webui, "BazarrClient", lambda *a, **k: _FakeBazarr())
+    body = await _body(await _post(client, "bazarr", BAZARR_FIELDS))
+    assert body["ok"] is True
+    assert body["detail"] == "Connected (Bazarr v1.6.2)"
+
+
+async def test_bazarr_pass_with_warnings_when_it_is_half_set_up(client, monkeypatch):
+    class Half(_FakeBazarr):
+        async def get_language_profiles(self):
+            return []
+
+        async def count_titles_without_profile(self, kind):
+            return (2, 4)
+
+    monkeypatch.setattr(webui, "BazarrClient", lambda *a, **k: Half())
+    body = await _body(await _post(client, "bazarr", BAZARR_FIELDS))
+    assert body["ok"] is True
+    assert body["detail"].startswith("Connected (Bazarr v1.6.2). Warnings: ")
+    assert "no language profiles" in body["detail"]
+    assert "No language profile on 2 of 4 shows." in body["detail"]
+
+
+async def test_bazarr_fails_when_unreachable_and_says_so(client, monkeypatch):
+    from http_util import TransientAPIError
+    monkeypatch.setattr(webui, "BazarrClient", lambda *a, **k: _FakeBazarr(
+        exc=TransientAPIError("down", service="Bazarr")))
+    body = await _body(await _post(client, "bazarr", BAZARR_FIELDS))
+    assert body["ok"] is False
+    assert "Bazarr isn't responding" in body["detail"]
+
+
+async def test_bazarr_fails_when_the_key_is_rejected_and_says_so(client, monkeypatch):
+    from http_util import PermanentAPIError
+    monkeypatch.setattr(webui, "BazarrClient", lambda *a, **k: _FakeBazarr(
+        exc=PermanentAPIError("HTTP 401", status_code=401, service="Bazarr")))
+    body = await _body(await _post(client, "bazarr", BAZARR_FIELDS))
+    assert body["ok"] is False
+    assert "rejected the API key" in body["detail"]
+
+
+async def test_bazarr_missing_fields(client):
+    body = await _body(await _post(client, "bazarr", {"bazarr_url": "",
+                                                      "bazarr_api_key": ""}))
+    assert body["ok"] is False
+    assert "Bazarr URL and API key are required." in body["detail"]
+
+
+async def test_bazarr_test_refuses_the_stored_key_for_a_new_url(client, monkeypatch):
+    s = client.store.settings
+    s.bazarr_url, s.bazarr_api_key = "http://bazarr.test", "STORED"
+    called = []
+    monkeypatch.setattr(webui, "BazarrClient",
+                        lambda *a, **k: called.append(1) or _FakeBazarr())
+    body = await _body(await _post(client, "bazarr", {
+        "bazarr_url": "http://elsewhere.test", "bazarr_api_key": ""}))
+    assert body["ok"] is False
+    assert "key" in body["detail"].lower() and not called
+
+
+async def test_bazarr_test_rejects_a_missing_csrf_token(client):
+    r = await client.post("/admin/test/bazarr", data=dict(BAZARR_FIELDS),
+                          cookies=_auth_cookies())
+    assert r.status == 403
+
+
+async def test_a_bazarr_test_is_remembered_against_the_saved_settings(client, monkeypatch):
+    s = client.store.settings
+    s.bazarr_url, s.bazarr_api_key = "http://bazarr.test", "bk"
+    monkeypatch.setattr(webui, "BazarrClient", lambda *a, **k: _FakeBazarr())
+    await _post(client, "bazarr", BAZARR_FIELDS)
+    assert s.test_results["bazarr"]["ok"] is True

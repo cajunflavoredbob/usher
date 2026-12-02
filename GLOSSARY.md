@@ -96,6 +96,21 @@ A Reporter's one-tap request, after a Repeat or a comment, that the Admin try a 
 **Auto-fix blocklists on a repeat**:
 An Admin setting, off by default, that makes the bot run Mark Failed once by itself when a Reporter's Auto-fix is a Repeat. The retry is marked so its own Repeat never triggers it again.
 
+## Subtitles
+
+**Subtitle language**:
+A language a Linked user has chosen for subtitles. A User may choose several.
+
+**Tracked title**:
+A movie or show a User Requested, Follows or has a Subscription to, whatever their notice settings. The Subtitle fetch covers Tracked titles.
+
+**Subtitle fetch**:
+Usher asking Bazarr ahead of time for the missing Subtitle languages of every Tracked title, so subtitles are usually there before the User presses play. Only the Admin's Bazarr connection and its "Fetch subtitles for tracked titles" setting turn it on.
+
+**Subtitle fix**:
+A Fix through Bazarr that leaves the video file alone: search for a subtitle, replace the current one, or re-time it.
+_Avoid_: Redownload (that deletes the video)
+
 ## Requests and notifications
 
 **Request**:

@@ -72,6 +72,7 @@ DEFAULT_AUTOCLOSE_DAYS = 7
 DEFAULT_INACTIVE_SHARE_DAYS = 60
 DEFAULT_LOW_DISK_PERCENT = 10
 DEFAULT_LOW_DISK_GB = 0
+DEFAULT_BAZARR_SEARCHES_PER_PASS = 20
 
 
 @dataclass
@@ -86,6 +87,13 @@ class Settings:
     radarr_api_key: str = ""
     sonarr_url: str = ""
     sonarr_api_key: str = ""
+    # Bazarr (optional): subtitles. fetch_subtitles turns on the fetch-ahead
+    # for tracked titles (on by default once Bazarr is set); searches_per_pass
+    # caps how many searches one pass asks Bazarr for.
+    bazarr_url: str = ""
+    bazarr_api_key: str = ""
+    bazarr_fetch_subtitles: bool = True
+    bazarr_searches_per_pass: int = DEFAULT_BAZARR_SEARCHES_PER_PASS
     sabnzbd_url: str = ""
     sabnzbd_api_key: str = ""
     # Queue-priority boost for downloads that originate from this bot
@@ -243,6 +251,11 @@ class Settings:
             radarr_api_key=data.get("radarr_api_key", "") or "",
             sonarr_url=data.get("sonarr_url", "") or "",
             sonarr_api_key=data.get("sonarr_api_key", "") or "",
+            bazarr_url=data.get("bazarr_url", "") or "",
+            bazarr_api_key=data.get("bazarr_api_key", "") or "",
+            bazarr_fetch_subtitles=bool(data.get("bazarr_fetch_subtitles", True)),
+            bazarr_searches_per_pass=_days(
+                "bazarr_searches_per_pass", DEFAULT_BAZARR_SEARCHES_PER_PASS),
             # Coerce to int and drop junk: hand-edited string ids used to
             # pass through untouched and silently never match the int compare.
             allowed_autofix_telegram_ids=parse_id_list(

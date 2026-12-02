@@ -18,7 +18,8 @@ _SESSION = webui._make_session_cookie(SECRET, "admin")
 CSRF = webui.generate_csrf_token(SECRET, _SESSION.rsplit(".", 1)[-1])
 EM_DASH = chr(0x2014)
 
-TOPIC_PAGES = ("seerr", "plex", "radarr", "sonarr", "tautulli", "sabnzbd",
+TOPIC_PAGES = ("seerr", "plex", "radarr", "sonarr", "bazarr", "tautulli",
+               "sabnzbd",
                "telegram", "messages", "alarms", "retries", "autofix",
                "tickets", "password", "backup")
 # One save route per page that has a form to save (Password and Backup post
@@ -36,6 +37,8 @@ SAVE_ROUTES = {
     "retries": {"auto_retry_tries": "2"},
     "radarr": {"radarr_url": "http://192.0.2.10:7878"},
     "sonarr": {"sonarr_url": "http://192.0.2.10:8989"},
+    "bazarr": {"bazarr_url": "http://192.0.2.10:6767",
+               "bazarr_searches_per_pass": "20"},
     "autofix": {"daily_autofix_limit": "5"},
     "tickets": {"followup_delay_days": "2", "autoclose_days": "9"},
 }
@@ -102,7 +105,7 @@ async def test_the_overview_rows_follow_their_lists(client):
     html = await (await _get(client, "/admin")).text()
     lists = re.findall(r'<div class="list">(.*?)</div></section>', html, re.S)
     hrefs = [re.findall(r'href="/admin/(\w+)"', chunk) for chunk in lists]
-    assert hrefs == [["seerr", "plex", "radarr", "sonarr", "tautulli",
+    assert hrefs == [["seerr", "plex", "radarr", "sonarr", "bazarr", "tautulli",
                       "sabnzbd"],
                      ["telegram", "messages", "alarms", "retries", "autofix",
                       "tickets"],
@@ -311,6 +314,8 @@ async def test_saving_one_page_never_changes_another_pages_fields(client, page):
         "retries": {"auto_retry_tries", "auto_retry_failed"},
         "radarr": {"radarr_url", "radarr_api_key"},
         "sonarr": {"sonarr_url", "sonarr_api_key"},
+        "bazarr": {"bazarr_url", "bazarr_api_key", "bazarr_fetch_subtitles",
+                   "bazarr_searches_per_pass"},
         "autofix": {
             "allowed_autofix_telegram_ids", "autofix_allow_all",
             "daily_autofix_limit", "daily_autofix_unlimited",
