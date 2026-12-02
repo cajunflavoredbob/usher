@@ -3157,8 +3157,8 @@ async def test_telegram(request: web.Request) -> web.Response:
 _PING_LABEL = {"seerr": "Seerr", "radarr": "Radarr", "sonarr": "Sonarr",
                "bazarr": "Bazarr",
                "tautulli": "Tautulli", "sabnzbd": "SABnzbd"}
-# Seerr, Radarr and Sonarr report a bare version number; the others already
-# say what it is.
+# Seerr, Radarr, Sonarr and Bazarr report a bare version number; the others
+# already say what it is.
 _PING_VERSION_PREFIX = {"seerr": "v", "radarr": "v", "sonarr": "v",
                         "bazarr": "v"}
 
@@ -3168,6 +3168,10 @@ _PING_VERSION_PREFIX = {"seerr": "v", "radarr": "v", "sonarr": "v",
 # 40 to 45 seconds; a save waits for its Test, so the Test stops here and says the
 # service did not answer.
 PING_DEADLINE_S = 20.0
+# Bazarr's Test reads its warnings after the ping, with a wait of their own:
+# a slow read costs the warnings, never the PASS. The daily check's backstop
+# (connection_check_job.TEST_TIMEOUT_S) sits above the sum.
+BAZARR_WARNINGS_DEADLINE_S = 5.0
 
 
 async def _ping_connection(key: str, url: str, secret: str) -> tuple[bool, str]:
@@ -3176,8 +3180,9 @@ async def _ping_connection(key: str, url: str, secret: str) -> tuple[bool, str]:
     daily check say the same thing. The detail never holds the key. Stops
     after PING_DEADLINE_S."""
     try:
-        return await asyncio.wait_for(_ping_once(key, url, secret),
-                                      PING_DEADLINE_S)
+        budget = PING_DEADLINE_S + (BAZARR_WARNINGS_DEADLINE_S
+                                    if key == "bazarr" else 0.0)
+        return await asyncio.wait_for(_ping_once(key, url, secret), budget)
     except asyncio.TimeoutError:
         name = "The Plex server" if key == "plex" else _PING_LABEL[key]
         return False, (f"{name} did not answer within {PING_DEADLINE_S:g} "
@@ -3190,16 +3195,27 @@ async def _ping_once(key: str, url: str, secret: str) -> tuple[bool, str]:
         return await _ping_plex(url, secret)
     client = _make_client(key, url, secret)
     try:
-        version = await client.ping()
+        if key == "bazarr":
+            # The ping keeps the whole-Test deadline; only the warnings get
+            # the extra wait.
+            version = await asyncio.wait_for(client.ping(), PING_DEADLINE_S)
+        else:
+            version = await client.ping()
         line = (f"Connected ({_PING_LABEL[key]} "
                 f"{_PING_VERSION_PREFIX.get(key, '')}{version})")
         if key == "bazarr":
             # Reached and the key works: what Bazarr is missing is a warning,
             # never a FAIL.
-            warnings = await bazarr_warnings(client)
+            try:
+                warnings = await asyncio.wait_for(
+                    bazarr_warnings(client), BAZARR_WARNINGS_DEADLINE_S)
+            except asyncio.TimeoutError:
+                warnings = ["Could not read all of Bazarr's details in time."]
             if warnings:
                 line += ". Warnings: " + " ".join(warnings)
         return True, line
+    except asyncio.TimeoutError:
+        raise
     except Exception as exc:
         if key == "bazarr":
             return False, bazarr_failure(exc)
@@ -3335,7 +3351,7 @@ async def _test_arr(request: web.Request, key: str,
     if _reuses_stored_key_for_new_url(form, f"{key}_api_key", saved_key, url,
                                       getattr(saved, f"{key}_url")):
         return _test_json(False, _key_retype_message(label))
-    api_key = _form_secret(form, f"{key}_api_key", saved_key)
+    api_key = _form_secret(form, f"{key}_api_key", saved_key, clearable=True)
     if not url or not api_key:
         return _test_json(False, f"{label} URL and API key are required.")
     if (url_err := validate_public_url(url)):

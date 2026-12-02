@@ -86,11 +86,15 @@ class BazarrClient:
         if kind not in ("series", "movies"):
             raise ValueError(kind)
         without = total = 0
+        previous = None
         for page in range(_MAX_PAGES):
             body = await self._get(
                 f"/{kind}", f"{kind} list",
                 params={"start": page * _PAGE_SIZE, "length": _PAGE_SIZE})
             rows = _rows(body, f"{kind} list")
+            if rows and rows == previous:
+                break  # the server ignored start/length: same page again
+            previous = rows
             total += len(rows)
             without += sum(1 for row in rows
                            if isinstance(row, dict)

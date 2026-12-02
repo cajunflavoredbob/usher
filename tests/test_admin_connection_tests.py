@@ -56,7 +56,8 @@ class _FakeHTTP:
 
 
 class _FakeArr:
-    """Stand-in for SeerrClient/RadarrClient/SonarrClient (ping + close)."""
+    """Stand-in for SeerrClient/RadarrClient/SonarrClient (ping + close);
+    _FakeBazarr builds on it."""
 
     def __init__(self, *a, version="9.9.9", exc=None, **kw):
         self._version = version
@@ -276,7 +277,7 @@ async def test_webhook_no_saved_secret(client, monkeypatch):
 class _FakeBazarr(_FakeArr):
     """Bazarr stand-in: ping plus the reads the warnings come from."""
 
-    def __init__(self, *a, version="1.6.2", exc=None, **kw):
+    def __init__(self, version="1.6.2", exc=None):
         super().__init__(version=version, exc=exc)
 
     async def get_health(self):
@@ -372,3 +373,37 @@ async def test_a_bazarr_test_is_remembered_against_the_saved_settings(client, mo
     monkeypatch.setattr(webui, "BazarrClient", lambda *a, **k: _FakeBazarr())
     await _post(client, "bazarr", BAZARR_FIELDS)
     assert s.test_results["bazarr"]["ok"] is True
+
+
+async def test_a_slow_warnings_read_still_passes_with_a_note(client, monkeypatch):
+    import asyncio
+    monkeypatch.setattr(webui, "PING_DEADLINE_S", 0.3)
+    monkeypatch.setattr(webui, "BAZARR_WARNINGS_DEADLINE_S", 0.1)
+
+    class Slow(_FakeBazarr):
+        async def get_health(self):
+            await asyncio.sleep(5)
+            return []
+
+    monkeypatch.setattr(webui, "BazarrClient", lambda *a, **k: Slow())
+    body = await _body(await _post(client, "bazarr", BAZARR_FIELDS))
+    assert body["ok"] is True
+    assert body["detail"].startswith("Connected (Bazarr v1.6.2)")
+    assert "Could not read all of Bazarr's details in time." in body["detail"]
+
+
+@pytest.mark.parametrize("which,cls", [
+    ("radarr", "RadarrClient"), ("sonarr", "SonarrClient"),
+    ("bazarr", "BazarrClient")])
+async def test_a_test_honours_remove_the_saved_key(client, monkeypatch, which, cls):
+    s = client.store.settings
+    setattr(s, f"{which}_url", "http://svc.test")
+    setattr(s, f"{which}_api_key", "STORED")
+    built = []
+    monkeypatch.setattr(webui, cls,
+                        lambda *a, **k: built.append(1) or _FakeArr())
+    body = await _body(await _post(client, which, {
+        f"{which}_url": "http://svc.test", f"{which}_api_key": "",
+        f"clear_{which}_api_key": "1"}))
+    assert body["ok"] is False
+    assert "required" in body["detail"] and not built

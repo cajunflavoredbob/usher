@@ -72,6 +72,9 @@ async def test_the_client_is_built_only_when_url_and_key_are_set():
     s.bazarr_api_key = ""
     app_mod._build_clients_from_settings(app)
     assert app.bot_data["bazarr"] is None
+    s.bazarr_url, s.bazarr_api_key = "", "bk"
+    app_mod._build_clients_from_settings(app)
+    assert app.bot_data["bazarr"] is None
 
 
 def test_no_bazarr_settings_means_no_client():

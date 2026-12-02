@@ -104,6 +104,17 @@ async def test_titles_without_a_profile_are_counted_across_pages(monkeypatch):
     await client.close()
 
 
+async def test_a_server_that_ignores_paging_is_not_counted_many_times(monkeypatch):
+    import bazarr
+    monkeypatch.setattr(bazarr, "_PAGE_SIZE", 2)
+    seen = []
+    rows = [{"profileId": None}, {"profileId": 3}]
+    client = _client({"/api/series": {"data": rows, "total": 2}}, seen)
+    assert await client.count_titles_without_profile("series") == (1, 2)
+    assert len(seen) == 2
+    await client.close()
+
+
 async def test_plex_switches_are_read_only_from_settings():
     seen = []
     client = _client(_healthy(**{"/api/system/settings": {

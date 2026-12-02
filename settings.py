@@ -87,9 +87,10 @@ class Settings:
     radarr_api_key: str = ""
     sonarr_url: str = ""
     sonarr_api_key: str = ""
-    # Bazarr (optional): subtitles. fetch_subtitles turns on the fetch-ahead
-    # for tracked titles (on by default once Bazarr is set); searches_per_pass
-    # caps how many searches one pass asks Bazarr for.
+    # Bazarr (optional): subtitles. Later tickets read these two: fetch_subtitles
+    # will turn on the fetch-ahead for tracked titles (on by default once
+    # Bazarr is set); searches_per_pass will cap how many searches one pass
+    # asks Bazarr for.
     bazarr_url: str = ""
     bazarr_api_key: str = ""
     bazarr_fetch_subtitles: bool = True
@@ -191,14 +192,14 @@ class Settings:
             inactive_days = DEFAULT_INACTIVE_SHARE_DAYS
         if inactive_days < 1:
             inactive_days = DEFAULT_INACTIVE_SHARE_DAYS
-        def _days(key: str, default: int) -> int:
+        def _pos_int(key: str, default: int) -> int:
             try:
                 v = int(data.get(key) or default)
             except (TypeError, ValueError):
                 return default
             return v if v >= 1 else default
-        delay_days = _days("followup_delay_days", DEFAULT_FOLLOWUP_DELAY_DAYS)
-        close_days = _days("autoclose_days", DEFAULT_AUTOCLOSE_DAYS)
+        delay_days = _pos_int("followup_delay_days", DEFAULT_FOLLOWUP_DELAY_DAYS)
+        close_days = _pos_int("autoclose_days", DEFAULT_AUTOCLOSE_DAYS)
         if close_days <= delay_days:
             close_days = max(DEFAULT_AUTOCLOSE_DAYS, delay_days + 1)
         def _threshold(key: str, default: int) -> int:
@@ -254,7 +255,7 @@ class Settings:
             bazarr_url=data.get("bazarr_url", "") or "",
             bazarr_api_key=data.get("bazarr_api_key", "") or "",
             bazarr_fetch_subtitles=bool(data.get("bazarr_fetch_subtitles", True)),
-            bazarr_searches_per_pass=_days(
+            bazarr_searches_per_pass=_pos_int(
                 "bazarr_searches_per_pass", DEFAULT_BAZARR_SEARCHES_PER_PASS),
             # Coerce to int and drop junk: hand-edited string ids used to
             # pass through untouched and silently never match the int compare.
