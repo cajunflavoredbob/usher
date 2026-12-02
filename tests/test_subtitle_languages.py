@@ -470,3 +470,19 @@ async def test_the_bazarr_test_lists_a_chosen_language_that_is_not_enabled(
     monkeypatch.setattr(webui, "_warning_user_store", None)
     ok, detail = await webui._ping_connection("bazarr", "http://b.test", "k")
     assert detail == "Connected (Bazarr v1.6.2)"
+
+
+async def test_a_toggle_whose_language_read_hangs_answers_within_the_deadline(
+        fresh_store, monkeypatch):
+    import asyncio
+    await _link(fresh_store, 1)
+    monkeypatch.setattr(subtitles, "CALL_DEADLINE_S", 0.05)
+    ctx = _ctx(fresh_store, [EN])
+
+    async def hang():
+        await asyncio.sleep(30)
+    ctx.bot_data["bazarr"].get_languages = hang
+    upd = make_update(callback_data=f"{SUBTITLE_TOGGLE}:en", user_id=1)
+    await asyncio.wait_for(subtitle_toggle(upd, ctx), 5)
+    assert "couldn't load the languages" in upd.callback_query.answers[0][0]
+    assert await fresh_store.list_subtitle_languages(1) == []

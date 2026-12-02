@@ -976,15 +976,31 @@ async def test_a_language_the_file_already_has_is_not_searched_and_points_to_rep
     assert state == PICK_SUBTITLE_FIX
     edit = update.callback_query.edits[-1]
     assert "already has English subtitles" in edit["text"]
-    assert "Report to Admin" in edit["text"]
-    assert [t for t, _ in _buttons(edit["reply_markup"])] == [
-        "📨 Report to Admin"]
+    assert "Wrong subtitles, Out of sync or Report to Admin" in edit["text"]
+    buttons = _buttons(edit["reply_markup"])
+    assert [t for t, _ in buttons] == [
+        "Wrong subtitles", "Out of sync", "📨 Report to Admin"]
+    assert [d for _, d in buttons] == [
+        f"{TICKET_SUBFIX_OFFER}:{_v(ctx)}:{c}" for c in ("wrong", "sync", "no")]
     ctx.bot_data["seerr"].create_issue.assert_not_awaited()
     assert ctx.bot_data["bazarr"].movie_searches == []
     assert await fresh_store.count_autofix_24h(USER) == 0
     # The Report to Admin button on that message still works.
-    await _tap(ctx, _buttons(edit["reply_markup"])[0][1])
+    await _tap(ctx, _buttons(edit["reply_markup"])[-1][1])
     ctx.bot_data["seerr"].create_issue.assert_awaited_once()
+
+
+async def test_the_wrong_subtitles_button_on_that_refusal_runs_the_replace_in_the_same_draft(
+        fresh_store):
+    ctx = await _wire(fresh_store, languages=["en"], limit=5)
+    ctx.bot_data["bazarr"].movie_subs[60] = (1, [sub("en", path="/m/a.en.srt")])
+    await _describe(ctx)
+    _, update = await _tap(ctx, f"{TICKET_SUBFIX_OFFER}:{_v(ctx)}:none")
+    wrong = _buttons(update.callback_query.edits[-1]["reply_markup"])[0][1]
+    state, _ = await _tap(ctx, wrong)
+    assert state == ticket_flow.ConversationHandler.END
+    ctx.bot_data["seerr"].create_issue.assert_awaited_once()
+    assert ctx.bot_data["bazarr"].calls[0][0] in ("blacklist", "delete")
 
 
 async def test_picking_a_language_the_file_already_has_is_refused_the_same_way(
@@ -1978,7 +1994,7 @@ async def test_the_submit_message_names_what_each_choice_is_doing(fresh_store):
         ctx = await _wire(fresh_store, languages=["en"] if n == 0 else ())
         _with_en(ctx.bot_data["bazarr"])
         _, update = await _choose(ctx, choice)
-        assert words in update.callback_query.edits[0]["text"]
+        assert any(words in e["text"] for e in update.callback_query.edits)
 
 
 # --- #100 fix round: robust replace done, sync scope, messages -------------------
@@ -2215,3 +2231,122 @@ async def test_an_episode_search_for_a_series_with_no_profile_sends_nothing(answ
     out = await sfx.start_search(_bd(bz), EPISODE_TARGET, "fr")
     assert out.status == sfx.FAILED and out.message == sfx._NOT_SET_UP
     assert bz.calls == []
+
+
+# --- the language check runs after the tap is answered -------------------------
+
+
+def _slow_check(update, ctx, seen, *, during=None, refusal=None):
+    """A stand-in for language_refusal that records what the tap looked like
+    while the (slow) check ran: answered, marker held, message edited."""
+    q = update.callback_query
+
+    async def check(*a, **k):
+        seen.update(answers=len(q.answers),
+                    marker="submitting_ticket" in ctx.user_data,
+                    edits=[(e["text"], e.get("reply_markup"))
+                           for e in q.edits])
+        if during is not None:
+            await during()
+        return refusal
+    return patch.object(ticket_flow, "language_refusal", check)
+
+
+async def _one_language_tap(fresh_store, **kw):
+    ctx = await _wire(fresh_store, languages=["fr"], **kw)
+    await _describe(ctx)
+    update = make_update(
+        callback_data=f"{TICKET_SUBFIX_OFFER}:{_v(ctx)}:none", user_id=USER)
+    return ctx, update
+
+
+async def _picked_tap(fresh_store, **kw):
+    ctx = await _wire(fresh_store, **kw)
+    await _describe(ctx)
+    await _tap(ctx, f"{TICKET_SUBFIX_OFFER}:{_v(ctx)}:none")
+    update = make_update(
+        callback_data=f"{TICKET_SUBFIX_LANG}:{_v(ctx)}:de", user_id=USER)
+    return ctx, update
+
+
+@pytest.mark.parametrize("path", ["one_language", "picked"])
+async def test_the_language_check_runs_after_the_tap_is_answered_with_the_buttons_gone_and_the_marker_held(
+        fresh_store, path):
+    ctx, update = await (_one_language_tap if path == "one_language"
+                         else _picked_tap)(fresh_store)
+    handler = (ticket_flow.ticket_subtitle_fix_offer if path == "one_language"
+               else ticket_flow.ticket_subtitle_language)
+    seen: dict = {}
+    with _slow_check(update, ctx, seen):
+        state = await handler(update, ctx)
+    assert state == ticket_flow.ConversationHandler.END
+    assert seen["answers"] == 1 and seen["marker"] is True
+    assert seen["edits"] and all(m is None for _, m in seen["edits"])
+    assert len(update.callback_query.answers) == 1
+    ctx.bot_data["seerr"].create_issue.assert_awaited_once()
+
+
+@pytest.mark.parametrize("path", ["one_language", "picked"])
+async def test_a_second_tap_during_the_language_check_files_nothing_more(
+        fresh_store, path):
+    ctx, update = await (_one_language_tap if path == "one_language"
+                         else _picked_tap)(fresh_store)
+    handler = (ticket_flow.ticket_subtitle_fix_offer if path == "one_language"
+               else ticket_flow.ticket_subtitle_language)
+    second: list = []
+
+    async def tap_again():
+        again = make_update(callback_data=update.callback_query.data,
+                            user_id=USER)
+        second.append(await handler(again, ctx))
+    with _slow_check(update, ctx, {}, during=tap_again):
+        await handler(update, ctx)
+    assert second == [ticket_flow.ConversationHandler.END]
+    ctx.bot_data["seerr"].create_issue.assert_awaited_once()
+
+
+@pytest.mark.parametrize("path", ["one_language", "picked"])
+async def test_a_newer_report_started_during_the_language_check_files_nothing(
+        fresh_store, path):
+    ctx, update = await (_one_language_tap if path == "one_language"
+                         else _picked_tap)(fresh_store)
+    handler = (ticket_flow.ticket_subtitle_fix_offer if path == "one_language"
+               else ticket_flow.ticket_subtitle_language)
+
+    async def newer_report():
+        ticket_flow._bump_version(ctx)
+    with _slow_check(update, ctx, {}, during=newer_report):
+        state = await handler(update, ctx)
+    assert state is None
+    ctx.bot_data["seerr"].create_issue.assert_not_awaited()
+    assert ctx.bot_data["bazarr"].movie_searches == []
+
+
+@pytest.mark.parametrize("path", ["one_language", "picked"])
+async def test_a_refused_language_releases_the_marker_so_the_next_tap_can_file(
+        fresh_store, path):
+    ctx, update = await (_one_language_tap if path == "one_language"
+                         else _picked_tap)(fresh_store)
+    handler = (ticket_flow.ticket_subtitle_fix_offer if path == "one_language"
+               else ticket_flow.ticket_subtitle_language)
+    with _slow_check(update, ctx, {},
+                     refusal=sfx.Refusal("It already has French.", True)):
+        await handler(update, ctx)
+    assert "submitting_ticket" not in ctx.user_data
+    ctx.bot_data["seerr"].create_issue.assert_not_awaited()
+
+
+@pytest.mark.parametrize("path", ["one_language", "picked"])
+async def test_a_failed_answer_does_not_stop_the_fix(fresh_store, path):
+    from telegram.error import BadRequest
+    ctx, update = await (_one_language_tap if path == "one_language"
+                         else _picked_tap)(fresh_store)
+    handler = (ticket_flow.ticket_subtitle_fix_offer if path == "one_language"
+               else ticket_flow.ticket_subtitle_language)
+
+    async def late(*a, **k):
+        raise BadRequest("Query is too old")
+    update.callback_query.answer = late
+    state = await handler(update, ctx)
+    assert state == ticket_flow.ConversationHandler.END
+    ctx.bot_data["seerr"].create_issue.assert_awaited_once()

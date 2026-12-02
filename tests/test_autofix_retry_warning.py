@@ -109,7 +109,8 @@ async def test_a_recent_event_warns_names_kind_and_age_and_reorders_buttons():
     assert labels == ["📨 Report to Admin", "Try auto-fix anyway"]
     data = [b[1] for b in _buttons(reply["reply_markup"])]
     assert data[0].endswith(":no") and data[1].endswith(":yes")
-    ctx.bot_data["store"].recent_fix_event.assert_awaited_once_with("tv", 10, 1, 2)
+    ctx.bot_data["store"].recent_fix_event.assert_awaited_once_with(
+        "tv", 10, 1, 2, kinds=("auto-fix", "redownload", "mark failed"))
 
 
 async def test_a_previous_repeat_is_mentioned():
@@ -140,3 +141,68 @@ async def test_offer_stays_plain_for_another_episode_or_an_old_event(
         assert "same file" not in reply["text"]
         assert [b[0] for b in _buttons(reply["reply_markup"])] == [
             "✅ Try auto-fix", "📨 Report to Admin"]
+
+
+# --- which kind of Fix the warning looks at --------------------------------------
+
+
+async def _offer_with_history(fresh_store: UserStore, tmp_db_path: Path, *,
+                              issue_type: int, bazarr: bool,
+                              first_kind: str, later_kind=None):
+    """The offer for a movie Ticket after real Fix rows: `first_kind` three
+    days ago, then `later_kind` just now (when given)."""
+    await fresh_store.log_autofix(1, "movie", 5, kind=first_kind)
+    _backdate_event(tmp_db_path, 3, event_id=1)
+    if later_kind is not None:
+        await fresh_store.log_autofix(1, "movie", 5, kind=later_kind)
+    ctx = _ctx(None, media={"type": "movie", "tmdb_id": 5})
+    ctx.user_data["issue_type"] = issue_type
+    if bazarr:
+        ctx.bot_data["bazarr"] = object()
+    ctx.bot_data["store"].recent_fix_event = fresh_store.recent_fix_event
+    update = make_update(text="it is wrong", user_id=42)
+    await ticket_description(update, ctx)
+    return update.effective_message.reply_calls[-1]["text"]
+
+
+async def test_a_newer_subtitle_fix_does_not_hide_an_older_auto_fix_from_a_video_ticket(
+        fresh_store: UserStore, tmp_db_path: Path):
+    text = await _offer_with_history(
+        fresh_store, tmp_db_path, issue_type=1, bazarr=True,
+        first_kind="auto-fix", later_kind="subtitle search")
+    assert "An Auto-fix ran on this title 3 days ago" in text
+    assert "another Auto-fix may grab the same file" in text
+
+
+async def test_only_a_subtitle_fix_gives_a_video_ticket_no_warning(
+        fresh_store: UserStore, tmp_db_path: Path):
+    text = await _offer_with_history(
+        fresh_store, tmp_db_path, issue_type=1, bazarr=True,
+        first_kind="subtitle sync")
+    assert "ran on this title" not in text
+
+
+async def test_an_auto_fix_gives_the_subtitle_choice_no_warning(
+        fresh_store: UserStore, tmp_db_path: Path):
+    text = await _offer_with_history(
+        fresh_store, tmp_db_path, issue_type=3, bazarr=True,
+        first_kind="auto-fix")
+    assert "What's wrong with the subtitles?" in text
+    assert "ran on this title" not in text and "same file" not in text
+
+
+async def test_the_subtitle_choice_names_the_newest_subtitle_fix_not_a_newer_auto_fix(
+        fresh_store: UserStore, tmp_db_path: Path):
+    text = await _offer_with_history(
+        fresh_store, tmp_db_path, issue_type=3, bazarr=True,
+        first_kind="subtitle replace", later_kind="auto-fix")
+    assert "A subtitle replacement ran on this title 3 days ago" in text
+    assert "same file" not in text
+
+
+async def test_a_subtitles_ticket_without_the_subtitle_service_still_warns_about_an_auto_fix(
+        fresh_store: UserStore, tmp_db_path: Path):
+    text = await _offer_with_history(
+        fresh_store, tmp_db_path, issue_type=3, bazarr=False,
+        first_kind="auto-fix", later_kind="subtitle search")
+    assert "An Auto-fix ran on this title 3 days ago" in text

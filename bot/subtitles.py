@@ -8,6 +8,7 @@ first; more languages than fit go on further pages, and the first page grows
 to hold every pick."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Optional
 
@@ -21,6 +22,7 @@ from bot.callback_prefixes import (SUBTITLE_CODE_PATTERN, SUBTITLE_PAGE,
 from bot.digest import is_linked
 from bot.hub import back_button, hub_rows
 from bot.shared import edit_or_send, record_btn
+from bot.subtitle_fetch import CALL_DEADLINE_S
 
 logger = logging.getLogger("usher")
 
@@ -38,11 +40,12 @@ _EXPLAIN = ("I'll fetch subtitles in these languages for everything you "
 
 async def _enabled_languages(bazarr) -> Optional[list[tuple[str, str]]]:
     """[(code2, name)] for every language the service has enabled, sorted by
-    name; None when it is not set up or cannot be read."""
+    name; None when it is not set up, cannot be read, or does not answer
+    within CALL_DEADLINE_S."""
     if bazarr is None:
         return None
     try:
-        rows = await bazarr.get_languages()
+        rows = await asyncio.wait_for(bazarr.get_languages(), CALL_DEADLINE_S)
     except Exception as exc:
         logger.info("Subtitle languages: could not read the list (%s)",
                     type(exc).__name__)

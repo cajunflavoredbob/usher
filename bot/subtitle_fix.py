@@ -641,9 +641,11 @@ async def start_sync(bot_data: dict, target: SubtitleTarget, language: str
 
 def already_has_text(name: str) -> str:
     """What a Reporter reads when the file already has the language and no
-    Ticket has been filed yet (Report to Admin is offered beside it)."""
+    Ticket has been filed yet (Wrong subtitles, Out of sync and Report to
+    Admin are offered beside it)."""
     return (f"The file already has {name} subtitles. If they are wrong or out "
-            "of sync, tap Report to Admin and the Admin will look at it.")
+            "of sync, tap Wrong subtitles, Out of sync or Report to Admin and "
+            "the Admin will look at it.")
 
 
 _UNREACHABLE = ("I couldn't reach the subtitle service just now, so nothing "
@@ -749,10 +751,13 @@ async def language_options(bot_data: dict, media: dict, season: Optional[int],
 
 @dataclass(frozen=True)
 class Refusal:
-    """Why a language cannot be fixed this way: the text, and whether No
-    subtitles is offered beside Report to Admin (the Reporter's flow)."""
+    """Why a language cannot be fixed this way: the text, whether No
+    subtitles is offered beside Report to Admin (the Reporter's flow), and
+    whether Wrong subtitles and Out of sync are (the file already has the
+    language)."""
     text: str
     offer_missing: bool = False
+    offer_fixes: bool = False
 
 
 def admin_already_has_text(name: str) -> str:
@@ -788,8 +793,9 @@ async def language_refusal(bot_data: dict, media: dict, season: Optional[int],
         if not await language_on_file(bot_data, media, season, episode, code):
             return None
         name = (await language_names(bazarr) or {}).get(code, code)
-        return Refusal(admin_already_has_text(name) if admin
-                       else already_has_text(name))
+        if admin:
+            return Refusal(admin_already_has_text(name))
+        return Refusal(already_has_text(name), offer_fixes=True)
     try:
         target = await resolve_target(bot_data, media, season, episode)
         row = await read_subtitles(bazarr, target.item_kind, target.item_id)

@@ -200,7 +200,10 @@ async def test_replace_subtitles_blacklists_the_matching_download_and_searches(
     bz = ctx.bot_data["bazarr"]
     bz.movie_subs[60] = (1, [sub("en", path="/m/a.en.srt")])
     bz.movie_history[60] = [hist()]
-    upd = await _tap(tk_fix_subtitles, ctx, f"{TK_FIX_SUB_REPLACE}:5")
+    await _tap(tk_fix_subtitles, ctx, f"{TK_FIX_SUB_REPLACE}:5")
+    assert bz.calls == []
+    upd = await _tap(tk_fix_subtitle_language, ctx,
+                     f"{TK_FIX_SUB_LANG}:5:wrong:en")
     assert [c[0] for c in bz.calls] == ["blacklist", "search"]
     assert "removed the English subtitle and marked it" in _card_texts(ctx)[-1]
     _no_delete(ctx)
@@ -252,6 +255,22 @@ async def test_with_two_reporter_languages_the_admin_gets_a_picker_ordered_repor
     assert edit["text"].endswith("Which language is missing?")
     assert bz.movie_searches == []
     assert ctx.bot.send_message.await_count == 0
+
+
+async def test_replace_shows_the_picker_even_with_one_reporter_language_and_search_and_sync_do_not(
+        fresh_store):
+    ctx = await _ctx(fresh_store, languages=["fr"])
+    bz = ctx.bot_data["bazarr"]
+    bz.movie_subs[60] = (1, [sub("fr", path="/m/a.fr.srt")])
+    upd = await _tap(tk_fix_subtitles, ctx, f"{TK_FIX_SUB_REPLACE}:5")
+    edit = upd.callback_query.edits[-1]
+    assert edit["text"].endswith("Which language has the wrong subtitles?")
+    assert f"{TK_FIX_SUB_LANG}:5:wrong:fr" in [d for _, d in _flat(
+        edit["reply_markup"])]
+    assert bz.calls == []
+    assert await fresh_store.recent_fix_event("movie", 600) is None
+    await _tap(tk_fix_subtitles, ctx, f"{TK_FIX_SUB_SYNC}:5")
+    assert [c[0] for c in bz.calls] == ["sync"]
 
 
 async def test_a_reporter_with_no_language_gets_the_picker(fresh_store):
@@ -309,6 +328,9 @@ async def test_replace_and_sync_need_a_separate_subtitle(fresh_store, prefix,
     ctx = await _ctx(fresh_store, languages=["en"])
     ctx.bot_data["bazarr"].movie_subs[60] = (1, subs)
     upd = await _tap(tk_fix_subtitles, ctx, f"{prefix}:5")
+    if prefix == TK_FIX_SUB_REPLACE:
+        upd = await _tap(tk_fix_subtitle_language, ctx,
+                         f"{TK_FIX_SUB_LANG}:5:wrong:en")
     assert words in upd.callback_query.edits[-1]["text"]
     assert ctx.bot_data["bazarr"].calls == []
     assert await fresh_store.recent_fix_event("movie", 600) is None

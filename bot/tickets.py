@@ -703,10 +703,11 @@ async def _subtitle_fix_context(ctx, ticket_id: int, action_name: str
 
 async def tk_fix_subtitles(update: Update,
                            ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Admin tapped Search, Replace or Sync subtitles. When the Reporter has
-    one Subtitle language and the picker would list it, the fix starts at
-    once; otherwise the Admin picks the language (the Reporter's languages
-    first, then those on the file, then the service's enabled ones). With no
+    """Admin tapped Search, Replace or Sync subtitles. For Search and Sync,
+    when the Reporter has one Subtitle language and the picker would list it,
+    the fix starts at once; otherwise, and always for Replace, the Admin picks
+    the language (the Reporter's languages first, then those on the file, then
+    the service's enabled ones). With no
     language to list, the Admin reads that it couldn't load them, with Try
     again when the card was opened from the list."""
     q = update.callback_query
@@ -736,7 +737,10 @@ async def tk_fix_subtitles(update: Update,
     langs = await _reporter_subtitle_languages(ctx, fix)
     options = await language_options(ctx.bot_data, fix.media, fix.season,
                                      fix.episode, langs)
-    if len(langs) == 1 and langs[0] in [c for c, _name in options]:
+    # Replace deletes or blacklists a subtitle, so it always shows the picker
+    # and the Admin sees which language it will run on.
+    if (choice != CHOICE_WRONG and len(langs) == 1
+            and langs[0] in [c for c, _name in options]):
         await _run_subtitle_action(update, ctx, q, fix, choice, langs[0],
                                    from_list, from_dm)
         return

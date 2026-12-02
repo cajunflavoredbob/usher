@@ -24,6 +24,7 @@ import bot.app as app_mod
 from bot.callback_prefixes import (ISSUE_TYPE, REQUESTS_MINE, RESOLVE, RQ_GO,
                                    RQ_MEDIA, TICKET_AUTOFIX_CONFIRM,
                                    TICKET_AUTOFIX_OFFER, TICKET_MEDIA,
+                                   TICKET_SUBFIX_LANG, TICKET_SUBFIX_OFFER,
                                    TICKETS_REPORT, TK_CLOSE_WITH_COMMENT,
                                    TK_REPLY)
 from seerr import CreatedIssue, MediaResult
@@ -1534,6 +1535,35 @@ async def test_a_report_confirm_holds_its_marker_before_it_answers(
     monkeypatch.setattr(tf, "_submit_ticket_inner", inner)
     ctx = make_ctx(admin_id=USER_ID, link=make_link(telegram_id=USER_ID),
                    user_data={**_issue_draft(), "issue_chat": DM_ID})
+    upd = make_update(callback_data=data, user_id=USER_ID, chat_id=DM_ID)
+    seen: list = []
+    _answer_sees_marker(upd, ctx, "submitting_ticket", seen)
+    await getattr(tf, step)(upd, ctx)
+    assert seen == [True]
+
+
+@pytest.mark.parametrize("step,data", [
+    ("ticket_subtitle_fix_offer", f"{TICKET_SUBFIX_OFFER}:3:none"),
+    ("ticket_subtitle_fix_offer", f"{TICKET_SUBFIX_OFFER}:3:wrong"),
+    ("ticket_subtitle_fix_offer", f"{TICKET_SUBFIX_OFFER}:3:no"),
+    ("ticket_subtitle_language", f"{TICKET_SUBFIX_LANG}:3:fr"),
+])
+async def test_a_subtitle_tap_holds_its_marker_before_it_answers(
+        monkeypatch, step, data):
+    from unittest.mock import AsyncMock
+    from telegram.ext import ConversationHandler
+    from bot import ticket_flow as tf
+    from tests._handler_harness import make_update
+
+    async def inner(*a, **k):
+        return ConversationHandler.END
+    monkeypatch.setattr(tf, "_submit_ticket_inner", inner)
+    monkeypatch.setattr(tf, "language_refusal", AsyncMock(return_value=None))
+    ctx = make_ctx(admin_id=USER_ID, link=make_link(telegram_id=USER_ID),
+                   user_data={**_issue_draft(), "issue_chat": DM_ID,
+                              "subtitle_offered": ["fr"]})
+    ctx.bot_data["store"].list_subtitle_languages = AsyncMock(
+        return_value=["fr"])
     upd = make_update(callback_data=data, user_id=USER_ID, chat_id=DM_ID)
     seen: list = []
     _answer_sees_marker(upd, ctx, "submitting_ticket", seen)

@@ -269,7 +269,8 @@ def json_or_raise(r: httpx.Response, *, service: str, what: str,
 # first, so "Sonarr/Radarr" becomes one phrase rather than two.
 _NEUTRAL_NAMES = (
     (r"Overseerr|Jellyseerr|Seerr", "the request system"),
-    (r"Sonarr|Radarr|Lidarr|Readarr|Prowlarr|Bazarr|\barrs?\b",
+    (r"Bazarr", "the subtitle service"),
+    (r"Sonarr|Radarr|Lidarr|Readarr|Prowlarr|\barrs?\b",
      "the download system"),
     (r"SABnzbd|NZBGet", "the downloader"),
     (r"Tautulli", "watch history"),
@@ -278,7 +279,7 @@ _NEUTRAL_NAMES = (
 _NEUTRAL_RE = [(re.compile(r"(?:\bthe\s+)?(?:" + p + ")", re.I), word)
                for p, word in _NEUTRAL_NAMES]
 _NEUTRAL_WORDS = ("the request system|the download system|the downloader"
-                  "|watch history")
+                  "|the subtitle service|watch history")
 # "Sonarr/Radarr", "Sonarr, Radarr or Lidarr": one phrase, not a list of
 # the same words.
 _REPEATS = re.compile(

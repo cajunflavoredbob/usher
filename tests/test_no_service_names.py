@@ -169,13 +169,20 @@ def test_every_admin_only_entry_still_exists():
 
 
 @pytest.mark.parametrize("service", ["Seerr", "Sonarr", "Radarr", "Tautulli",
-                                     "SABnzbd"])
+                                     "SABnzbd", "Bazarr"])
 @pytest.mark.parametrize("exc_type", [TransientAPIError, NotFoundAPIError,
                                       PermanentAPIError])
 def test_user_error_text_hides_the_service(service, exc_type):
     exc = exc_type(f"{service} said no", service=service)
     text = user_friendly_message(exc)
     assert not SERVICE_NAME.search(text), text
+
+
+def test_bazarr_error_points_at_the_subtitle_service():
+    exc = TransientAPIError("busy", service="Bazarr")
+    text = user_friendly_message(exc)
+    assert "The subtitle service" in text, text
+    assert "download system" not in text, text
 
 
 def test_ambiguous_write_hides_the_service():

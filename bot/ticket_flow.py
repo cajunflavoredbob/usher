@@ -18,6 +18,7 @@ from telegram import (
     InlineKeyboardMarkup,
     Update,
 )
+from telegram.error import TelegramError
 from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
@@ -161,6 +162,15 @@ async def _refuse_stale(update, ctx) -> None:
         _tickets_origin(ctx), TICKETS_REPORT,
         typed_text=("Search context changed (you started a new /issue search "
                     "since this keyboard appeared). /issue to pick again."))
+
+
+async def _answer_tap(q) -> None:
+    """Answer a tap, and go on when the answer fails: a late answer raises, and
+    the work behind the tap must not be stranded by it."""
+    try:
+        await q.answer()
+    except TelegramError as exc:
+        logger.debug("callback answer failed", exc_info=exc)
 
 
 async def _is_stale(update, ctx, version: Optional[int]) -> bool:
@@ -911,23 +921,33 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
             remaining_msg = f"\n(Auto-fixes remaining today: {daily_limit - used})"
     else:
         remaining_msg = ""
+    # The offer a Subtitles Ticket gets with the subtitle service set up is
+    # the subtitle choice (_offer_subtitle_fix); every other offer is the
+    # delete-and-search one.
+    subtitle_offer = (issue_type == ISSUE_TYPE_SUBTITLES
+                      and ctx.bot_data.get("bazarr") is not None)
+    # The tip is hidden only by a Fix that replaced the video file, so a
+    # subtitle Fix newer than that does not count for it. The delete-and-search
+    # offer's warning is about that same Fix; the subtitle choice's warning is
+    # about the newest subtitle Fix, so an Auto-fix does not show above it and
+    # a subtitle Fix does not hide an older Auto-fix from a video Ticket.
+    video_fix_for_tip = None
     recent = None
     if media.get("type") in ("movie", "tv") and "tmdb_id" in media:
         is_tv = media["type"] == "tv"
         fix_season = ctx.user_data.get("season") if is_tv else None
         fix_episode = episode if is_tv else None
-        recent = await store.recent_fix_event(
-            media["type"], media["tmdb_id"], fix_season, fix_episode)
-    # The offer's buttons carry the version of the draft that started the
-    # lookup, never a newer one.
-    version = _current_version(ctx)
-    # The tip is hidden only by a Fix that replaced the video file, so a
-    # subtitle Fix newer than that does not count for it.
-    video_fix_for_tip = recent
-    if recent is not None and recent.kind in _SUBTITLE_KINDS:
         video_fix_for_tip = await store.recent_fix_event(
             media["type"], media["tmdb_id"], fix_season, fix_episode,
             kinds=_VIDEO_KINDS)
+        recent = video_fix_for_tip
+        if subtitle_offer:
+            recent = await store.recent_fix_event(
+                media["type"], media["tmdb_id"], fix_season, fix_episode,
+                kinds=_SUBTITLE_KINDS)
+    # The offer's buttons carry the version of the draft that started the
+    # lookup, never a newer one.
+    version = _current_version(ctx)
     tip = await _reporter_tip(ctx, tg_id, media,
                               ctx.user_data.get("season"), episode,
                               video_fix_for_tip)
@@ -935,8 +955,7 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
         # Another chat's /issue took the draft while the tip was looked up.
         return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,
                                            ISSUE_OWNER_KEY)
-    if (issue_type == ISSUE_TYPE_SUBTITLES
-            and ctx.bot_data.get("bazarr") is not None):
+    if subtitle_offer:
         return await _offer_subtitle_fix(update, ctx, recent, remaining_msg,
                                          tip, version)
     skips_release = _auto_fix_skips_release(issue_type)
@@ -1165,32 +1184,54 @@ async def ticket_subtitle_fix_offer(update: Update,
     if choice not in FIX_KIND_FOR_CHOICE:
         await q.answer()
         return None
-    await q.answer()
-    ctx.user_data["subtitle_choice"] = choice
-    store: UserStore = ctx.bot_data["store"]
+    # The marker is held before the tap is answered and through the slow
+    # reads below, so a second tap or a Cancel meets a submit that is running
+    # (it is dropped again where the picker takes over).
+    marker = begin_submit(ctx, "submitting_ticket", ISSUE_OWNER_KEY)
+    if marker is None:
+        await _answer_tap(q)
+        return ConversationHandler.END
     try:
-        langs = await store.list_subtitle_languages(update.effective_user.id)
-    except Exception:
-        logger.exception("couldn't read the Subtitle languages")
-        langs = []
-    # The read above can outlive a newer report: check again.
-    if _replaced(update, ctx):
-        return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,
-                                           ISSUE_OWNER_KEY)
-    if version != _current_version(ctx):
-        await _is_stale(update, ctx, version)
-        return None
-    if len(langs) == 1:
-        refusal = await language_refusal(
-            ctx.bot_data, ctx.user_data.get("media") or {},
-            ctx.user_data.get("season"), ctx.user_data.get("episode"),
-            choice, langs[0])
-        if refusal is not None:
-            return await _refuse_language(update, ctx, version, refusal,
-                                          PICK_SUBTITLE_FIX)
-        ctx.user_data["subtitle_lang"] = langs[0]
-        return await _submit_ticket(update, ctx, autofix=True,
-                                    before_edit=_SUBMIT_TEXT[choice])
+        await _answer_tap(q)
+        ctx.user_data["subtitle_choice"] = choice
+        store: UserStore = ctx.bot_data["store"]
+        try:
+            langs = await store.list_subtitle_languages(
+                update.effective_user.id)
+        except Exception:
+            logger.exception("couldn't read the Subtitle languages")
+            langs = []
+        # The read above can outlive a newer report: check again.
+        if _replaced(update, ctx):
+            return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,
+                                               ISSUE_OWNER_KEY)
+        if version != _current_version(ctx):
+            await _is_stale(update, ctx, version)
+            return None
+        if len(langs) == 1:
+            # Edit BEFORE the Radarr, Sonarr and subtitle service reads:
+            # strips the choice buttons while they run.
+            await q.edit_message_text("Checking the subtitles...")
+            refusal = await language_refusal(
+                ctx.bot_data, ctx.user_data.get("media") or {},
+                ctx.user_data.get("season"), ctx.user_data.get("episode"),
+                choice, langs[0])
+            # Those reads can outlive a newer report: check again.
+            if _replaced(update, ctx):
+                return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,
+                                                   ISSUE_OWNER_KEY)
+            if version != _current_version(ctx):
+                await _is_stale(update, ctx, version)
+                return None
+            if refusal is not None:
+                return await _refuse_language(update, ctx, version, refusal,
+                                              PICK_SUBTITLE_FIX)
+            ctx.user_data["subtitle_lang"] = langs[0]
+            return await _submit_ticket(update, ctx, autofix=True,
+                                        before_edit=_SUBMIT_TEXT[choice],
+                                        held=marker)
+    finally:
+        end_submit(ctx, "submitting_ticket", marker)
     await q.edit_message_text("Looking up the subtitle languages...")
     options = await language_options(
         ctx.bot_data, ctx.user_data.get("media") or {},
@@ -1221,8 +1262,8 @@ async def ticket_subtitle_fix_offer(update: Update,
 async def _refuse_language(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                            version: int, refusal: Refusal, state: int) -> int:
     """Tell the Reporter why the language cannot be fixed and offer Report to
-    Admin (and No subtitles when it applies): no report is filed, nothing
-    starts, no use is spent."""
+    Admin (and No subtitles, or Wrong subtitles and Out of sync, when they
+    apply): no report is filed, nothing starts, no use is spent."""
     if _replaced(update, ctx):
         return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,
                                            ISSUE_OWNER_KEY)
@@ -1234,6 +1275,14 @@ async def _refuse_language(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         rows.append([InlineKeyboardButton(
             "🔎 No subtitles",
             callback_data=f"{TICKET_SUBFIX_OFFER}:{version}:{CHOICE_NONE}")])
+    if refusal.offer_fixes:
+        rows.append([
+            InlineKeyboardButton(
+                "Wrong subtitles",
+                callback_data=f"{TICKET_SUBFIX_OFFER}:{version}:{CHOICE_WRONG}"),
+            InlineKeyboardButton(
+                "Out of sync",
+                callback_data=f"{TICKET_SUBFIX_OFFER}:{version}:{CHOICE_SYNC}")])
     rows.append([InlineKeyboardButton(
         "📨 Report to Admin",
         callback_data=f"{TICKET_SUBFIX_OFFER}:{version}:no")])
@@ -1263,17 +1312,37 @@ async def ticket_subtitle_language(update: Update,
     choice = ctx.user_data.get("subtitle_choice")
     if choice not in FIX_KIND_FOR_CHOICE:
         choice = CHOICE_NONE
-    refusal = await language_refusal(
-        ctx.bot_data, ctx.user_data.get("media") or {},
-        ctx.user_data.get("season"), ctx.user_data.get("episode"), choice,
-        code)
-    if refusal is not None:
-        await q.answer()
-        return await _refuse_language(update, ctx, version, refusal,
-                                      PICK_SUBTITLE_LANG)
-    ctx.user_data["subtitle_lang"] = code
-    return await _submit_ticket(update, ctx, autofix=True, answer_tap=True,
-                                before_edit=_SUBMIT_TEXT[choice])
+    # The marker is held before the tap is answered and through the slow
+    # check, so a second tap or a Cancel meets a submit that is running.
+    marker = begin_submit(ctx, "submitting_ticket", ISSUE_OWNER_KEY)
+    if marker is None:
+        await _answer_tap(q)
+        return ConversationHandler.END
+    try:
+        await _answer_tap(q)
+        # Edit BEFORE the Radarr, Sonarr and subtitle service reads: strips
+        # the language buttons while they run.
+        await q.edit_message_text("Checking the subtitles...")
+        refusal = await language_refusal(
+            ctx.bot_data, ctx.user_data.get("media") or {},
+            ctx.user_data.get("season"), ctx.user_data.get("episode"),
+            choice, code)
+        # Those reads can outlive a newer report: check again.
+        if _replaced(update, ctx):
+            return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,
+                                               ISSUE_OWNER_KEY)
+        if version != _current_version(ctx):
+            await _is_stale(update, ctx, version)
+            return None
+        if refusal is not None:
+            return await _refuse_language(update, ctx, version, refusal,
+                                          PICK_SUBTITLE_LANG)
+        ctx.user_data["subtitle_lang"] = code
+        return await _submit_ticket(update, ctx, autofix=True,
+                                    before_edit=_SUBMIT_TEXT[choice],
+                                    held=marker)
+    finally:
+        end_submit(ctx, "submitting_ticket", marker)
 
 
 _FIX_NOTE_RAN = (
@@ -1308,6 +1377,7 @@ async def _submit_ticket(
     before_edit: Optional[str] = None,
     resumed: bool = False,
     answer_tap: bool = False,
+    held: Optional[tuple] = None,
 ) -> int:
     """Double-tap guard around the real submit: with
     concurrent_updates(True), a second confirm tap runs in parallel and
@@ -1319,7 +1389,9 @@ async def _submit_ticket(
     the draft's owner chat (maybe a group) is not this chat's to check.
     `answer_tap` answers the tapped button once the marker is held (or the tap
     is found to be a second one): answering first would let a Cancel arrive
-    before the marker."""
+    before the marker. `held` is a marker the caller already took with
+    begin_submit (a step that checks the language first); the submit then
+    runs under it and drops it when done."""
     if not resumed and _replaced(update, ctx):
         return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,
                                            ISSUE_OWNER_KEY)
@@ -1328,16 +1400,16 @@ async def _submit_ticket(
     # another chat bumps between two taps: it blocks only this report's
     # double tap, and a /issue started while this one is still submitting has
     # a draft of its own and is not blocked.
-    marker = begin_submit(ctx, "submitting_ticket", ISSUE_OWNER_KEY)
+    marker = held or begin_submit(ctx, "submitting_ticket", ISSUE_OWNER_KEY)
     if marker is None:
         if answer_tap:
-            await update.callback_query.answer()
+            await _answer_tap(update.callback_query)
         return ConversationHandler.END
     # Read before the first await: see _draft_snapshot.
     snap = _draft_snapshot(ctx)
     try:
         if answer_tap:
-            await update.callback_query.answer()
+            await _answer_tap(update.callback_query)
         if before_edit is not None:
             # Edited only now the marker is set: a Cancel button tapped while
             # this edit is in flight must find the submit already running.

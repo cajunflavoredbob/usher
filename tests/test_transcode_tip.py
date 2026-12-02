@@ -289,7 +289,8 @@ async def test_a_play_older_than_only_a_subtitle_fix_still_gives_the_tip(kind):
     ctx.bot_data["store"].recent_fix_event.side_effect = _events((kind, 7200))
     text = await _offer(ctx)
     assert text.startswith("💡")
-    assert "A subtitle " in text
+    # A video Ticket's warning looks only at Fixes that replaced the video.
+    assert "ran on this title" not in text
 
 
 @pytest.mark.parametrize("kind", ["auto-fix", "redownload", "mark failed"])
@@ -300,7 +301,8 @@ async def test_a_play_older_than_a_video_fix_gives_no_tip_after_a_subtitle_fix(
         ("subtitle sync", 60), (kind, 7200))
     text = await _offer(ctx)
     assert "💡" not in text
-    assert "A subtitle sync" in text
+    assert "ran on this title 2 hours ago" in text
+    assert "subtitle sync" not in text
 
 
 async def test_the_subtitle_fix_choice_starts_with_the_tip():
