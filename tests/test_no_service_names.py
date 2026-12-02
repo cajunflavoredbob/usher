@@ -67,9 +67,6 @@ ADMIN_ONLY = {
      "https://trash-guides.info/Sonarr/Tips/"
      "How-to-setup-language-custom-formats"):
         "link in the Admin's new Audio Ticket DM",
-    ("bot/webhook_handlers.py",
-     '">TRaSH guide: language custom formats in Sonarr</a>'):
-        "link text in the Admin's new Audio Ticket DM",
     # Downloads is an Admin Hub screen (refuse_outside_admin_dm).
     ("bot/downloads.py", "SABnzbd has no maximum speed set, so it ignores a "
                          "percent limit. Set the maximum bandwidth in SABnzbd first."):

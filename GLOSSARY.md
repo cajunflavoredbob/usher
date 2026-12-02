@@ -80,7 +80,7 @@ A Fix that deletes the file and searches for it again.
 A Fix that blocklists the current release (when one is found), deletes the file, then searches again.
 
 **Auto-fix**:
-A Redownload the Reporter starts themselves on one episode or movie, allowed by the Admin's allowlist and daily limit. On an Audio Ticket it is a Mark failed instead, so the same wrong-language release is not grabbed again; the Admin approved Users triggering a blocklist this way for Audio Tickets only.
+A Fix the Reporter starts themselves on one episode or movie, allowed by the Admin's allowlist and daily limit: a Redownload, or a Mark failed on an Audio Ticket. On an Audio Ticket the release on disk is skipped if it can be identified, so it is not grabbed again; the Admin approved Users triggering a blocklist this way for Audio Tickets only.
 _Avoid_: self-fix, re-search
 
 **Repeat**:

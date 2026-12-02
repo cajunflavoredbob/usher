@@ -915,7 +915,7 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
         ]]
         question = (
             f"{_retry_warning(recent, skips_release=skips_release)}\n\n"
-            f"Try auto-fix anyway? {_auto_fix_effect(skips_release)}"
+            f"Try auto-fix anyway? This will {_auto_fix_effect(skips_release)}."
         )
     else:
         rows = [[
@@ -924,7 +924,7 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
                 callback_data=f"{TICKET_AUTOFIX_OFFER}:{version}:yes"),
             report_btn,
         ]]
-        question = f"Try to auto-fix? {_auto_fix_effect(skips_release)}"
+        question = f"Try to auto-fix? This will {_auto_fix_effect(skips_release)}."
     sent = await update.effective_message.reply_text(
         f"{question}{remaining_msg}",
         reply_markup=InlineKeyboardMarkup(rows),
@@ -954,8 +954,10 @@ def _fix_age_text(seconds: int) -> str:
 
 
 def _auto_fix_skips_release(issue_type) -> bool:
-    """An Audio Ticket's Auto-fix is a Mark Failed: it blocklists the current
-    release, so the same wrong-language release is not grabbed again."""
+    """An Audio Ticket's Auto-fix is a Mark failed: it blocklists the current
+    release when its grab can be identified, so that wrong-language release is
+    not grabbed again. When it can't be identified, nothing is blocklisted and
+    the file is still deleted and searched again."""
     return issue_type == ISSUE_TYPE_AUDIO
 
 
@@ -963,12 +965,14 @@ def _auto_fix_action(issue_type) -> FixAction:
     return "mark_failed" if _auto_fix_skips_release(issue_type) else "fix"
 
 
-def _auto_fix_effect(skips_release: bool) -> str:
-    """What the Auto-fix offer says the Fix does."""
-    if skips_release:
-        return ("This will delete the file, skip this release and trigger "
-                "a new search.")
-    return "This will delete the file and trigger a new search."
+def _auto_fix_effect(skips_release: bool, *, confirming: bool = False) -> str:
+    """What an Auto-fix does, as the offer ("delete the file ... a new
+    search") and the confirmation ("delete the current file ... a new
+    download", in Markdown) say it, with one wording for the Audio skip."""
+    delete = "*delete the current file* from disk" if confirming else "delete the file"
+    new = "download" if confirming else "search"
+    skip = ", skip this release if it can be identified" if skips_release else ""
+    return f"{delete}{skip} and trigger a new {new}"
 
 
 def _retry_warning(event, *, skips_release: bool = False) -> str:
@@ -982,15 +986,15 @@ def _retry_warning(event, *, skips_release: bool = False) -> str:
                      KIND_SUBTITLE_SYNC: " It could not be confirmed."
                      }[event.kind]
         return text
-    if skips_release:
-        # The next Auto-fix skips the release now on disk, so "the same file"
-        # would be wrong.
-        text = f"⚠️ {kind} ran on this title {_fix_age_text(event.age_seconds)}."
-    else:
-        text = (f"⚠️ {kind} ran on this title {_fix_age_text(event.age_seconds)}, "
-                f"and another Auto-fix will likely grab the same file.")
+    text = (f"⚠️ {kind} ran on this title {_fix_age_text(event.age_seconds)}, "
+            f"and another Auto-fix may grab the same file.")
     if event.outcome == OUTCOME_REPEAT:
         text += " It came back as a repeat."
+    if skips_release:
+        # The earlier Fix may or may not have blocklisted anything (an Audio
+        # Mark failed and a plain Auto-fix are logged alike), so the warning
+        # stays and this Auto-fix's own try is added.
+        text += " This one will try to skip the release now on disk."
     return text
 
 
@@ -1031,11 +1035,9 @@ async def ticket_offer_autofix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -
         ctx.user_data.get("media") or {}, ctx.user_data.get("season"),
         ctx.user_data.get("episode"), ctx.bot_data.get("sonarr"))
     target_text = f"{escape_markdown(target)}\n\n" if target else ""
-    if _auto_fix_skips_release(ctx.user_data.get("issue_type")):
-        effect = ("*delete the current file* from disk, skip this release "
-                  "and trigger a new download")
-    else:
-        effect = "*delete the current file* from disk and trigger a new download"
+    effect = _auto_fix_effect(
+        _auto_fix_skips_release(ctx.user_data.get("issue_type")),
+        confirming=True)
     sent = await q.edit_message_text(
         f"{target_text}⚠️ This will {effect}. Confirm?",
         reply_markup=InlineKeyboardMarkup(rows),

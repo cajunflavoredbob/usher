@@ -1,8 +1,9 @@
-"""An Audio Ticket's Auto-fix is a Mark Failed (the current release is
-blocklisted, the file deleted, a new search started); Video and Subtitles
-Auto-fixes stay a plain delete and search."""
+"""An Audio Ticket's Auto-fix is a Mark failed (the current release is
+blocklisted if it can be identified, the file deleted, a new search started);
+Video and Subtitles Auto-fixes stay a plain delete and search."""
 from __future__ import annotations
 
+import inspect
 from unittest.mock import AsyncMock
 
 import pytest
@@ -14,7 +15,7 @@ from bot.webhook_handlers import handle_seerr_reported
 from fix_kinds import KIND_AUTO_FIX
 from fix_result import FixResult
 from seerr import CreatedIssue, IssueListItem
-from store import RecentFixEvent
+from store import RecentFixEvent, UserStore
 from tests._handler_harness import make_ctx, make_link, make_update
 
 USER = 42
@@ -46,8 +47,7 @@ def _ctx(issue_type, media=MOVIE, *, episode=None, season=None):
     for client in (ctx.bot_data["radarr"], ctx.bot_data["sonarr"]):
         for name in ("auto_fix", "mark_failed", "auto_fix_episode",
                      "mark_failed_episode"):
-            if hasattr(client, name):
-                setattr(client, name, AsyncMock(return_value=_ok()))
+            setattr(client, name, AsyncMock(return_value=_ok()))
     return ctx
 
 
@@ -97,7 +97,12 @@ async def test_an_audio_auto_fix_is_logged_with_the_auto_fix_kind():
     ctx = _ctx(AUDIO)
     await _submit(ctx)
     (call,) = ctx.bot_data["store"].log_autofix.await_args_list
-    assert call.kwargs.get("kind", KIND_AUTO_FIX) == KIND_AUTO_FIX
+    # Bind against the real signature so a kind passed by position or by
+    # name, or left to its default, is all read the same way.
+    bound = inspect.signature(UserStore.log_autofix).bind(
+        None, *call.args, **call.kwargs)
+    bound.apply_defaults()
+    assert bound.arguments["kind"] == KIND_AUTO_FIX
     assert call.args[0] == USER
 
 
@@ -111,15 +116,20 @@ async def test_a_failed_audio_auto_fix_gives_the_use_back():
     ctx.bot_data["store"].add_pending_autofix.assert_not_awaited()
 
 
-async def test_an_audio_auto_fix_adds_the_outcome_to_the_seerr_note():
+async def test_an_audio_auto_fix_with_no_release_found_says_so_and_keeps_the_use():
     ctx = _ctx(AUDIO)
     ctx.bot_data["radarr"].mark_failed.return_value = _ok(
         "Couldn't identify the release, so it wasn't blocklisted; deleted "
         "'Some Movie' file, and triggered re-search.")
-    await _submit(ctx)
+    upd = await _submit(ctx)
     note = ctx.bot_data["seerr"].add_issue_comment.call_args.args[1]
     assert "fresh download was started" in note
     assert "wasn't blocklisted" in note
+    shown = [c["text"] for c in upd.effective_message.reply_calls]
+    assert any("wasn't blocklisted" in t for t in shown)
+    # The file was deleted and searched again, so the use is spent.
+    ctx.bot_data["store"].release_autofix.assert_not_awaited()
+    ctx.bot_data["store"].add_pending_autofix.assert_awaited_once()
 
 
 async def test_a_video_auto_fix_note_does_not_repeat_the_fix_message():
@@ -142,7 +152,7 @@ async def _offer(issue_type, *, recent=None):
 
 async def test_the_audio_offer_says_the_current_release_is_skipped():
     text = await _offer(AUDIO)
-    assert "skip this release" in text
+    assert "skip this release if it can be identified" in text
     assert "delete the file" in text
 
 
@@ -151,16 +161,19 @@ async def test_the_other_offers_do_not_mention_skipping(issue_type):
     assert "skip" not in await _offer(issue_type)
 
 
-async def test_the_audio_offer_after_a_recent_fix_says_it_skips_the_release():
+async def test_the_audio_offer_after_a_plain_auto_fix_warns_and_says_it_tries_to_skip():
     text = await _offer(AUDIO, recent=RecentFixEvent("auto-fix", "complete", 7200))
     assert "ran on this title 2 hours ago" in text
-    assert "skip this release" in text
-    assert "same file" not in text
+    assert "may grab the same file" in text
+    assert "will try to skip the release now on disk" in text
 
 
-async def test_the_video_offer_after_a_recent_fix_still_warns_of_the_same_file():
+async def test_the_video_offer_after_an_audio_mark_failed_warns_without_a_skip_claim():
+    # An Audio Mark failed and a plain Auto-fix are logged the same way, so
+    # the Video warning says only what holds for either.
     text = await _offer(VIDEO, recent=RecentFixEvent("auto-fix", "complete", 7200))
-    assert "same file" in text
+    assert "may grab the same file" in text
+    assert "skip" not in text
 
 
 async def _confirmation(issue_type):
@@ -175,7 +188,7 @@ async def _confirmation(issue_type):
 async def test_the_audio_confirmation_says_the_current_release_is_skipped():
     text = await _confirmation(AUDIO)
     assert "delete the current file" in text
-    assert "skip this release" in text
+    assert "skip this release if it can be identified" in text
 
 
 @pytest.mark.parametrize("issue_type", [VIDEO, SUBTITLES])
@@ -206,7 +219,7 @@ async def _dm(issue_type: str) -> str:
 
 async def test_the_new_audio_ticket_dm_links_the_trash_guide():
     text = await _dm("AUDIO")
-    assert f'<a href="{TRASH}">' in text
+    assert f'<a href="{TRASH}">TRaSH guide: language custom formats</a>' in text
 
 
 @pytest.mark.parametrize("issue_type", ["VIDEO", "SUBTITLES", "OTHER"])

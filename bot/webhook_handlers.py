@@ -35,7 +35,9 @@ from bot.shared import (
 logger = logging.getLogger("usher")
 
 # The Admin's new-Ticket DM for an Audio Ticket links this, so the cause (the
-# language custom formats) can be fixed and not only the file.
+# language custom formats) can be fixed and not only the file. The guide's
+# address names Sonarr; its link text names neither service, as the Ticket may
+# be a movie.
 _TRASH_LANGUAGE_GUIDE = (
     "https://trash-guides.info/Sonarr/Tips/"
     "How-to-setup-language-custom-formats")
@@ -411,7 +413,7 @@ async def handle_seerr_reported(app: Application, payload: dict) -> None:
             lines += languages + playback
     if issue_type_str == "AUDIO":
         lines.append(f'<a href="{_TRASH_LANGUAGE_GUIDE}">TRaSH guide: '
-                     f'language custom formats in Sonarr</a>')
+                     f'language custom formats</a>')
     lines += [
         "",
         "<b>Description:</b>",
