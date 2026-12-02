@@ -1,7 +1,9 @@
 """How a Reporter last played a Ticket's title, from Tautulli.
 
-Admin-only: callers add these lines to the Admin's new-Ticket DM and the
-Admin's Ticket card, never to a Reporter's view. Every failure (no Tautulli,
+The lines are Admin-only: callers add them to the Admin's new-Ticket DM and
+the Admin's Ticket card, never to a Reporter's view. The last play itself
+(last_play) also feeds the Reporter's transcode tip (bot/transcode_tip.py),
+which shows the Reporter a short tip, never these lines. Every failure (no Tautulli,
 no Plex ratingKey, an unmapped Reporter, no matching play, a Tautulli error)
 returns no lines, so the message simply omits them.
 """
@@ -53,6 +55,12 @@ def _pick_row(rows: list, media_type: str, season: Optional[int],
     return None
 
 
+def play_time(row: dict) -> Optional[int]:
+    """When the play began (Tautulli's history `date`, epoch seconds), or
+    None when the row has none."""
+    return _int(row.get("date")) or None
+
+
 def _format(row: dict, stream: dict) -> list[str]:
     def get(key):
         v = stream.get(key)
@@ -75,7 +83,7 @@ def _format(row: dict, stream: dict) -> list[str]:
         f"video {video}" if video else "", f"audio {audio}" if audio else "") if c)
     if codecs:
         parts.append(f"<b>Codecs:</b> {html.escape(codecs)}")
-    when = _int(row.get("date"))
+    when = play_time(row)
     if when:
         try:
             parts.append("<b>Played:</b> " + datetime.datetime.fromtimestamp(
@@ -90,7 +98,8 @@ async def last_play(client, *, plex_username, email, rating_key,
     """The Reporter's most recent play of a title as (history row, stream
     data), or None when the Reporter has no Tautulli user or no matching play.
     Tautulli errors are raised. The Admin's playback lines and the Reporter's
-    transcode tip both read it, so they agree on which play is the last one."""
+    transcode tip both use this history query and row pick; the tip matches
+    by the Reporter's Plex username only (email=None)."""
     user = await find_user_by_plex_username(client, plex_username)
     user = user or await find_user_for_share(client, email, plex_username)
     if not user or user.get("user_id") is None:

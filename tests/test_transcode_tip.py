@@ -13,7 +13,7 @@ import pytest
 
 import seerr as seerr_mod
 from bot import playback
-from bot.shared import AUTOFIX_ELIGIBLE_TYPES
+from bot.shared import AUTOFIX_ELIGIBLE_TYPES, ISSUE_OWNER_KEY
 from bot.ticket_flow import ticket_description
 from bot.transcode_tip import tip_text, transcode_tip
 from seerr import SeerrClient
@@ -101,8 +101,16 @@ def test_burned_in_subtitles_count_as_converted():
         {}, _stream(subtitle_decision="burn"))
 
 
-def test_the_tip_never_blames_the_reporter():
-    text = tip_text({}, _stream(subtitle_decision="transcode")).lower()
+@pytest.mark.parametrize("changes", [
+    {},
+    {"video_decision": "direct play", "audio_decision": "transcode"},
+    {"video_decision": "direct play", "subtitle_decision": "transcode"},
+    {"video_decision": "direct play", "subtitle_decision": "burn"},
+    {"audio_decision": "transcode", "subtitle_decision": "transcode"},
+])
+def test_no_tip_variant_blames_the_reporter(changes):
+    text = tip_text({}, _stream(**changes)).lower()
+    assert text
     for word in ("wrong", "mistake", "fault", "should have", "you did"):
         assert word not in text
     assert "slow connection" in text
@@ -226,7 +234,7 @@ async def test_the_auto_fix_offer_starts_with_the_tip(issue_type):
 
 
 async def test_the_offer_after_a_recent_fix_also_starts_with_the_tip():
-    ctx = _ctx()
+    ctx = _ctx(tau=_tau(rows=_played(60)))
     ctx.bot_data["store"].recent_fix_event.return_value = RecentFixEvent(
         "auto-fix", "complete", 7200)
     text = await _offer(ctx)
@@ -234,11 +242,77 @@ async def test_the_offer_after_a_recent_fix_also_starts_with_the_tip():
     assert "Try auto-fix anyway?" in text
 
 
+def _played(seconds_ago: int) -> list:
+    return [{"row_id": 7, "date": int(time.time()) - seconds_ago,
+             "parent_media_index": 1, "media_index": 5}]
+
+
+async def test_a_play_before_the_latest_fix_gives_no_tip():
+    ctx = _ctx(tau=_tau(rows=_played(10_000)))
+    ctx.bot_data["store"].recent_fix_event.return_value = RecentFixEvent(
+        "auto-fix", "complete", 7200)
+    text = await _offer(ctx)
+    assert "💡" not in text
+    assert "Try auto-fix anyway?" in text
+
+
+async def test_a_play_with_no_date_after_a_fix_gives_no_tip():
+    ctx = _ctx(tau=_tau(rows=[{"row_id": 7}]))
+    ctx.bot_data["store"].recent_fix_event.return_value = RecentFixEvent(
+        "auto-fix", "complete", 7200)
+    assert "💡" not in await _offer(ctx)
+
+
+async def test_a_play_after_the_latest_fix_gives_the_tip():
+    ctx = _ctx(tau=_tau(rows=_played(60)))
+    ctx.bot_data["store"].recent_fix_event.return_value = RecentFixEvent(
+        "auto-fix", "complete", 7200)
+    assert (await _offer(ctx)).startswith("💡")
+
+
 async def test_the_subtitle_fix_choice_starts_with_the_tip():
     ctx = _ctx(SUBTITLES, bazarr=object())
     text = await _offer(ctx)
     assert text.startswith("💡")
     assert "What's wrong with the subtitles?" in text
+
+
+@pytest.mark.parametrize("issue_type,bazarr", [(VIDEO, None),
+                                                (SUBTITLES, object())])
+async def test_a_draft_replaced_during_the_lookup_gets_no_offer(
+        issue_type, bazarr):
+    ctx = _ctx(issue_type, bazarr=bazarr)
+
+    async def replaces_the_draft(*a, **k):
+        # Another chat's /issue takes the draft and starts a newer search.
+        ctx.user_data[ISSUE_OWNER_KEY] = 555
+        ctx.user_data["search_version"] = 9
+        return "100"
+
+    ctx.bot_data["seerr"].get_media_rating_key = replaces_the_draft
+    update = make_update(text="it stutters", user_id=USER)
+    await ticket_description(update, ctx)
+    sent = " ".join(c["text"] for c in update.effective_message.reply_calls)
+    assert "auto-fix" not in sent.lower()
+    assert "subtitles?" not in sent
+    assert all(c.get("reply_markup") is None
+               for c in update.effective_message.reply_calls)
+
+
+async def test_the_offer_carries_the_version_that_started_the_lookup():
+    ctx = _ctx()
+    ctx.user_data["search_version"] = 3
+
+    async def bumps(*a, **k):
+        ctx.user_data["search_version"] = 4  # same chat, newer search
+        return "100"
+
+    ctx.bot_data["seerr"].get_media_rating_key = bumps
+    update = make_update(text="it stutters", user_id=USER)
+    await ticket_description(update, ctx)
+    markup = update.effective_message.reply_calls[-1]["reply_markup"]
+    data = [b.callback_data for row in markup.inline_keyboard for b in row]
+    assert data and all(":3:" in d for d in data)
 
 
 async def test_a_direct_play_leaves_the_offer_unchanged():
@@ -336,3 +410,15 @@ async def test_the_rating_key_is_the_titles_media_info_rating_key(
 async def test_a_title_without_a_rating_key_gives_none(monkeypatch, body):
     client = _seerr(monkeypatch, lambda r: httpx.Response(200, json=body))
     assert await client.get_media_rating_key("movie", 5) is None
+
+
+async def test_a_title_held_only_in_4k_uses_its_4k_rating_key(monkeypatch):
+    body = {"mediaInfo": {"ratingKey": None, "ratingKey4k": 777}}
+    client = _seerr(monkeypatch, lambda r: httpx.Response(200, json=body))
+    assert await client.get_media_rating_key("movie", 5) == "777"
+
+
+async def test_the_plain_rating_key_wins_over_the_4k_one(monkeypatch):
+    body = {"mediaInfo": {"ratingKey": 10, "ratingKey4k": 777}}
+    client = _seerr(monkeypatch, lambda r: httpx.Response(200, json=body))
+    assert await client.get_media_rating_key("movie", 5) == "10"

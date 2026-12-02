@@ -1,9 +1,11 @@
 """A tip for a Reporter whose last play of the title was converted on the way
 to their screen, shown before the Auto-fix offer (or the Subtitle fix choice).
 
-The play is the one the Admin's playback lines use (bot/playback.py: the
-Reporter's Plex username and the title's Plex rating key), read under the same
-time limit. Any failure (no Tautulli, no Plex username, no rating key, an
+The play comes from the same history query and row pick as the Admin's
+playback lines (bot/playback.py last_play), read under the same time limit.
+The tip matches the Reporter by their Plex username only, with the title's
+Plex rating key. A play older than the title's most recent Fix gives no tip,
+because it was a play of the old file. Any failure (no Tautulli, no Plex username, no rating key, an
 unmapped Reporter, no play found, an error, a timeout) gives no tip, so the
 offer is shown as it is without one.
 """
@@ -11,19 +13,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import Optional
 
 from bot import playback
 
 logger = logging.getLogger("usher." + __name__)
 
-# Tautulli's per-part decisions that mean the part was converted. A subtitle
-# burned into the picture counts as converted.
-_CONVERTED = {"video_decision": ("transcode",),
-              "audio_decision": ("transcode",),
-              "subtitle_decision": ("transcode", "burn")}
-_PART_NAMES = {"video_decision": "video", "audio_decision": "audio",
-               "subtitle_decision": "subtitles"}
+# Tautulli's per-part decision key -> (the part's name in the tip, the
+# decisions that mean the part was converted). A subtitle burned into the
+# picture counts as converted.
+_PARTS = {"video_decision": ("video", ("transcode",)),
+          "audio_decision": ("audio", ("transcode",)),
+          "subtitle_decision": ("subtitles", ("transcode", "burn"))}
 
 
 def _join(parts: list[str]) -> str:
@@ -43,7 +45,7 @@ def tip_text(row: dict, stream: dict) -> str:
 
     if get("transcode_decision") != "transcode":
         return ""
-    parts = [_PART_NAMES[k] for k, values in _CONVERTED.items()
+    parts = [name for k, (name, values) in _PARTS.items()
              if get(k) in values]
     if not parts:
         return ""
@@ -56,7 +58,8 @@ def tip_text(row: dict, stream: dict) -> str:
     return text
 
 
-async def _tip(bot_data, plex_username, media, season, episode) -> str:
+async def _tip(bot_data, plex_username, media, season, episode,
+               fix_age_seconds) -> str:
     client = bot_data.get("tautulli")
     if client is None or not (plex_username or "").strip():
         return ""
@@ -68,18 +71,30 @@ async def _tip(bot_data, plex_username, media, season, episode) -> str:
         client, plex_username=plex_username, email=None,
         rating_key=rating_key, media_type=media.get("type"),
         season=season, episode=episode)
-    return tip_text(*play) if play else ""
+    if not play:
+        return ""
+    if fix_age_seconds is not None:
+        # A play from before the latest Fix was of the old file. A play with
+        # no readable date can't be placed after the Fix either.
+        played = playback.play_time(play[0])
+        if played is None or played < time.time() - fix_age_seconds:
+            return ""
+    return tip_text(*play)
 
 
 async def transcode_tip(bot_data, *, plex_username: Optional[str], media: dict,
-                        season: Optional[int], episode: Optional[int]) -> str:
+                        season: Optional[int], episode: Optional[int],
+                        fix_age_seconds: Optional[int] = None) -> str:
     """The tip for the Reporter's last play of `media` (one episode or a
-    movie), or "" when there is none or it cannot be worked out. Never raises;
+    movie), or "" when there is none or it cannot be worked out. When the
+    title's most recent Fix ran `fix_age_seconds` ago, a play from before it
+    gives no tip. Never raises;
     the whole lookup, the rating key read included, ends after
     PLAYBACK_TIMEOUT_S."""
     try:
         return await asyncio.wait_for(
-            _tip(bot_data, plex_username, media, season, episode),
+            _tip(bot_data, plex_username, media, season, episode,
+                 fix_age_seconds),
             playback.PLAYBACK_TIMEOUT_S)
     except asyncio.TimeoutError:
         logger.debug("transcode tip lookup timed out")

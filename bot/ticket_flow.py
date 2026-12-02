@@ -836,9 +836,11 @@ async def ticket_pick_type(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> in
 
 
 async def _reporter_tip(ctx, tg_id: int, media: dict,
-                        episode: Optional[int]) -> str:
+                        season: Optional[int], episode: Optional[int],
+                        recent) -> str:
     """The transcode tip plus a blank line, or "" when there is no tip. The
-    offer is for one episode or a movie. Never raises."""
+    offer is for one episode or a movie. A play from before the title's latest
+    Fix (`recent`, when there is one) gives no tip. Never raises."""
     try:
         link = await ctx.bot_data["store"].get(tg_id)
     except Exception:
@@ -847,7 +849,8 @@ async def _reporter_tip(ctx, tg_id: int, media: dict,
         return ""
     tip = await transcode_tip(
         ctx.bot_data, plex_username=link.plex_username if link else None,
-        media=media, season=ctx.user_data.get("season"), episode=episode)
+        media=media, season=season, episode=episode,
+        fix_age_seconds=recent.age_seconds if recent else None)
     return f"{tip}\n\n" if tip else ""
 
 
@@ -915,13 +918,20 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
             ctx.user_data.get("season") if is_tv else None,
             episode if is_tv else None,
         )
-    tip = await _reporter_tip(ctx, tg_id, media, episode)
+    # The offer's buttons carry the version of the draft that started the
+    # lookup, never a newer one.
+    version = _current_version(ctx)
+    tip = await _reporter_tip(ctx, tg_id, media,
+                              ctx.user_data.get("season"), episode, recent)
+    if _replaced(update, ctx):
+        # Another chat's /issue took the draft while the tip was looked up.
+        return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,
+                                           ISSUE_OWNER_KEY)
     if (issue_type == ISSUE_TYPE_SUBTITLES
             and ctx.bot_data.get("bazarr") is not None):
         return await _offer_subtitle_fix(update, ctx, recent, remaining_msg,
-                                         tip)
+                                         tip, version)
     skips_release = _auto_fix_skips_release(issue_type)
-    version = _current_version(ctx)
     report_btn = InlineKeyboardButton(
         "📨 Report to Admin",
         callback_data=f"{TICKET_AUTOFIX_OFFER}:{version}:no")
@@ -1100,12 +1110,13 @@ _SUBMIT_TEXT = {
 
 
 async def _offer_subtitle_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
-                              recent, remaining_msg: str, tip: str = "") -> int:
+                              recent, remaining_msg: str, tip: str,
+                              version: int) -> int:
     """The choice that replaces the delete-and-search offer on a Subtitles
     Ticket: No subtitles, Wrong subtitles, Out of sync, Report to Admin. A Fix
     that ran on the title recently is named above the question, and the
-    transcode tip (when there is one) starts the message."""
-    version = _current_version(ctx)
+    transcode tip (when there is one) starts the message. `version` is the
+    draft's version from before the tip lookup."""
 
     def btn(text: str, choice: str) -> InlineKeyboardButton:
         return InlineKeyboardButton(
