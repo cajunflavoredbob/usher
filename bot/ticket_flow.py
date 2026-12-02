@@ -914,25 +914,23 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     recent = None
     if media.get("type") in ("movie", "tv") and "tmdb_id" in media:
         is_tv = media["type"] == "tv"
+        fix_season = ctx.user_data.get("season") if is_tv else None
+        fix_episode = episode if is_tv else None
         recent = await store.recent_fix_event(
-            media["type"], media["tmdb_id"],
-            ctx.user_data.get("season") if is_tv else None,
-            episode if is_tv else None,
-        )
+            media["type"], media["tmdb_id"], fix_season, fix_episode)
     # The offer's buttons carry the version of the draft that started the
     # lookup, never a newer one.
     version = _current_version(ctx)
     # The tip is hidden only by a Fix that replaced the video file, so a
     # subtitle Fix newer than that does not count for it.
-    tip_event = recent
+    video_fix_for_tip = recent
     if recent is not None and recent.kind in _SUBTITLE_KINDS:
-        tip_event = await store.recent_fix_event(
-            media["type"], media["tmdb_id"],
-            ctx.user_data.get("season") if is_tv else None,
-            episode if is_tv else None,
+        video_fix_for_tip = await store.recent_fix_event(
+            media["type"], media["tmdb_id"], fix_season, fix_episode,
             kinds=_VIDEO_KINDS)
     tip = await _reporter_tip(ctx, tg_id, media,
-                              ctx.user_data.get("season"), episode, tip_event)
+                              ctx.user_data.get("season"), episode,
+                              video_fix_for_tip)
     if _replaced(update, ctx):
         # Another chat's /issue took the draft while the tip was looked up.
         return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,

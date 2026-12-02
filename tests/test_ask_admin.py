@@ -291,3 +291,23 @@ async def test_latest_subtitle_search_for_ticket_returns_the_newest_row(
     await fresh_store.finish_subtitle_search(second, "complete")
     row = await fresh_store.latest_subtitle_search_for_ticket(7)
     assert row.id == second and row.ticket_id == 7 and first != second
+
+
+async def test_a_store_error_on_the_subtitle_lookup_still_sends_and_confirms(
+        ctx, fresh_store):
+    fresh_store.latest_subtitle_search_for_ticket = AsyncMock(
+        side_effect=RuntimeError("db locked"))
+    upd = await _tap(ctx)
+    kwargs = ctx.bot.send_message.call_args.kwargs
+    assert "Reporter asks for a different release" in kwargs["text"]
+    assert "tkfm:7" in _callbacks(kwargs["reply_markup"])
+    reply = upd.callback_query.message.reply_calls[-1]["text"]
+    assert "Sent to the Admin. Ticket #7: they can try a different release." in reply
+
+
+async def test_the_subtitle_lookup_is_made_once_per_ask(ctx, fresh_store):
+    await _subtitle_row(fresh_store)
+    real = fresh_store.latest_subtitle_search_for_ticket
+    fresh_store.latest_subtitle_search_for_ticket = AsyncMock(side_effect=real)
+    await _tap(ctx)
+    assert fresh_store.latest_subtitle_search_for_ticket.await_count == 1

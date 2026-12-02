@@ -125,8 +125,9 @@ async def _bz(coro, *, write: bool = False,
         raise _BazarrDown(maybe_sent=True) from exc
     except TransientAPIError as exc:
         # A write may have landed only when the error came after the send: a
-        # status that is not 429 (a 5xx or 408). A connect failure has no
-        # status and a 429 means the request was not taken, so neither sent it.
+        # status that is not 429 (a 5xx or 408). For a write (never retried
+        # after the send), a status-less error is a connect failure, and a 429
+        # means the request was not taken.
         sent = exc.status_code is not None and exc.status_code != 429
         raise _BazarrDown(maybe_sent=write and sent) from exc
     except APIError as exc:

@@ -91,7 +91,7 @@ A download Usher started, for a Request or a Ticket's Fix, that has finished but
 _Avoid_: manual interaction, stuck file, stuck import
 
 **Ask the Admin**:
-A Reporter's one-tap request, after a Repeat or a comment, that the Admin try a different release. The bot sends the Admin a DM with Mark Failed first, once per Ticket.
+A Reporter's one-tap request, after a Repeat or a comment, that the Admin try a different release. The bot sends the Admin a DM with Mark Failed first, once per Ticket. On a subtitle Ticket (one with a subtitle fix row) the wording is about the subtitles instead, and the DM has no Mark Failed button.
 
 **Auto-fix blocklists on a repeat**:
 An Admin setting, off by default, that makes the bot run Mark Failed once by itself when a Reporter's Auto-fix is a Repeat. The retry is marked so its own Repeat never triggers it again.

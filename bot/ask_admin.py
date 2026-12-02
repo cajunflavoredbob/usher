@@ -3,10 +3,11 @@
 A Reporter whose Auto-fix brought back the same file (or who said "No, add a
 comment") taps one button; the Admin gets a DM built like the new-Ticket DM,
 plus the release that came back and a Mark Failed button first. A Ticket
-with a subtitle fix logged gets subtitle wording instead, with no release
-line and no Mark Failed button. The ask is
-sent whatever the Ticket DM class switch says (the Reporter asked for it),
-once per Ticket: the claim lives in the store, so it survives a restart.
+with a subtitle fix row (pending_subtitle_searches) for this Ticket gets
+subtitle wording instead, with no release line and no Mark Failed button.
+The ask is sent whatever the Ticket DM class switch says (the Reporter asked
+for it), once per Ticket: the claim lives in the store, so it survives a
+restart.
 """
 from __future__ import annotations
 
@@ -82,16 +83,22 @@ async def _release_that_came_back(ctx, ticket_id: int) -> Optional[ReleaseFinger
 
 
 async def _is_subtitle_ticket(ctx, ticket_id: int) -> bool:
-    """True when a subtitle fix was filed for this Ticket: no release is
-    involved, so the wording and the Mark Failed button do not apply."""
+    """True when a subtitle fix row was filed for this Ticket: no release is
+    involved, so the wording and the Mark Failed button do not apply. A store
+    error gives False (the release wording), never an exception."""
     store = ctx.bot_data["store"]
-    return await store.latest_subtitle_search_for_ticket(ticket_id) is not None
+    try:
+        return await store.latest_subtitle_search_for_ticket(ticket_id) is not None
+    except Exception as exc:
+        logger.warning("ask admin: couldn't look up the subtitle fix for #%d: %s",
+                       ticket_id, exc)
+        return False
 
 
-async def _build_admin_dm(ctx, ticket_id: int) -> tuple[str, InlineKeyboardMarkup]:
+async def _build_admin_dm(ctx, ticket_id: int,
+                          subtitle: bool) -> tuple[str, InlineKeyboardMarkup]:
     seerr = ctx.bot_data["seerr"]
     ticket = await seerr.get_issue(ticket_id)
-    subtitle = await _is_subtitle_ticket(ctx, ticket_id)
     title = ""
     try:
         name, year = await seerr.get_media_title(ticket.media_type, ticket.tmdb_id)
@@ -129,7 +136,8 @@ async def _build_admin_dm(ctx, ticket_id: int) -> tuple[str, InlineKeyboardMarku
 
 
 async def ask_admin(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Reporter tapped "Ask the Admin to try a different release"."""
+    """Reporter tapped the Ask the Admin button (a different release, or a
+    look at the subtitles on a subtitle Ticket)."""
     q = update.callback_query
     try:
         ticket_id = int(q.data.split(":", 1)[1])
@@ -164,7 +172,8 @@ async def ask_admin(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         except TelegramError as exc:
             logger.debug("callback answer failed", exc_info=exc)
         try:
-            text, kb = await _build_admin_dm(ctx, ticket_id)
+            subtitle = await _is_subtitle_ticket(ctx, ticket_id)
+            text, kb = await _build_admin_dm(ctx, ticket_id, subtitle)
             sent = await ctx.bot.send_message(
                 chat_id=admin_id, text=text, parse_mode="HTML",
                 disable_web_page_preview=True, reply_markup=kb)
@@ -175,8 +184,7 @@ async def ask_admin(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             await q.message.reply_text(
                 "⚠️ Couldn't reach the Admin. Try again in a moment.")
             return
-        what = ("look at the subtitles"
-                if await _is_subtitle_ticket(ctx, ticket_id)
+        what = ("look at the subtitles" if subtitle
                 else "try a different release")
         await q.message.reply_text(
             f"📨 Sent to the Admin. Ticket #{ticket_id}: they can {what}.")
