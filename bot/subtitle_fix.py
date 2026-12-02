@@ -38,8 +38,9 @@ Starting (`resolve_target`, `start_search`):
   the old subtitle may be gone, so the use is kept and the row is polled. A
   first write whose answer was lost is MAYBE and no search is sent (`how` is
   then ""). The Reporter is told the old subtitle was (or may have been)
-  removed and that a new search couldn't be started (refused) or couldn't
-  be confirmed to have started (lost answer).
+  removed and that a new search couldn't be started (refused, or the first
+  write's answer lost) or couldn't be confirmed to have started (the
+  search's own answer lost).
 - A sync is one PATCH with action sync for that file (path as the service
   reports it). The service queues the job and answers at once, and logs a
   "synced" history row for that subtitle file when it rewrote it: the baseline
