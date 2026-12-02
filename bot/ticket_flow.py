@@ -956,8 +956,10 @@ def _fix_age_text(seconds: int) -> str:
 def _auto_fix_skips_release(issue_type) -> bool:
     """An Audio Ticket's Auto-fix is a Mark failed: it blocklists the current
     release when its grab can be identified, so that wrong-language release is
-    not grabbed again. When it can't be identified, nothing is blocklisted and
-    the file is still deleted and searched again."""
+    not grabbed again. When its grab can't be found, nothing is blocklisted and
+    the file is still deleted and searched again. If Radarr or Sonarr can't be
+    read or the blocklist call fails, the Auto-fix fails, nothing is deleted
+    and the use is given back."""
     return issue_type == ISSUE_TYPE_AUDIO
 
 
