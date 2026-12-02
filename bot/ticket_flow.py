@@ -103,8 +103,10 @@ from bot.shared import (
 )
 from bot.plex_wait import PlexTarget, read_plex_target
 from bot.subtitle_fix import (FAILED, MAYBE, SUBTITLE_FIX_TIMEOUT_MINUTES,
-                              SubtitleFixError, language_names, read_subtitles,
-                              resolve_target, start_search, timeout_minutes_text)
+                              SubtitleFixError, already_has_text,
+                              language_names, language_on_file,
+                              read_file_marker, read_subtitles, resolve_target,
+                              start_search, timeout_minutes_text)
 from bot.tickets import describe_fix_target, run_arr_action
 from telegram.helpers import escape_markdown
 from const import (
@@ -1031,8 +1033,10 @@ async def ticket_confirm_autofix(update: Update, ctx: ContextTypes.DEFAULT_TYPE)
 # the subtitle service set up): what is wrong, then the language, then the
 # report is filed and the search starts (see bot/subtitle_fix.py).
 
-# Languages the picker offers, most. Two buttons a row.
+# The most languages the picker lists (two buttons a row), and the longest
+# language name a button shows before it is cut.
 SUBTITLE_PICKER_MAX = 30
+SUBTITLE_LABEL_MAX = 30
 _SUBTITLE_CODE = re.compile(SUBTITLE_CODE_PATTERN)
 _SUBFIX_COMING_SOON = ("That option is coming soon. Tap Report to Admin for "
                        "now.")
@@ -1083,7 +1087,7 @@ async def _subtitle_language_options(ctx, user_langs: list[str]
         target = await resolve_target(
             ctx.bot_data, media, ctx.user_data.get("season"),
             ctx.user_data.get("episode"))
-        row = await read_subtitles(bazarr, target)
+        row = await read_subtitles(bazarr, target.item_kind, target.item_id)
         for sub in (row.subtitles if row is not None else []):
             add(sub.code2)
     except Exception:
@@ -1135,6 +1139,10 @@ async def ticket_subtitle_fix_offer(update: Update,
         await _is_stale(update, ctx, version)
         return None
     if len(langs) == 1:
+        name = await _name_if_on_file(ctx, langs[0])
+        if name is not None:
+            return await _refuse_present_language(update, ctx, version, name,
+                                                  PICK_SUBTITLE_FIX)
         ctx.user_data["subtitle_lang"] = langs[0]
         return await _submit_ticket(
             update, ctx, autofix=True,
@@ -1155,7 +1163,8 @@ async def ticket_subtitle_fix_offer(update: Update,
                         "sending your report to the Admin without a fix.")
     ctx.user_data["subtitle_offered"] = [code for code, _ in options]
     buttons = [InlineKeyboardButton(
-        name if len(name) <= 30 else name[:29] + "…",
+        (name if len(name) <= SUBTITLE_LABEL_MAX
+         else name[:SUBTITLE_LABEL_MAX - 1] + "…"),
         callback_data=f"{TICKET_SUBFIX_LANG}:{version}:{code}")
         for code, name in options]
     rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
@@ -1166,6 +1175,37 @@ async def ticket_subtitle_fix_offer(update: Update,
         "Which language is missing?", reply_markup=InlineKeyboardMarkup(rows))
     record_btn(ctx.application, update.effective_user.id, sent)
     return PICK_SUBTITLE_LANG
+
+
+async def _name_if_on_file(ctx, code: str) -> Optional[str]:
+    """The language's name when the title's file already has a subtitle in
+    it (this fix is for a missing one), else None."""
+    if not await language_on_file(
+            ctx.bot_data, ctx.user_data.get("media") or {},
+            ctx.user_data.get("season"), ctx.user_data.get("episode"), code):
+        return None
+    names = await language_names(ctx.bot_data.get("bazarr")) or {}
+    return names.get(code, code)
+
+
+async def _refuse_present_language(update: Update,
+                                   ctx: ContextTypes.DEFAULT_TYPE,
+                                   version: int, name: str, state: int) -> int:
+    """Tell the Reporter the file already has the language and offer Report
+    to Admin only: no report is filed, no search starts, no use is spent."""
+    if _replaced(update, ctx):
+        return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,
+                                           ISSUE_OWNER_KEY)
+    if version != _current_version(ctx):
+        await _is_stale(update, ctx, version)
+        return None
+    sent = await update.callback_query.edit_message_text(
+        already_has_text(name),
+        reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+            "📨 Report to Admin",
+            callback_data=f"{TICKET_SUBFIX_OFFER}:{version}:no")]]))
+    record_btn(ctx.application, update.effective_user.id, sent)
+    return state
 
 
 async def ticket_subtitle_language(update: Update,
@@ -1185,6 +1225,11 @@ async def ticket_subtitle_language(update: Update,
     if code not in (ctx.user_data.get("subtitle_offered") or ()):
         await q.answer()
         return None
+    name = await _name_if_on_file(ctx, code)
+    if name is not None:
+        await q.answer()
+        return await _refuse_present_language(update, ctx, version, name,
+                                              PICK_SUBTITLE_LANG)
     ctx.user_data["subtitle_lang"] = code
     return await _submit_ticket(
         update, ctx, autofix=True, answer_tap=True,
@@ -1308,7 +1353,8 @@ async def _run_subtitle_fix(ctx, update: Update, created: CreatedIssue,
     Reporter is not limited), the target resolved and one search started.
     A Fix that did not start gives the use back. A search that may have
     started (its answer was lost) keeps the use and is watched like one that
-    did. Never raises."""
+    did when its poll row can be saved. A search for the same title and
+    language already pending is refused and spends no use. Never raises."""
     store: UserStore = ctx.bot_data["store"]
     user_id = update.effective_user.id
     media_key = media_action_key(media)
@@ -1341,10 +1387,16 @@ async def _run_subtitle_fix(ctx, update: Update, created: CreatedIssue,
             target = await resolve_target(ctx.bot_data, media, season, episode)
             names = await language_names(ctx.bot_data.get("bazarr")) or {}
             name = names.get(language, language)
-            outcome = await start_search(ctx.bot_data, target, language)
-            started = outcome.status != FAILED
-            if not started:
-                msg = outcome.message
+            if await store.has_pending_subtitle_search(
+                    target.item_kind, target.item_id, language):
+                msg = (f"a search for {name} subtitles is already running "
+                       "for this title, so I didn't start another.")
+            else:
+                outcome = await start_search(ctx.bot_data, target, language,
+                                             name)
+                started = outcome.status != FAILED
+                if not started:
+                    msg = outcome.message
         except SubtitleFixError as exc:
             msg = exc.message
         except Exception as exc:
@@ -1361,15 +1413,22 @@ async def _run_subtitle_fix(ctx, update: Update, created: CreatedIssue,
         lines = []
         if outcome.status == MAYBE:
             lines.append(f"⚠️ Subtitle fix: {outcome.message}")
-            note = (f"Subtitle fix requested by reporter: a search for a "
-                    f"{name} subtitle may have started (it could not be "
+            note = (f"Subtitle fix requested by reporter: a search for "
+                    f"{name} subtitles may have started (it could not be "
                     "confirmed). The video was not touched.")
         else:
-            lines.append(f"🔧 Subtitle fix: searching for a {name} "
-                         "subtitle. The video is left alone.")
-            note = (f"Subtitle fix requested by reporter: a search for a "
-                    f"{name} subtitle was started. The video was not "
+            lines.append(f"🔧 Subtitle fix: searching for {name} "
+                         "subtitles. The video is left alone.")
+            note = (f"Subtitle fix requested by reporter: a search for "
+                    f"{name} subtitles was started. The video was not "
                     "touched.")
+        try:
+            # The file the search starts on: a poll that finds another file,
+            # or none, stops the search.
+            file_marker = await read_file_marker(
+                ctx.bot_data, target.item_kind, target.item_id) or ""
+        except Exception:
+            file_marker = ""
         pending_id: Optional[int] = None
         try:
             pending_id = await store.add_pending_subtitle_search(
@@ -1379,7 +1438,7 @@ async def _run_subtitle_fix(ctx, update: Update, created: CreatedIssue,
                 baseline=outcome.baseline, label=label,
                 ticket_id=created.id, ticket_url=created.url,
                 timeout_minutes=SUBTITLE_FIX_TIMEOUT_MINUTES,
-                event_id=event_id)
+                event_id=event_id, file_marker=file_marker)
             lines.append("🔔 I'll DM you when the subtitle turns up (or after "
                          f"{timeout_minutes_text()}).")
         except Exception:

@@ -17,8 +17,8 @@ import pytest
 from bazarr import SubtitleInfo, TitleNotSearchableError, TitleSubtitles
 from bot import subtitle_fix as sfx
 from bot import ticket_flow
-from bot.callback_prefixes import (TICKET_AUTOFIX_OFFER, TICKET_SUBFIX_LANG,
-                                   TICKET_SUBFIX_OFFER)
+from bot.callback_prefixes import (ASK_ADMIN, TICKET_AUTOFIX_OFFER,
+                                   TICKET_SUBFIX_LANG, TICKET_SUBFIX_OFFER)
 from bot.shared import (ISSUE_OWNER_KEY, PICK_SUBTITLE_FIX, PICK_SUBTITLE_LANG,
                         try_begin_action, media_action_key)
 from fix_kinds import (KIND_AUTO_FIX, KIND_SUBTITLE_SEARCH, OUTCOME_COMPLETE,
@@ -239,13 +239,23 @@ MOVIE_TARGET = sfx.SubtitleTarget("movie", 60)
 EPISODE_TARGET = sfx.SubtitleTarget("episode", 70, 7)
 
 
-async def test_a_movie_search_is_sent_once_with_the_titles_profile_and_counts_the_baseline():
+async def test_a_movie_search_is_sent_once_with_the_titles_profile():
     bz = FakeBazarr()
-    bz.movie_subs[60] = (4, [sub("en"), sub("en", forced=True), sub("fr")])
+    # A forced English subtitle and a French one do not count as English.
+    bz.movie_subs[60] = (4, [sub("en", forced=True), sub("fr")])
     out = await sfx.start_search(_bd(bz), MOVIE_TARGET, "en")
     assert out.status == sfx.STARTED
-    assert out.baseline == 1          # the forced one does not count
+    assert out.baseline == 0
     assert bz.movie_searches == [(60, "en", 4)]
+
+
+async def test_a_language_the_file_already_has_is_refused_and_nothing_is_sent():
+    bz = FakeBazarr()
+    bz.movie_subs[60] = (4, [sub("en"), sub("fr")])
+    out = await sfx.start_search(_bd(bz), MOVIE_TARGET, "en", "English")
+    assert out.status == sfx.FAILED
+    assert "already has English subtitles" in out.message
+    assert bz.movie_searches == []
 
 
 async def test_an_episode_search_names_the_series_and_the_episode():
@@ -345,28 +355,33 @@ def _poll_ctx(store, bazarr, *, admin=ADMIN):
     bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(
         message_id=5, chat_id=1)), edit_message_text=AsyncMock())
     seerr = SimpleNamespace(add_issue_comment=AsyncMock())
+    radarr = SimpleNamespace(movie_new_file=AsyncMock(
+        return_value=("a.mkv", 100)))
+    sonarr = SimpleNamespace(episode_new_file=AsyncMock(
+        return_value=(1, ("a.mkv", 100))))
     settings = SimpleNamespace(daily_autofix_unlimited=False)
     bd = {"store": store, "bazarr": bazarr, "seerr": seerr, "admin_id": admin,
+          "radarr": radarr, "sonarr": sonarr,
           "settings_store": SimpleNamespace(settings=settings)}
     return SimpleNamespace(bot=bot, bot_data=bd,
                            application=SimpleNamespace(bot_data=bd))
 
 
 async def _started(store, *, user=USER, baseline=0, message_id=None,
-                   minutes=30):
+                   minutes=30, file_marker=""):
     event = await store.log_autofix(user, "movie", 600,
                                     kind=KIND_SUBTITLE_SEARCH)
     sid = await _row(store, user_id=user, baseline=baseline, event_id=event,
-                     timeout_minutes=minutes)
+                     timeout_minutes=minutes, file_marker=file_marker)
     if message_id:
         await store.set_subtitle_search_message(sid, message_id, "")
     return sid, event
 
 
-def _expire(db_path, sid):
+def _expire(db_path, sid, minutes=1):
     with sqlite3.connect(db_path) as c:
         c.execute("UPDATE pending_subtitle_searches SET timeout_at = "
-                  "datetime('now', '-1 minutes') WHERE id = ?", (sid,))
+                  "datetime('now', ?) WHERE id = ?", (f"-{minutes} minutes", sid))
 
 
 async def test_a_subtitle_in_the_language_completes_the_search_edits_the_card_comments_and_offers_the_follow_up(
@@ -374,23 +389,22 @@ async def test_a_subtitle_in_the_language_completes_the_search_edits_the_card_co
     await _link(fresh_store, USER)
     bz = FakeBazarr()
     ctx = _poll_ctx(fresh_store, bz)
-    sid, event = await _started(fresh_store, message_id=77)
+    await _started(fresh_store, message_id=77)
     await sfx.poll_subtitle_searches(ctx)             # not there yet
     ctx.bot.send_message.assert_not_awaited()
     bz.movie_subs[60] = (1, [sub("en")])
     await sfx.poll_subtitle_searches(ctx)
     assert await fresh_store.list_pending_subtitle_searches() == []
     (edit,) = ctx.bot.edit_message_text.await_args_list
-    assert edit.kwargs["message_id"] == 77 and "Found a English" in edit.kwargs["text"]
+    assert edit.kwargs["message_id"] == 77 and "Found English subtitles" in edit.kwargs["text"]
     (comment,) = ctx.bot_data["seerr"].add_issue_comment.await_args_list
-    assert comment.args[0] == 88 and "English subtitle was found" in comment.args[1]
+    assert comment.args[0] == 88 and "English subtitles were found" in comment.args[1]
     assert comment.kwargs["as_plex_token"] == "plex-abc"
     (dm,) = ctx.bot.send_message.await_args_list
     assert "Did this resolve the problem?" in dm.kwargs["text"]
-    data = [b.callback_data for row in dm.kwargs["reply_markup"].inline_keyboard
-            for b in row]
+    data = [d for _, d in _buttons(dm.kwargs["reply_markup"])]
     assert any(d.endswith(":88:yes") for d in data)
-    assert "ask:88" not in data and any(d.endswith(":88") for d in data)
+    assert f"{ASK_ADMIN}:88" in data
     assert (await fresh_store.recent_fix_event("movie", 600)).outcome == "complete"
     assert await fresh_store.count_autofix_24h(USER) == 1
 
@@ -458,10 +472,45 @@ async def test_a_deadline_with_no_successful_check_says_the_check_could_not_be_m
     ctx = _poll_ctx(fresh_store, bz)
     sid, _ = await _started(fresh_store)
     await sfx.poll_subtitle_searches(ctx)
-    _expire(tmp_db_path, sid)
+    _expire(tmp_db_path, sid, minutes=5)
     await sfx.poll_subtitle_searches(ctx)
     (dm,) = ctx.bot.send_message.await_args_list
     assert "Couldn't check" in dm.kwargs["text"]
+    assert "No English subtitle was found" not in dm.kwargs["text"]
+    assert await fresh_store.count_autofix_24h(USER) == 0
+
+
+async def test_a_failed_read_just_after_the_deadline_waits_one_more_tick(
+        fresh_store, tmp_db_path):
+    bz = FakeBazarr()
+    ctx = _poll_ctx(fresh_store, bz)
+    sid, _ = await _started(fresh_store)
+    await sfx.poll_subtitle_searches(ctx)             # a good read earlier
+    bz.read_error = TransientAPIError("down", service="Bazarr")
+    _expire(tmp_db_path, sid, minutes=0)
+    await sfx.poll_subtitle_searches(ctx)
+    assert len(await fresh_store.list_pending_subtitle_searches()) == 1
+    ctx.bot.send_message.assert_not_awaited()
+    bz.read_error = None
+    bz.movie_subs[60] = (1, [sub("en")])              # it turned up meanwhile
+    await sfx.poll_subtitle_searches(ctx)
+    assert await fresh_store.list_pending_subtitle_searches() == []
+    (dm,) = ctx.bot.send_message.await_args_list
+    assert "Subtitle fix complete" in dm.kwargs["text"]
+
+
+async def test_a_read_that_still_fails_after_the_grace_says_the_check_could_not_be_made_even_if_an_earlier_read_worked(
+        fresh_store, tmp_db_path):
+    bz = FakeBazarr()
+    ctx = _poll_ctx(fresh_store, bz)
+    sid, _ = await _started(fresh_store)
+    await sfx.poll_subtitle_searches(ctx)             # a good read earlier
+    bz.read_error = TransientAPIError("down", service="Bazarr")
+    _expire(tmp_db_path, sid, minutes=5)
+    await sfx.poll_subtitle_searches(ctx)
+    (dm,) = ctx.bot.send_message.await_args_list
+    assert "Couldn't check" in dm.kwargs["text"]
+    assert "No English subtitle was found" not in dm.kwargs["text"]
     assert await fresh_store.count_autofix_24h(USER) == 0
 
 
@@ -487,9 +536,8 @@ async def test_the_admins_timed_out_search_is_not_marked_refunded_and_offers_no_
                          "WHERE id = ?", (event,)).fetchone() == (0, "timeout")
     (dm,) = ctx.bot.send_message.await_args_list
     assert "given back" not in dm.kwargs["text"]
-    data = [b.callback_data for row in dm.kwargs["reply_markup"].inline_keyboard
-            for b in row]
-    assert not any(d.startswith(sfx.ASK_ADMIN + ":") for d in data)
+    data = [d for _, d in _buttons(dm.kwargs["reply_markup"])]
+    assert not any(d.startswith(ASK_ADMIN + ":") for d in data)
 
 
 async def test_a_reporters_timed_out_search_offers_ask_the_admin(
@@ -499,9 +547,8 @@ async def test_a_reporters_timed_out_search_offers_ask_the_admin(
     _expire(tmp_db_path, sid)
     await sfx.poll_subtitle_searches(ctx)
     (dm,) = ctx.bot.send_message.await_args_list
-    data = [b.callback_data for row in dm.kwargs["reply_markup"].inline_keyboard
-            for b in row]
-    assert f"{sfx.ASK_ADMIN}:88" in data
+    data = [d for _, d in _buttons(dm.kwargs["reply_markup"])]
+    assert f"{ASK_ADMIN}:88" in data
 
 
 async def test_a_search_started_by_the_report_flow_that_times_out_gives_the_days_use_back(
@@ -519,7 +566,7 @@ async def test_a_search_started_by_the_report_flow_that_times_out_gives_the_days
 
 async def test_an_unreadable_deadline_counts_as_passed(fresh_store, tmp_db_path):
     ctx = _poll_ctx(fresh_store, FakeBazarr())
-    sid, _ = await _started(fresh_store)
+    await _started(fresh_store)
     with sqlite3.connect(tmp_db_path) as c:
         c.execute("UPDATE pending_subtitle_searches SET timeout_at = 'junk'")
     await sfx.poll_subtitle_searches(ctx)
@@ -547,7 +594,7 @@ async def test_with_no_subtitle_client_the_search_waits_and_then_times_out(
     sid, _ = await _started(fresh_store)
     await sfx.poll_subtitle_searches(ctx)
     assert len(await fresh_store.list_pending_subtitle_searches()) == 1
-    _expire(tmp_db_path, sid)
+    _expire(tmp_db_path, sid, minutes=5)
     await sfx.poll_subtitle_searches(ctx)
     assert await fresh_store.list_pending_subtitle_searches() == []
 
@@ -596,6 +643,81 @@ async def test_a_failed_card_edit_or_comment_still_sends_the_dm(fresh_store):
     await _started(fresh_store, message_id=77)
     await sfx.poll_subtitle_searches(ctx)
     ctx.bot.send_message.assert_awaited_once()
+
+
+async def _assert_stopped_because_the_file_changed(ctx, store):
+    assert await store.list_pending_subtitle_searches() == []
+    assert await store.count_autofix_24h(USER) == 0       # the use is back
+    (dm,) = ctx.bot.send_message.await_args_list
+    text = dm.kwargs["text"]
+    assert "changed, so the search was stopped" in text
+    assert "No English subtitle was found" not in text
+    assert "given back" in text
+    (comment,) = ctx.bot_data["seerr"].add_issue_comment.await_args_list
+    assert "file changed" in comment.args[1]
+    assert "was found" not in comment.args[1]
+    recent = await store.recent_fix_event("movie", 600)
+    assert recent.outcome == "failed"
+
+
+async def test_a_title_the_service_no_longer_lists_stops_the_search_neutrally_and_gives_the_use_back(
+        fresh_store):
+    await _link(fresh_store, USER)
+    bz = FakeBazarr()
+    ctx = _poll_ctx(fresh_store, bz)
+    await _started(fresh_store, message_id=77)
+    bz.movie_subs.clear()
+    await sfx.poll_subtitle_searches(ctx)
+    await _assert_stopped_because_the_file_changed(ctx, fresh_store)
+
+
+async def test_a_file_that_is_gone_stops_the_search_neutrally_and_gives_the_use_back(
+        fresh_store):
+    await _link(fresh_store, USER)
+    ctx = _poll_ctx(fresh_store, FakeBazarr())
+    await _started(fresh_store, file_marker="a.mkv|100")
+    ctx.bot_data["radarr"].movie_new_file.return_value = None
+    await sfx.poll_subtitle_searches(ctx)
+    await _assert_stopped_because_the_file_changed(ctx, fresh_store)
+
+
+async def test_a_replaced_file_stops_the_search_neutrally_and_gives_the_use_back(
+        fresh_store):
+    await _link(fresh_store, USER)
+    ctx = _poll_ctx(fresh_store, FakeBazarr())
+    await _started(fresh_store, file_marker="a.mkv|100")
+    ctx.bot_data["radarr"].movie_new_file.return_value = ("b.mkv", 100)
+    await sfx.poll_subtitle_searches(ctx)
+    await _assert_stopped_because_the_file_changed(ctx, fresh_store)
+
+
+async def test_a_replaced_episode_file_stops_the_search_too(fresh_store):
+    ctx = _poll_ctx(fresh_store, FakeBazarr())
+    await _row(fresh_store, item_kind="episode", item_id=70,
+               file_marker="a.mkv|100")
+    ctx.bot_data["sonarr"].episode_new_file.return_value = (1, ("b.mkv", 5))
+    ctx.bot_data["bazarr"].episode_subs[70] = []
+    await sfx.poll_subtitle_searches(ctx)
+    assert await fresh_store.list_pending_subtitle_searches() == []
+    (dm,) = ctx.bot.send_message.await_args_list
+    assert "changed, so the search was stopped" in dm.kwargs["text"]
+
+
+async def test_the_same_file_keeps_the_search_going(fresh_store):
+    ctx = _poll_ctx(fresh_store, FakeBazarr())
+    await _started(fresh_store, file_marker="a.mkv|100")
+    await sfx.poll_subtitle_searches(ctx)
+    assert len(await fresh_store.list_pending_subtitle_searches()) == 1
+    ctx.bot.send_message.assert_not_awaited()
+
+
+async def test_a_file_check_that_fails_does_not_stop_the_search(fresh_store):
+    ctx = _poll_ctx(fresh_store, FakeBazarr())
+    await _started(fresh_store, file_marker="a.mkv|100")
+    ctx.bot_data["radarr"].movie_new_file.side_effect = RuntimeError("down")
+    await sfx.poll_subtitle_searches(ctx)
+    assert len(await fresh_store.list_pending_subtitle_searches()) == 1
+    ctx.bot.send_message.assert_not_awaited()
 
 
 async def test_the_poller_is_scheduled_every_minute_at_startup(monkeypatch):
@@ -649,7 +771,7 @@ async def test_a_subtitles_ticket_on_one_episode_with_bazarr_offers_the_four_cho
 
 async def test_a_movie_gets_the_same_choice(fresh_store):
     ctx = await _wire(fresh_store)
-    state, _, reply = await _describe(ctx)
+    state, _, _ = await _describe(ctx)
     assert state == PICK_SUBTITLE_FIX
 
 
@@ -667,7 +789,7 @@ async def test_without_bazarr_a_subtitles_ticket_keeps_the_delete_offer(
 async def test_a_whole_season_subtitles_ticket_gets_no_offer_even_with_bazarr(
         fresh_store):
     ctx = await _wire(fresh_store, media=SHOW, season=1, episode=None)
-    state, update, _ = await _describe(ctx)
+    state, _, _ = await _describe(ctx)
     assert state != PICK_SUBTITLE_FIX
     ctx.bot_data["seerr"].create_issue.assert_awaited_once()
     _arr_delete_not_called(ctx)
@@ -675,7 +797,7 @@ async def test_a_whole_season_subtitles_ticket_gets_no_offer_even_with_bazarr(
 
 async def test_a_video_ticket_keeps_the_delete_offer_even_with_bazarr(fresh_store):
     ctx = await _wire(fresh_store, issue_type=1)
-    state, _, reply = await _describe(ctx)
+    state, _, _ = await _describe(ctx)
     assert state == ticket_flow.OFFER_AUTOFIX
 
 
@@ -744,7 +866,7 @@ async def test_report_to_admin_files_the_ticket_with_no_fix(fresh_store):
 async def test_a_tap_from_an_older_report_is_refused(fresh_store):
     ctx = await _wire(fresh_store, languages=["en"])
     await _describe(ctx)
-    state, update = await _tap(ctx, f"{TICKET_SUBFIX_OFFER}:{_v(ctx) - 1}:none")
+    state, _ = await _tap(ctx, f"{TICKET_SUBFIX_OFFER}:{_v(ctx) - 1}:none")
     assert state is None
     ctx.bot_data["seerr"].create_issue.assert_not_awaited()
 
@@ -757,7 +879,7 @@ async def test_a_reporter_with_one_subtitle_language_gets_no_picker_and_one_sear
     ctx = await _wire(fresh_store, languages=["fr"])
     await _describe(ctx)
     with patch.object(ticket_flow, "run_arr_action", AsyncMock()) as arr:
-        state, update = await _tap(ctx, f"{TICKET_SUBFIX_OFFER}:{_v(ctx)}:none")
+        state, _ = await _tap(ctx, f"{TICKET_SUBFIX_OFFER}:{_v(ctx)}:none")
     assert state == ticket_flow.ConversationHandler.END
     assert ctx.bot_data["bazarr"].movie_searches == [(60, "fr", 1)]
     arr.assert_not_awaited()
@@ -774,14 +896,48 @@ async def test_two_languages_open_a_picker_ordered_user_then_file_then_enabled(
     state, update = await _tap(ctx, f"{TICKET_SUBFIX_OFFER}:{_v(ctx)}:none")
     assert state == PICK_SUBTITLE_LANG
     (edit,) = [e for e in update.callback_query.edits if e.get("reply_markup")]
-    codes = [d.split(":")[2] for t, d in _buttons(edit["reply_markup"])
+    codes = [d.split(":")[2] for _, d in _buttons(edit["reply_markup"])
              if d.startswith(TICKET_SUBFIX_LANG)]
-    # German and French are the User's (in the stored order), Spanish is on
-    # the file, English is the one other enabled language.
+    # German and French are the User's, Spanish is on the file, English is
+    # the one other enabled language.
     assert sorted(codes[:2]) == ["de", "fr"]
     assert codes[2:] == ["es", "en"]
     assert "xx" not in codes
     assert ctx.bot_data["bazarr"].movie_searches == []
+
+
+async def test_a_language_the_file_already_has_is_not_searched_and_points_to_report_to_admin(
+        fresh_store):
+    ctx = await _wire(fresh_store, languages=["en"], limit=5)
+    ctx.bot_data["bazarr"].movie_subs[60] = (1, [sub("en")])
+    await _describe(ctx)
+    state, update = await _tap(ctx, f"{TICKET_SUBFIX_OFFER}:{_v(ctx)}:none")
+    assert state == PICK_SUBTITLE_FIX
+    edit = update.callback_query.edits[-1]
+    assert "already has English subtitles" in edit["text"]
+    assert "Report to Admin" in edit["text"]
+    assert [t for t, _ in _buttons(edit["reply_markup"])] == [
+        "📨 Report to Admin"]
+    ctx.bot_data["seerr"].create_issue.assert_not_awaited()
+    assert ctx.bot_data["bazarr"].movie_searches == []
+    assert await fresh_store.count_autofix_24h(USER) == 0
+    # The Report to Admin button on that message still works.
+    await _tap(ctx, _buttons(edit["reply_markup"])[0][1])
+    ctx.bot_data["seerr"].create_issue.assert_awaited_once()
+
+
+async def test_picking_a_language_the_file_already_has_is_refused_the_same_way(
+        fresh_store):
+    ctx = await _wire(fresh_store, limit=5)
+    ctx.bot_data["bazarr"].movie_subs[60] = (1, [sub("de")])
+    await _describe(ctx)
+    await _tap(ctx, f"{TICKET_SUBFIX_OFFER}:{_v(ctx)}:none")
+    state, update = await _tap(ctx, f"{TICKET_SUBFIX_LANG}:{_v(ctx)}:de")
+    assert state == PICK_SUBTITLE_LANG
+    assert "already has German subtitles" in update.callback_query.edits[-1]["text"]
+    ctx.bot_data["seerr"].create_issue.assert_not_awaited()
+    assert ctx.bot_data["bazarr"].movie_searches == []
+    assert await fresh_store.count_autofix_24h(USER) == 0
 
 
 async def test_a_reporter_with_no_language_gets_the_picker_too(fresh_store):
@@ -850,12 +1006,38 @@ async def test_the_fix_starts_one_search_logs_a_subtitle_search_and_takes_a_dail
     assert (row.item_kind, row.item_id, row.language, row.language_name,
             row.ticket_id, row.user_id) == ("movie", 60, "en", "English", 88, USER)
     text = _text(update)
-    assert "searching for a English subtitle" in text
+    assert "searching for English subtitles" in text
     assert "The video is left alone" in text
     note = ctx.bot_data["seerr"].add_issue_comment.await_args_list[0].args[1]
     assert "was started" in note and "not touched" in note
     followup = await fresh_store.get_ticket_followup(88)
     assert followup.autofix_ran
+
+
+async def test_the_row_remembers_the_file_the_search_started_on(fresh_store):
+    ctx = await _wire(fresh_store)
+    ctx.bot_data["radarr"].movie_new_file = AsyncMock(
+        return_value=("a.mkv", 100))
+    await _run_fix(ctx)
+    (row,) = await fresh_store.list_pending_subtitle_searches()
+    assert row.file_marker == "a.mkv|100"
+
+
+async def test_a_restart_mid_poll_resumes_the_poll_to_completion(
+        fresh_store, tmp_db_path, fresh_token_crypto):
+    await _link(fresh_store, USER)
+    ctx = await _wire(fresh_store, limit=5)
+    await _run_fix(ctx)
+    bz = ctx.bot_data["bazarr"]
+    await sfx.poll_subtitle_searches(_poll_ctx(fresh_store, bz))   # not yet
+    reopened = UserStore(tmp_db_path, crypto=fresh_token_crypto)
+    poll = _poll_ctx(reopened, bz)
+    bz.movie_subs[60] = (1, [sub("en")])
+    await sfx.poll_subtitle_searches(poll)
+    assert await reopened.list_pending_subtitle_searches() == []
+    (dm,) = poll.bot.send_message.await_args_list
+    assert "Subtitle fix complete" in dm.kwargs["text"]
+    assert (await reopened.recent_fix_event("movie", 600)).outcome == "complete"
 
 
 async def test_the_confirmation_message_becomes_the_poll_rows_progress_card(
@@ -937,6 +1119,25 @@ async def test_a_movie_with_no_file_gives_the_use_back_and_starts_nothing(
     update = await _run_fix(ctx)
     assert "Subtitle fix didn't run" in _text(update)
     assert await fresh_store.count_autofix_24h(USER) == 0
+    assert ctx.bot_data["bazarr"].movie_searches == []
+    assert ctx.bot_data["bazarr"].episode_searches == []
+    assert await fresh_store.list_pending_subtitle_searches() == []
+
+
+async def test_a_second_search_for_the_same_title_and_language_is_refused_while_one_is_pending(
+        fresh_store):
+    ctx = await _wire(fresh_store, limit=5)
+    await _run_fix(ctx)
+    again = await _wire(fresh_store, limit=5)
+    update = await _run_fix(again)
+    assert "already running" in _text(update)
+    assert again.bot_data["bazarr"].movie_searches == []
+    assert await fresh_store.count_autofix_24h(USER) == 1
+    assert len(await fresh_store.list_pending_subtitle_searches()) == 1
+    # Another language on the same title is its own search.
+    other = await _wire(fresh_store, limit=5)
+    await _run_fix(other, lang="fr")
+    assert other.bot_data["bazarr"].movie_searches == [(60, "fr", 1)]
 
 
 async def test_a_search_whose_answer_was_lost_keeps_the_use_and_is_still_watched(

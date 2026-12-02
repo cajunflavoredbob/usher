@@ -34,8 +34,12 @@ logger = logging.getLogger("usher")
 ALREADY_SENT = "Already sent to the Admin"
 
 
-def ask_admin_button(ticket_id: int) -> InlineKeyboardButton:
-    return InlineKeyboardButton("🙋 Ask the Admin to try a different release",
+DEFAULT_ASK_LABEL = "🙋 Ask the Admin to try a different release"
+
+
+def ask_admin_button(ticket_id: int,
+                     label: str = DEFAULT_ASK_LABEL) -> InlineKeyboardButton:
+    return InlineKeyboardButton(label,
                                 callback_data=f"{ASK_ADMIN}:{ticket_id}")
 
 

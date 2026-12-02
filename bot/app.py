@@ -1156,11 +1156,7 @@ async def _post_shutdown(app: Application) -> None:
 # entry points pop it).
 _CONVERSATION_USER_DATA_KEYS = REPLY_MARKER_KEYS + (
     "link_active_loop", "link_retry_ok", "hub_origin",
-    "media", "search_results", "seasons", "season",
-    "episode", "issue_type", "description",
-    "submitting_ticket", "issue_chat", "issue_chat_draft",
-    "subtitle_lang", "subtitle_offered",
-    "research_parent",
+    *ISSUE_KEYS,
     "awaiting_comment_for", "awaiting_comment_chat",
 ) + _RQ_KEYS + (
     # rq_jump_media is ticket_flow's stash for the Request-it-instead jump

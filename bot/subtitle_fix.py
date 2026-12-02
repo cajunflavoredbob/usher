@@ -8,12 +8,13 @@ Starting (`resolve_target`, `start_search`):
 - The title is resolved to its Radarr movie or Sonarr episode, which must have
   a file. Radarr, Sonarr and the subtitle service are each called under a
   time limit (CALL_DEADLINE_S). resolve_target turns every failure into a
-  SubtitleFixError, and start_search turns every failure into a StartOutcome
-  (it never raises).
-- The video's subtitles are read first: the count of its non-forced subtitles
-  in the language (separate or built in) is kept as the baseline. A title the
-  service does not know, or that has no language profile, is refused before
-  any search is sent (the client guards the profile too).
+  SubtitleFixError, and start_search turns a failure of its own into a
+  StartOutcome.
+- The video's subtitles are read first. A language the file already has (a
+  non-forced subtitle, separate or built in) is refused before anything is
+  sent: this fix is for a missing subtitle, and wrong subtitles are another
+  case. A title the service does not know, or that has no language profile,
+  is refused too (the client guards the profile as well).
 - One search for that language is then sent through the same client calls the
   Subtitle fetch uses (start_movie_search, start_episode_search). Whether the
   search landed is known only when the answer came back: a lost answer, a
@@ -24,17 +25,26 @@ Starting (`resolve_target`, `start_search`):
 Finishing (`poll_subtitle_searches`, every minute from the job queue):
 - The row lives in pending_subtitle_searches, so a restart resumes the poll.
 - A tick reads the video's subtitles. The search is done when the count of
-  non-forced subtitles in the language is above the baseline: the Progress
-  card is edited, a comment is added to the Seerr Ticket and the Reporter is
-  DMed "Did this resolve the problem?" with Ask the Admin.
+  non-forced subtitles in the language is above the baseline (0: the fix is
+  only started when the language is missing): the Progress card is edited, a
+  comment is added to the Seerr Ticket and the Reporter is DMed "Did this
+  resolve the problem?" with Ask the Admin (the Admin, as Reporter, gets no
+  Ask button).
+- A tick that finds the title gone from the subtitle service, or its file
+  gone or replaced (the row keeps the file's name and size from the start),
+  ends the search with a neutral message: the file changed, so the search
+  was stopped. The use is given back.
 - After SUBTITLE_FIX_TIMEOUT_MINUTES with nothing new, the search times out:
   the Reporter is told none was found, the daily-limit use is given back
   (the Admin's Fixes are never counted), and a comment goes on the Ticket.
-  When no check ever worked, the text says the check could not be made.
+  When the last read failed, the search waits one more tick
+  (SUBTITLE_GRACE_S) and, if the read still fails, says the check could not
+  be made instead of "none was found".
 - A search is ended once (finish_subtitle_search is a compare-and-set), so a
-  slow tick that overlaps the next one cannot notify twice. A failed read, a
-  client closed by a settings reload mid-call, or a missing client leaves the
-  row for the next tick. Text a Reporter sees never names the services."""
+  slow tick that overlaps the next one cannot notify twice. Before the
+  deadline, a failed read, a client closed by a settings reload mid-call, or
+  a missing client leaves the row for the next tick. Text a Reporter sees
+  never names the services."""
 from __future__ import annotations
 
 import asyncio
@@ -49,10 +59,11 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 
 from bazarr import TitleNotSearchableError
-from fix_kinds import OUTCOME_COMPLETE, OUTCOME_TIMEOUT
+from fix_kinds import OUTCOME_COMPLETE, OUTCOME_FAILED, OUTCOME_TIMEOUT
 from http_util import APIError, user_friendly_message
 
-from bot.callback_prefixes import ASK_ADMIN, RESOLVE
+from bot.ask_admin import ask_admin_button
+from bot.callback_prefixes import RESOLVE
 from bot.shared import record_btn
 # The Subtitle fetch's time-limited call helpers and the "service did not
 # answer" signal are reused so both jobs treat an outage the same way.
@@ -63,6 +74,10 @@ logger = logging.getLogger("usher")
 
 SUBTITLE_POLL_INTERVAL_S = 60
 SUBTITLE_FIX_TIMEOUT_MINUTES = 30
+# After the deadline a search whose read failed waits this long for one more
+# tick before it gives up.
+SUBTITLE_GRACE_S = SUBTITLE_POLL_INTERVAL_S
+ASK_LABEL = "🙋 Ask the Admin"
 
 STARTED = "started"
 MAYBE = "maybe"
@@ -94,8 +109,9 @@ class SubtitleTarget:
 @dataclass(frozen=True)
 class StartOutcome:
     """How starting a search went: STARTED (queued), MAYBE (the send may
-    have landed) or FAILED (nothing was sent). `baseline` is the count of
-    non-forced subtitles in the language before the search."""
+    have landed) or FAILED (nothing was queued). `baseline` is the count of
+    non-forced subtitles in the language before the search (0 for a search
+    that was sent: a language the file has is refused)."""
     status: str
     message: str = ""
     baseline: int = 0
@@ -145,20 +161,50 @@ async def resolve_target(bot_data: dict, media: dict, season: Optional[int],
         raise SubtitleFixError(user_friendly_message(exc)) from exc
 
 
-async def read_subtitles(bazarr, target: SubtitleTarget):
-    """The subtitle service's row for the target (a TitleSubtitles), or None
-    when it does not know the title. Time-limited; _BazarrDown when the
-    service did not answer."""
-    if target.item_kind == "movie":
-        rows = await _bz(bazarr.get_movie_subtitles([target.item_id]))
+async def read_subtitles(bazarr, item_kind: str, item_id: int):
+    """The subtitle service's row for a movie or episode (a TitleSubtitles),
+    or None when it does not know the title. Time-limited; _BazarrDown when
+    the service did not answer."""
+    if item_kind == "movie":
+        rows = await _bz(bazarr.get_movie_subtitles([item_id]))
     else:
-        rows = await _bz(bazarr.get_episode_subtitles([target.item_id]))
+        rows = await _bz(bazarr.get_episode_subtitles([item_id]))
     return rows[0] if rows else None
 
 
+async def read_file_marker(bot_data: dict, item_kind: str,
+                           item_id: int) -> Optional[str]:
+    """"name|size" of the video's file now on disk, None when it has none.
+    Time-limited. Raises when it cannot be read (no client, or any error)."""
+    if item_kind == "movie":
+        info = await _other(bot_data["radarr"].movie_new_file(item_id))
+    else:
+        _season, info = await _other(
+            bot_data["sonarr"].episode_new_file(item_id))
+    return None if info is None else f"{info[0]}|{info[1]}"
+
+
+async def language_on_file(bot_data: dict, media: dict, season: Optional[int],
+                           episode: Optional[int], language: str) -> bool:
+    """True when the title's file already has a non-forced subtitle in
+    `language`. False when that cannot be read: the search then checks again
+    before it sends anything."""
+    bazarr = bot_data.get("bazarr")
+    if bazarr is None:
+        return False
+    try:
+        target = await resolve_target(bot_data, media, season, episode)
+        row = await read_subtitles(bazarr, target.item_kind, target.item_id)
+    except Exception:
+        logger.info("Subtitle fix: could not read the languages on the file",
+                    exc_info=True)
+        return False
+    return row is not None and _count(row.subtitles, language) > 0
+
+
 async def language_names(bazarr) -> Optional[dict[str, str]]:
-    """{code2: name} for the languages the service has enabled; None when it
-    cannot be read in time."""
+    """{code2: name} for the languages the service has enabled; None when
+    there is no client, the read fails, or it runs past the time limit."""
     try:
         enabled = await asyncio.wait_for(_enabled_languages(bazarr),
                                          CALL_DEADLINE_S)
@@ -168,14 +214,17 @@ async def language_names(bazarr) -> Optional[dict[str, str]]:
 
 
 async def start_search(bot_data: dict, target: SubtitleTarget,
-                       language: str) -> StartOutcome:
-    """Send one search for `language` for the target. Never raises: see the
-    module docstring for what FAILED and MAYBE mean."""
+                       language: str,
+                       language_name: Optional[str] = None) -> StartOutcome:
+    """Send one search for `language` for the target. A failure comes back as
+    a StartOutcome (see the module docstring for what FAILED and MAYBE
+    mean); nothing is raised."""
     bazarr = bot_data.get("bazarr")
     if bazarr is None:
         return StartOutcome(FAILED, "Subtitles aren't set up right now.")
     try:
-        row = await read_subtitles(bazarr, target)
+        row = await read_subtitles(bazarr, target.item_kind, target.item_id)
+        baseline = _count(row.subtitles, language) if row is not None else 0
     except _BazarrDown:
         return StartOutcome(FAILED, _UNREACHABLE)
     except Exception as exc:
@@ -184,7 +233,8 @@ async def start_search(bot_data: dict, target: SubtitleTarget,
         return StartOutcome(FAILED, user_friendly_message(exc))
     if row is None:
         return StartOutcome(FAILED, _NOT_SET_UP)
-    baseline = _count(row.subtitles, language)
+    if baseline > 0:
+        return StartOutcome(FAILED, already_has_text(language_name or language))
     try:
         if target.item_kind == "movie":
             if row.profile_id is None:
@@ -213,6 +263,12 @@ async def start_search(bot_data: dict, target: SubtitleTarget,
                        "treating it as maybe sent", exc_info=True)
         return StartOutcome(MAYBE, _UNCONFIRMED, baseline)
     return StartOutcome(STARTED, "", baseline)
+
+
+def already_has_text(name: str) -> str:
+    """What a Reporter reads when the file already has the language."""
+    return (f"The file already has {name} subtitles. If they are wrong or out "
+            "of sync, tap Report to Admin and the Admin will look at it.")
 
 
 _UNREACHABLE = ("I couldn't reach the subtitle service just now, so nothing "
@@ -273,11 +329,6 @@ async def _comment(ctx, search, text: str) -> None:
                          search.ticket_id)
 
 
-def _ask_button(ticket_id: int) -> InlineKeyboardButton:
-    return InlineKeyboardButton("🙋 Ask the Admin",
-                                callback_data=f"{ASK_ADMIN}:{ticket_id}")
-
-
 async def _send(ctx, search, lines: list[str],
                 keyboard: list[list[InlineKeyboardButton]]) -> None:
     try:
@@ -295,10 +346,10 @@ async def _finish_found(ctx, search) -> None:
             search.id, OUTCOME_COMPLETE):
         return
     name = html.escape(search.language_name)
-    await _paint_card(ctx, search, f"🎉 Found a {name} subtitle.")
+    await _paint_card(ctx, search, f"🎉 Found {name} subtitles.")
     await _comment(ctx, search, (
-        f"Subtitle fix requested by reporter: a {search.language_name} "
-        "subtitle was found and added. The video was not touched."))
+        f"Subtitle fix requested by reporter: {search.language_name} "
+        "subtitles were found and added. The video was not touched."))
     keyboard = [[
         InlineKeyboardButton(
             "✅ Yes, close it", callback_data=f"{RESOLVE}:{search.ticket_id}:yes"),
@@ -306,35 +357,24 @@ async def _finish_found(ctx, search) -> None:
             "💬 No, add a comment",
             callback_data=f"{RESOLVE}:{search.ticket_id}:no")]]
     if search.user_id != ctx.bot_data.get("admin_id"):
-        keyboard.append([_ask_button(search.ticket_id)])
+        keyboard.append([ask_admin_button(search.ticket_id, ASK_LABEL)])
     await _send(ctx, search, [
         f"🎉 Subtitle fix complete: <b>{html.escape(search.label)}</b> now "
-        f"has a {name} subtitle.",
+        f"has {name} subtitles.",
         *_ticket_line(search), "",
         "Did this resolve the problem?"], keyboard)
 
 
-async def _finish_timeout(ctx, search) -> None:
+async def _finish_unfound(ctx, search, outcome: str, card: str, head: str,
+                          note: str) -> None:
+    """End a search that found nothing (timeout, or the file changed): the
+    use is given back to a Reporter, the card, the Ticket and the Reporter's
+    DM say `card`, `note` and `head`."""
     admin_id = ctx.bot_data.get("admin_id")
     refund = search.user_id != admin_id
     if not await ctx.bot_data["store"].finish_subtitle_search(
-            search.id, OUTCOME_TIMEOUT, refund=refund):
+            search.id, outcome, refund=refund):
         return
-    name = html.escape(search.language_name)
-    window = timeout_minutes_text()
-    label = html.escape(search.label)
-    if search.read_ok:
-        card = f"⏱️ No {name} subtitle was found after {window}."
-        head = f"⏱️ No {name} subtitle was found for <b>{label}</b> after {window}."
-        note = (f"Subtitle fix requested by reporter: no "
-                f"{search.language_name} subtitle was found within {window}.")
-    else:
-        card = f"⏱️ Couldn't check for a {name} subtitle in {window}."
-        head = (f"⏱️ Couldn't check whether a {name} subtitle turned up for "
-                f"<b>{label}</b> in {window}.")
-        note = (f"Subtitle fix requested by reporter: no "
-                f"{search.language_name} subtitle was confirmed within "
-                f"{window} (the check itself could not be made).")
     await _paint_card(ctx, search, card)
     await _comment(ctx, search, note)
     settings = ctx.bot_data["settings_store"].settings
@@ -348,32 +388,81 @@ async def _finish_timeout(ctx, search) -> None:
         "💬 Add a comment",
         callback_data=f"{RESOLVE}:{search.ticket_id}:no")]]
     if search.user_id != admin_id:
-        keyboard.append([_ask_button(search.ticket_id)])
+        keyboard.append([ask_admin_button(search.ticket_id, ASK_LABEL)])
     await _send(ctx, search, lines, keyboard)
 
 
-def _timed_out(search) -> bool:
-    """True when the row's deadline passed. A deadline that cannot be read
-    counts as passed: it is the only time bound, and a row without one would
-    be polled for ever."""
+async def _finish_timeout(ctx, search, checked: bool) -> None:
+    """The deadline passed. `checked` is True when the last read worked; when
+    it did not, the text says the check could not be made."""
+    name = html.escape(search.language_name)
+    window = timeout_minutes_text()
+    label = html.escape(search.label)
+    if checked:
+        card = f"⏱️ No {name} subtitle was found after {window}."
+        head = f"⏱️ No {name} subtitle was found for <b>{label}</b> after {window}."
+        note = (f"Subtitle fix requested by reporter: no "
+                f"{search.language_name} subtitle was found within {window}.")
+    else:
+        card = f"⏱️ Couldn't check for {name} subtitles in {window}."
+        head = (f"⏱️ Couldn't check whether {name} subtitles turned up for "
+                f"<b>{label}</b> in {window}.")
+        note = (f"Subtitle fix requested by reporter: no "
+                f"{search.language_name} subtitle was confirmed within "
+                f"{window} (the check itself could not be made).")
+    await _finish_unfound(ctx, search, OUTCOME_TIMEOUT, card, head, note)
+
+
+async def _finish_file_changed(ctx, search) -> None:
+    """The title's file is gone or was replaced: the baseline no longer
+    describes it, so the search stops without a verdict."""
+    label = html.escape(search.label)
+    await _finish_unfound(
+        ctx, search, OUTCOME_FAILED,
+        "⏹️ The file changed, so the search was stopped.",
+        f"⏹️ The file for <b>{label}</b> changed, so the search was stopped.",
+        "Subtitle fix requested by reporter: the video's file changed, so "
+        "the subtitle search was stopped.")
+
+
+def _seconds_past_deadline(search) -> float:
+    """Seconds since the row's deadline (negative before it). A deadline that
+    cannot be read counts as long passed: it is the only time bound, and a
+    row without one would be polled for ever."""
     try:
         deadline = datetime.fromisoformat(
             search.timeout_at.replace(" ", "T")).replace(tzinfo=timezone.utc)
     except Exception:
         logger.exception("timeout parse failed for subtitle search %d; "
                          "treating it as timed out", search.id)
-        return True
-    return datetime.now(timezone.utc) >= deadline
+        return float("inf")
+    return (datetime.now(timezone.utc) - deadline).total_seconds()
+
+
+async def _file_changed(ctx, search) -> bool:
+    """True when the video's file is gone or is not the one the search
+    started on. A check that cannot be made, or a row that never read the
+    file, is not a change."""
+    try:
+        marker = await read_file_marker(ctx.bot_data, search.item_kind,
+                                        search.item_id)
+    except Exception:
+        logger.debug("subtitle search %d: the file check failed", search.id,
+                     exc_info=True)
+        return False
+    return marker is None or (bool(search.file_marker)
+                              and marker != search.file_marker)
 
 
 async def _tick_one(ctx, search) -> None:
-    store = ctx.bot_data["store"]
-    found = False
     bazarr = ctx.bot_data.get("bazarr")
+    row = None
+    read_ok = False
     if bazarr is not None:
-        target = SubtitleTarget(search.item_kind, search.item_id)
         try:
-            row = await read_subtitles(bazarr, target)
+            row = await read_subtitles(bazarr, search.item_kind,
+                                       search.item_id)
+            read_ok = True
         except _BazarrDown:
             logger.debug("subtitle search %d: the check got no answer",
                          search.id)
@@ -382,20 +471,15 @@ async def _tick_one(ctx, search) -> None:
             # the next tick uses the new one.
             logger.warning("subtitle search %d: the check failed",
                            search.id, exc_info=True)
-        else:
-            if not search.read_ok:
-                try:
-                    await store.mark_subtitle_search_read(search.id)
-                    search.read_ok = 1
-                except Exception:
-                    logger.exception("couldn't mark search %d as read",
-                                     search.id)
-            found = row is not None and _count(
-                row.subtitles, search.language) > search.baseline
-    if found:
+    if read_ok and (row is None or await _file_changed(ctx, search)):
+        await _finish_file_changed(ctx, search)
+        return
+    if read_ok and _count(row.subtitles, search.language) > search.baseline:
         await _finish_found(ctx, search)
-    elif _timed_out(search):
-        await _finish_timeout(ctx, search)
+        return
+    late = _seconds_past_deadline(search)
+    if late >= 0 and (read_ok or late >= SUBTITLE_GRACE_S):
+        await _finish_timeout(ctx, search, read_ok)
 
 
 async def poll_subtitle_searches(ctx: ContextTypes.DEFAULT_TYPE) -> None:
