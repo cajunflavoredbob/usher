@@ -91,8 +91,10 @@ async def is_subtitle_ticket(ctx, ticket_id: int,
     the Mark Failed button do not apply. It is one when its Seerr issue type
     is Subtitles (pass issue_type when the issue is already fetched, else it is
     read here) or when a subtitle fix row is filed for it (the daily prune
-    drops finished rows after 7 days, the issue type stays). A store or Seerr
-    error gives False (the release wording), never an exception."""
+    drops finished rows after 7 days, the issue type stays). An error reading
+    the issue type is logged and the fix-row lookup decides; an error in that
+    lookup gives False (the release wording) unless the issue type is already
+    Subtitles. It never raises."""
     if issue_type is None:
         try:
             issue_type = (await ctx.bot_data["seerr"].get_issue(ticket_id)).issue_type
