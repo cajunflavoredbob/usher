@@ -85,6 +85,29 @@ def _format(row: dict, stream: dict) -> list[str]:
     return parts
 
 
+async def last_play(client, *, plex_username, email, rating_key,
+                    media_type, season, episode) -> Optional[tuple[dict, dict]]:
+    """The Reporter's most recent play of a title as (history row, stream
+    data), or None when the Reporter has no Tautulli user or no matching play.
+    Tautulli errors are raised. The Admin's playback lines and the Reporter's
+    transcode tip both read it, so they agree on which play is the last one."""
+    user = await find_user_by_plex_username(client, plex_username)
+    user = user or await find_user_for_share(client, email, plex_username)
+    if not user or user.get("user_id") is None:
+        return None
+    key = ("rating_key" if media_type == "movie"
+           else "grandparent_rating_key")
+    rows = await client.get_history(
+        user_id=user["user_id"], order_column="date", order_dir="desc",
+        length=1 if media_type == "movie" else _HISTORY_ROWS,
+        **{key: rating_key})
+    row = _pick_row(rows, media_type, season, episode)
+    if row is None:
+        return None
+    stream = await client.get_stream_data(row["row_id"])
+    return row, stream if isinstance(stream, dict) else {}
+
+
 async def _playback_lines(bot_data, issue) -> list[str]:
     """HTML lines describing the Reporter's last play of the Ticket's
     title, or [] when anything is missing or fails. `issue` is a Seerr
@@ -94,27 +117,13 @@ async def _playback_lines(bot_data, issue) -> list[str]:
     if client is None or not rating_key:
         return []
     try:
-        user = await find_user_by_plex_username(
-            client, getattr(issue, "created_by_plex_username", None))
-        user = user or await find_user_for_share(
-            client, getattr(issue, "created_by_email", None),
-            getattr(issue, "created_by_plex_username", None))
-        if not user or user.get("user_id") is None:
-            return []
-        media_type = getattr(issue, "media_type", "")
-        season = getattr(issue, "problem_season", None)
-        episode = getattr(issue, "problem_episode", None)
-        key = ("rating_key" if media_type == "movie"
-               else "grandparent_rating_key")
-        rows = await client.get_history(
-            user_id=user["user_id"], order_column="date", order_dir="desc",
-            length=1 if media_type == "movie" else _HISTORY_ROWS,
-            **{key: rating_key})
-        row = _pick_row(rows, media_type, season, episode)
-        if row is None:
-            return []
-        stream = await client.get_stream_data(row["row_id"])
-        return _format(row, stream if isinstance(stream, dict) else {})
+        play = await last_play(
+            client, plex_username=getattr(issue, "created_by_plex_username", None),
+            email=getattr(issue, "created_by_email", None),
+            rating_key=rating_key, media_type=getattr(issue, "media_type", ""),
+            season=getattr(issue, "problem_season", None),
+            episode=getattr(issue, "problem_episode", None))
+        return _format(*play) if play else []
     except Exception:
         logger.debug("Tautulli playback lookup failed", exc_info=True)
         return []

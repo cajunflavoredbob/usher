@@ -102,6 +102,7 @@ from bot.shared import (
     timeout_is_live,
 )
 from bot.plex_wait import PlexTarget, read_plex_target
+from bot.transcode_tip import transcode_tip
 from bot.subtitle_fix import (CHOICE_NONE, CHOICE_SYNC, CHOICE_WRONG,
                               FIX_KIND_FOR_CHOICE, NOT_FOLLOWED_LINE,
                               PICKER_QUESTION, Refusal, language_buttons,
@@ -834,6 +835,22 @@ async def ticket_pick_type(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> in
     return DESCRIPTION
 
 
+async def _reporter_tip(ctx, tg_id: int, media: dict,
+                        episode: Optional[int]) -> str:
+    """The transcode tip plus a blank line, or "" when there is no tip. The
+    offer is for one episode or a movie. Never raises."""
+    try:
+        link = await ctx.bot_data["store"].get(tg_id)
+    except Exception:
+        logger.warning("couldn't read the Link for the transcode tip",
+                       exc_info=True)
+        return ""
+    tip = await transcode_tip(
+        ctx.bot_data, plex_username=link.plex_username if link else None,
+        media=media, season=ctx.user_data.get("season"), episode=episode)
+    return f"{tip}\n\n" if tip else ""
+
+
 async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if _replaced(update, ctx):
         # The draft is another chat's report: its title must not get this
@@ -898,9 +915,11 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
             ctx.user_data.get("season") if is_tv else None,
             episode if is_tv else None,
         )
+    tip = await _reporter_tip(ctx, tg_id, media, episode)
     if (issue_type == ISSUE_TYPE_SUBTITLES
             and ctx.bot_data.get("bazarr") is not None):
-        return await _offer_subtitle_fix(update, ctx, recent, remaining_msg)
+        return await _offer_subtitle_fix(update, ctx, recent, remaining_msg,
+                                         tip)
     skips_release = _auto_fix_skips_release(issue_type)
     version = _current_version(ctx)
     report_btn = InlineKeyboardButton(
@@ -914,7 +933,7 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
                 callback_data=f"{TICKET_AUTOFIX_OFFER}:{version}:yes"),
         ]]
         question = (
-            f"{_retry_warning(recent, skips_release=skips_release)}\n\n"
+            f"{tip}{_retry_warning(recent, skips_release=skips_release)}\n\n"
             f"Try auto-fix anyway? This will {_auto_fix_effect(skips_release)}."
         )
     else:
@@ -924,7 +943,7 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
                 callback_data=f"{TICKET_AUTOFIX_OFFER}:{version}:yes"),
             report_btn,
         ]]
-        question = f"Try to auto-fix? This will {_auto_fix_effect(skips_release)}."
+        question = f"{tip}Try to auto-fix? This will {_auto_fix_effect(skips_release)}."
     sent = await update.effective_message.reply_text(
         f"{question}{remaining_msg}",
         reply_markup=InlineKeyboardMarkup(rows),
@@ -1081,10 +1100,11 @@ _SUBMIT_TEXT = {
 
 
 async def _offer_subtitle_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
-                              recent, remaining_msg: str) -> int:
+                              recent, remaining_msg: str, tip: str = "") -> int:
     """The choice that replaces the delete-and-search offer on a Subtitles
     Ticket: No subtitles, Wrong subtitles, Out of sync, Report to Admin. A Fix
-    that ran on the title recently is named above the question."""
+    that ran on the title recently is named above the question, and the
+    transcode tip (when there is one) starts the message."""
     version = _current_version(ctx)
 
     def btn(text: str, choice: str) -> InlineKeyboardButton:
@@ -1096,7 +1116,7 @@ async def _offer_subtitle_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             [btn("📨 Report to Admin", "no")]]
     warning = f"{_retry_warning(recent)}\n\n" if recent else ""
     sent = await update.effective_message.reply_text(
-        f"{warning}What's wrong with the subtitles? I'll fix it without "
+        f"{tip}{warning}What's wrong with the subtitles? I'll fix it without "
         f"touching the video.{remaining_msg}",
         reply_markup=InlineKeyboardMarkup(rows))
     record_btn(ctx.application, update.effective_user.id, sent)

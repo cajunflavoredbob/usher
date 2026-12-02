@@ -740,6 +740,16 @@ class SeerrClient:
             [{**d, "mediaType": endpoint}], 1)
         return parsed[0] if parsed else None
 
+    async def get_media_rating_key(self, media_type: str,
+                                   tmdb_id: int) -> Optional[str]:
+        """Plex's rating key for a title (Seerr's `mediaInfo.ratingKey`), or
+        None until the title is in Plex. Admin key."""
+        endpoint = "movie" if media_type == "movie" else "tv"
+        r = await execute(self._client, "GET", f"/{endpoint}/{tmdb_id}", service=_SERVICE)
+        d = _json_or_raise(r, what="media rating key")
+        key = (d.get("mediaInfo") or {}).get("ratingKey")
+        return str(key) if key not in (None, "") else None
+
     async def get_media_url(self, media_type: str, tmdb_id: int) -> Optional[str]:
         """Seerr's `mediaInfo.mediaUrl` (the Plex web link) for a title, or
         None until the title is in Plex. Admin key; the availability webhook
