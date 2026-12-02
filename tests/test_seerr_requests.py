@@ -501,3 +501,18 @@ def test_parse_request_item_keeps_is4k():
     base = {"id": 5, "status": 1, "media": {"mediaType": "movie", "tmdbId": 550}}
     assert SeerrClient._parse_request_item({**base, "is4k": True}).is4k is True
     assert SeerrClient._parse_request_item(base).is4k is False
+
+
+async def test_list_requests_sends_skip_only_when_given(monkeypatch):
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(dict(request.url.params))
+        return httpx.Response(200, json={"results": []})
+
+    client = _client(monkeypatch, handler)
+    await client.list_requests(skip=100)
+    await client.list_requests()
+    assert seen[0]["skip"] == "100"
+    assert "skip" not in seen[1]
+    await client.close()

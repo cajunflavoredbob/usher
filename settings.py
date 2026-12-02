@@ -87,10 +87,9 @@ class Settings:
     radarr_api_key: str = ""
     sonarr_url: str = ""
     sonarr_api_key: str = ""
-    # Bazarr (optional): subtitles. Later tickets read these two: fetch_subtitles
-    # will turn on the fetch-ahead for tracked titles (on by default once
-    # Bazarr is set); searches_per_pass will cap how many searches one pass
-    # asks Bazarr for.
+    # Bazarr (optional): subtitles. fetch_subtitles turns on the Subtitle
+    # fetch job (on by default once Bazarr is set); searches_per_pass caps how
+    # many searches one fetch pass asks Bazarr for.
     bazarr_url: str = ""
     bazarr_api_key: str = ""
     bazarr_fetch_subtitles: bool = True

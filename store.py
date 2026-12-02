@@ -666,6 +666,25 @@ class UserStore:
                 )
                 """
             )
+            # Subtitle fetch attempts: one row per movie or episode (kind
+            # "movie" or "episode", item_id = Radarr movie id or Sonarr
+            # episode id) and language. file_id is the file the tries were
+            # made against, tries how many searches were started, last_tried
+            # the epoch seconds of the latest. Not tied to a user: a row says
+            # what was asked of Bazarr for a file, whoever wanted it.
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS subtitle_attempts (
+                    kind TEXT NOT NULL,
+                    item_id INTEGER NOT NULL,
+                    language TEXT NOT NULL,
+                    file_id INTEGER NOT NULL DEFAULT 0,
+                    tries INTEGER NOT NULL DEFAULT 0,
+                    last_tried INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (kind, item_id, language)
+                )
+                """
+            )
             c.execute(
                 """
                 CREATE INDEX IF NOT EXISTS idx_watch_media
@@ -1757,6 +1776,85 @@ class UserStore:
                 return [r[0] for r in c.execute(
                     "SELECT DISTINCT code2 FROM subtitle_languages "
                     "ORDER BY code2").fetchall()]
+        return await self._run(_do)
+
+    async def list_subtitle_languages_by_user(self) -> dict[int, list[str]]:
+        """{telegram_id: chosen languages} for every Linked user with at
+        least one. A row whose user has no mapping row is left out."""
+        def _do() -> dict[int, list[str]]:
+            out: dict[int, list[str]] = {}
+            with self._conn() as c:
+                for tid, code in c.execute(
+                        "SELECT s.telegram_id, s.code2 FROM subtitle_languages s "
+                        "JOIN user_mapping m ON m.telegram_id = s.telegram_id "
+                        "ORDER BY s.rowid").fetchall():
+                    out.setdefault(tid, []).append(code)
+            return out
+        return await self._run(_do)
+
+    async def get_subtitle_attempts(
+            self, kind: str, item_ids: list[int]
+    ) -> dict[tuple[int, str], tuple[int, int, int]]:
+        """{(item_id, language): (file_id, tries, last_tried)} for the given
+        movies or episodes."""
+        def _do() -> dict:
+            out: dict = {}
+            with self._conn() as c:
+                for i in range(0, len(item_ids), 500):
+                    chunk = item_ids[i:i + 500]
+                    marks = ",".join("?" * len(chunk))
+                    for row in c.execute(
+                            "SELECT item_id, language, file_id, tries, "
+                            "last_tried FROM subtitle_attempts "
+                            f"WHERE kind = ? AND item_id IN ({marks})",
+                            (kind, *chunk)).fetchall():
+                        out[(row[0], row[1])] = (row[2], row[3], row[4])
+            return out
+        return await self._run(_do)
+
+    async def record_subtitle_attempt(self, kind: str, item_id: int,
+                                      language: str, file_id: int,
+                                      now: int) -> int:
+        """Count one search started for this file and language, and return
+        the tries so far. A different file id than the row holds starts the
+        count again at 1."""
+        def _do() -> int:
+            with self._conn() as c:
+                c.execute(
+                    "INSERT INTO subtitle_attempts "
+                    "(kind, item_id, language, file_id, tries, last_tried) "
+                    "VALUES (?, ?, ?, ?, 1, ?) "
+                    "ON CONFLICT(kind, item_id, language) DO UPDATE SET "
+                    "tries = CASE WHEN file_id = excluded.file_id "
+                    "THEN tries + 1 ELSE 1 END, "
+                    "file_id = excluded.file_id, "
+                    "last_tried = excluded.last_tried",
+                    (kind, item_id, language, file_id, now))
+                return c.execute(
+                    "SELECT tries FROM subtitle_attempts WHERE kind = ? "
+                    "AND item_id = ? AND language = ?",
+                    (kind, item_id, language)).fetchone()[0]
+        return await self._run(_do)
+
+    async def clear_subtitle_attempts(self, kind: str, item_id: int,
+                                      languages: list[str]) -> None:
+        def _do() -> None:
+            with self._conn() as c:
+                c.executemany(
+                    "DELETE FROM subtitle_attempts WHERE kind = ? "
+                    "AND item_id = ? AND language = ?",
+                    [(kind, item_id, lang) for lang in languages])
+        await self._run(_do)
+
+    async def list_recent_new_content(self, limit: int) -> list[tuple]:
+        """The newest new-content rows, newest first:
+        [(media_type, tmdb_id, season, episode)]."""
+        def _do() -> list[tuple]:
+            with self._conn() as c:
+                return c.execute(
+                    "SELECT media_type, tmdb_id, season, episode "
+                    "FROM new_content ORDER BY id DESC LIMIT ?",
+                    (limit,)).fetchall()
         return await self._run(_do)
 
     @staticmethod

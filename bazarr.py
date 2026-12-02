@@ -1,16 +1,22 @@
-"""Async Bazarr API client (the reads the connection Test needs).
+"""Async Bazarr API client: the reads the connection Test needs, the reads of a
+title's subtitles and language profile, and the call that starts a one-language
+subtitle search.
 
 Bazarr takes its key in the `X-API-KEY` header and answers under `/api`. Its
 list endpoints wrap rows as `{"data": [...]}`; the languages and language
 profiles lists are bare arrays. Every shape here was read from Bazarr's source
 (commit bfe4593), not from a live Bazarr; see docs/agents/DECISIONS.md.
 
-This client only reads. It never writes Bazarr's settings.
+The only call here that changes anything in Bazarr is the search start
+(`start_episode_search`, `start_movie_search`), which queues a search inside
+Bazarr and answers at once whether or not the job later finds anything. It
+never writes Bazarr's settings or language profiles.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass, field
 from typing import Optional
 
 import httpx
@@ -25,6 +31,36 @@ _SERVICE = "Bazarr"
 # answer cannot spin forever (200 x 500 = 100,000 titles).
 _PAGE_SIZE = 500
 _MAX_PAGES = 200
+
+
+class TitleNotSearchableError(Exception):
+    """A search was refused before any call to Bazarr's search route: Bazarr
+    does not know the title, or the title has no language profile (Bazarr's
+    queued job would fail for it)."""
+
+
+@dataclass(frozen=True)
+class SubtitleInfo:
+    """One subtitle of a title: its language (Bazarr's code2), the forced and
+    hearing-impaired flags, and the path of the separate file (None when the
+    subtitle is built into the video)."""
+    code2: str
+    forced: bool = False
+    hi: bool = False
+    path: Optional[str] = None
+
+
+@dataclass
+class TitleSubtitles:
+    """What Bazarr holds for one episode or movie: `item_id` is the Sonarr
+    episode id or the Radarr movie id, `subtitles` are the subtitles it lists,
+    `missing` the subtitles it says the title's profile still lacks, and
+    `profile_id` the title's language profile (None for none; only movies
+    carry it, episodes are None)."""
+    item_id: int
+    subtitles: list[SubtitleInfo] = field(default_factory=list)
+    missing: list[SubtitleInfo] = field(default_factory=list)
+    profile_id: Optional[int] = None
 
 
 class BazarrClient:
@@ -116,6 +152,130 @@ class BazarrClient:
             "update_movies": bool(plex.get("update_movie_library")),
             "update_series": bool(plex.get("update_series_library")),
         }
+
+    async def _title_rows(self, path: str, id_param: str, id_key: str,
+                          ids: list[int], what: str) -> list[dict]:
+        """GET a list route filtered to `ids`, keeping only the rows whose
+        `id_key` is one asked for (a server that ignored the filter cannot
+        hand back other titles)."""
+        wanted = {int(i) for i in ids}
+        body = await self._get(path, what, params={id_param: sorted(wanted)})
+        return [row for row in _rows(body, what)
+                if isinstance(row, dict) and row.get(id_key) in wanted]
+
+    async def get_episode_subtitles(
+            self, episode_ids: list[int]) -> list[TitleSubtitles]:
+        """GET /episodes?episodeid[]=...: the subtitles and missing subtitles
+        of each given Sonarr episode id that Bazarr knows. An episode Bazarr
+        does not know is left out; an empty list of ids makes no call."""
+        if not episode_ids:
+            return []
+        rows = await self._title_rows("/episodes", "episodeid[]",
+                                      "sonarrEpisodeId", episode_ids,
+                                      "episode subtitles")
+        return [_title_subtitles(row, row["sonarrEpisodeId"]) for row in rows]
+
+    async def get_movie_subtitles(
+            self, radarr_ids: list[int]) -> list[TitleSubtitles]:
+        """GET /movies?radarrid[]=...: the subtitles, missing subtitles and
+        language profile of each given Radarr movie id that Bazarr knows."""
+        if not radarr_ids:
+            return []
+        rows = await self._title_rows("/movies", "radarrid[]", "radarrId",
+                                      radarr_ids, "movie subtitles")
+        return [_title_subtitles(row, row["radarrId"]) for row in rows]
+
+    async def get_series_profile(
+            self, series_id: int) -> tuple[bool, Optional[int]]:
+        """(known to Bazarr, language profile id) of a Sonarr series, from
+        GET /series?seriesid[]=. The profile id is None when the series has
+        none. The episodes route does not carry the profile id."""
+        rows = await self._title_rows("/series", "seriesid[]",
+                                      "sonarrSeriesId", [series_id],
+                                      "series profile")
+        if not rows:
+            return False, None
+        return True, _profile_id(rows[0])
+
+    async def get_movie_profile(
+            self, radarr_id: int) -> tuple[bool, Optional[int]]:
+        """(known to Bazarr, language profile id) of a Radarr movie, from
+        GET /movies?radarrid[]=."""
+        rows = await self._title_rows("/movies", "radarrid[]", "radarrId",
+                                      [radarr_id], "movie profile")
+        if not rows:
+            return False, None
+        return True, _profile_id(rows[0])
+
+    async def start_episode_search(self, series_id: int, episode_id: int,
+                                   language: str) -> None:
+        """Queue a search for one plain (not forced, not hearing-impaired)
+        subtitle language of an episode: PATCH /episodes/subtitles. Bazarr
+        answers 204 with no body whatever the job later finds, so this says
+        only that the search was queued. The series' profile is read first;
+        a series Bazarr does not know, or that has no profile, raises
+        TitleNotSearchableError before the PATCH is sent."""
+        _check_language(language)
+        known, profile = await self.get_series_profile(series_id)
+        if not known or profile is None:
+            raise TitleNotSearchableError(
+                "unknown to Bazarr" if not known else "no language profile")
+        await execute(self._client, "PATCH", "/episodes/subtitles",
+                      service=_SERVICE,
+                      params={"seriesid": series_id, "episodeid": episode_id,
+                              "language": language, "forced": "false",
+                              "hi": "false"})
+
+    async def start_movie_search(self, radarr_id: int, language: str) -> None:
+        """Queue a search for one plain subtitle language of a movie:
+        PATCH /movies/subtitles, with the same 204 and profile rules as
+        start_episode_search."""
+        _check_language(language)
+        known, profile = await self.get_movie_profile(radarr_id)
+        if not known or profile is None:
+            raise TitleNotSearchableError(
+                "unknown to Bazarr" if not known else "no language profile")
+        await execute(self._client, "PATCH", "/movies/subtitles",
+                      service=_SERVICE,
+                      params={"radarrid": radarr_id, "language": language,
+                              "forced": "false", "hi": "false"})
+
+
+def _check_language(language: str) -> None:
+    if not isinstance(language, str) or not (1 <= len(language) <= 16):
+        raise ValueError(f"not a subtitle language code: {language!r}")
+
+
+def _profile_id(row: dict) -> Optional[int]:
+    value = row.get("profileId")
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return None
+
+
+def _subtitle_info(row) -> Optional[SubtitleInfo]:
+    if not isinstance(row, dict):
+        return None
+    code2 = row.get("code2")
+    if not isinstance(code2, str) or not code2:
+        return None
+    path = row.get("path")
+    return SubtitleInfo(code2=code2, forced=bool(row.get("forced")),
+                        hi=bool(row.get("hi")),
+                        path=path if isinstance(path, str) and path else None)
+
+
+def _subtitle_list(rows) -> list[SubtitleInfo]:
+    if not isinstance(rows, list):
+        return []
+    return [i for i in map(_subtitle_info, rows) if i is not None]
+
+
+def _title_subtitles(row: dict, item_id: int) -> TitleSubtitles:
+    return TitleSubtitles(item_id=item_id,
+                          subtitles=_subtitle_list(row.get("subtitles")),
+                          missing=_subtitle_list(row.get("missing_subtitles")),
+                          profile_id=_profile_id(row))
 
 
 def _rows(body: dict, what: str) -> list:

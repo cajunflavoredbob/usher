@@ -112,6 +112,29 @@ class SonarrClient:
             ))
         return out
 
+    async def get_series_episodes(self, series_id: int) -> list[SonarrEpisode]:
+        """GET /episode?seriesId=: every episode of a series, all seasons.
+        A row that names another series is dropped, so a server that ignored
+        the filter cannot hand back other shows' episodes."""
+        r = await execute(self._client, "GET", "/episode", service=_SERVICE,
+                          params={"seriesId": series_id})
+        out: list[SonarrEpisode] = []
+        for e in json_or_raise(r, service=_SERVICE, what="episode list", expect=list):
+            if not isinstance(e, dict) or not isinstance(e.get("id"), int):
+                continue
+            if e.get("seriesId") not in (None, series_id):
+                continue
+            has_file = bool(e.get("hasFile"))
+            out.append(SonarrEpisode(
+                id=e["id"],
+                season=e.get("seasonNumber"),
+                episode=e.get("episodeNumber"),
+                title=e.get("title", "?"),
+                has_file=has_file,
+                episode_file_id=e.get("episodeFileId") if has_file else None,
+            ))
+        return out
+
     async def delete_episode_file(self, episode_file_id: int) -> None:
         await execute(self._client, "DELETE", f"/episodefile/{episode_file_id}",
                       service=_SERVICE)

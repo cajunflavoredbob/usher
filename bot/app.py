@@ -164,6 +164,7 @@ from bot.coming_week import coming_week_hub
 from bot.follows import follow_add, follow_del, follow_remove, follows_hub
 from bot.auto_follow import (AUTO_FOLLOW_FIRST_DELAY_S,
                              AUTO_FOLLOW_INTERVAL_S, auto_follow_job)
+from bot.subtitle_fetch import sync_subtitle_fetch_job
 from bot.new_content import (NEW_CONTENT_FIRST_DELAY_S, NEW_CONTENT_INTERVAL_S,
                              poll_new_content)
 from bot.subscriptions import (cmd_subscriptions, subscription_add,
@@ -395,6 +396,12 @@ def _build_clients_from_settings(app: Application) -> None:
         "yes" if plex_server else "no",
         len(allowlist),
     )
+    # The Subtitle fetch job runs only while Bazarr is set up and the switch
+    # is on; a settings change adds or removes it here.
+    try:
+        sync_subtitle_fetch_job(app)
+    except Exception:
+        logger.exception("Could not (un)schedule the subtitle fetch job")
 
 
 async def _check_connections(app: Application) -> dict[str, str]:

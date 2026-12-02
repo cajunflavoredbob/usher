@@ -969,17 +969,20 @@ class SeerrClient:
         take: int = 25,
         as_plex_token: Optional[str] = None,
         requested_by: Optional[int] = None,
+        skip: int = 0,
     ) -> tuple[list[RequestListItem], int]:
         """List requests. The admin-key client sees everyone's. With
         as_plex_token, Seerr narrows to that user's requests only when the
         user lacks MANAGE_REQUESTS and REQUEST_VIEW; a user holding either
         still gets everyone's, so pass requested_by (a Seerr user id) to
-        pin the list to one user. Returns (items, total) like list_issues --
+        pin the list to one user. `skip` is how many results to pass over (paging). Returns (items, total) like list_issues --
         total can exceed len(items) at `take`."""
         client = await self._client_for(as_plex_token)
         params: dict = {"filter": filter, "take": take, "sort": "added"}
         if requested_by is not None:
             params["requestedBy"] = requested_by
+        if skip:
+            params["skip"] = skip
         r = await execute(client, "GET", "/request", service=_SERVICE,
                           params=params)
         data = _json_or_raise(r, what="request list")

@@ -1,0 +1,433 @@
+"""The Subtitle fetch: Usher asks Bazarr ahead of time for the subtitle
+languages Linked users chose, on every Tracked title.
+
+One job, every 6 hours (plus a pass shortly after start), scheduled only while
+Bazarr is set up and "Fetch subtitles for tracked titles" is on (see
+sync_subtitle_fetch_job; a settings change adds or removes it).
+
+A pass:
+1. Reads each Linked user's Subtitle languages. With none, it makes no call.
+2. Builds the Tracked titles: Requests by the user in Seerr (any status),
+   Follows that are not removed, and Subscriptions, whatever the notice
+   settings. Per title it keeps the union of the languages wanted by every
+   user tracking it.
+3. Visits titles with a recent new-content record first, then the rest. A
+   title is resolved to its Radarr movie or Sonarr series; one that is not
+   there, or that Bazarr does not know, is skipped. A title with no Bazarr
+   language profile is skipped and counted. Usher never writes profiles.
+4. For each movie, and each episode with a file, a wanted language is missing
+   when it is neither a separate (not forced) subtitle nor a built-in one
+   (Bazarr lists both) and is not in the title's profile (Bazarr's own
+   searches cover profile languages). One search is started per missing
+   language, at most the per-pass cap in all.
+5. Bazarr's one-language search runs for unmonitored movies and episodes too
+   (its source applies no monitored check there), so unmonitored items are
+   not skipped.
+
+Attempts per (movie or episode, language) are stored: after the first search
+the next waits 1 day, then 3 days, then 7 days, then none. A language that is
+now present clears its row; a new file id starts the count again. A row names
+what was asked of Bazarr for a file, not who wanted it, so an Unlink leaves no
+user data in it.
+
+Every call in a pass has a time limit, and the whole pass has one. Bazarr not
+answering (a timeout, a connection or server error, a rejected key) ends the
+pass with one warning; the next pass starts normally. A failure reading one
+title from Radarr, Sonarr or Seerr skips that title; five titles in a row
+failing ends the pass."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import time
+from dataclasses import dataclass
+from typing import Optional
+
+from bazarr import TitleNotSearchableError
+from http_util import AmbiguousWriteError, APIError, TransientAPIError
+
+logger = logging.getLogger("usher")
+
+SUBTITLE_FETCH_INTERVAL_S = 6 * 3600
+SUBTITLE_FETCH_FIRST_DELAY_S = 180
+JOB_NAME = "subtitle_fetch"
+
+CALL_DEADLINE_S = 30.0       # every Bazarr, Radarr, Sonarr and Seerr call
+PASS_DEADLINE_S = 30 * 60    # the whole pass
+# Wait after the 1st, 2nd and 3rd search of one file and language; after the
+# 4th there is no retry.
+RETRY_AFTER_S = (1 * 86400, 3 * 86400, 7 * 86400)
+EPISODE_BATCH = 50
+REQUEST_PAGE = 100
+REQUEST_MAX_PAGES = 20
+NEW_CONTENT_READ = 500
+TITLE_FAILURES_MAX = 5
+
+
+class _BazarrDown(Exception):
+    """Bazarr did not answer in a usable way. `maybe_sent` is True for a write
+    whose outcome is unknown."""
+    def __init__(self, maybe_sent: bool = False):
+        super().__init__("no answer")
+        self.maybe_sent = maybe_sent
+
+
+class _PassEnd(Exception):
+    """The pass stops here (the per-pass cap was reached)."""
+
+
+@dataclass
+class PassResult:
+    searches: int = 0
+    titles: int = 0
+    no_profile: int = 0
+    unknown_to_bazarr: int = 0
+    failed_titles: int = 0
+    capped: bool = False
+    bazarr_down: bool = False
+
+
+async def _other(coro):
+    """A Radarr, Sonarr or Seerr call under the time limit."""
+    return await asyncio.wait_for(coro, CALL_DEADLINE_S)
+
+
+async def _bz(coro, *, write: bool = False):
+    """A Bazarr call under the time limit. Anything that says Bazarr is down
+    or unusable becomes _BazarrDown; other errors pass through."""
+    try:
+        return await asyncio.wait_for(coro, CALL_DEADLINE_S)
+    except asyncio.TimeoutError as exc:
+        raise _BazarrDown(maybe_sent=write) from exc
+    except AmbiguousWriteError as exc:
+        raise _BazarrDown(maybe_sent=True) from exc
+    except TransientAPIError as exc:
+        raise _BazarrDown() from exc
+    except APIError as exc:
+        if exc.status_code in (401, 403):
+            raise _BazarrDown() from exc
+        raise
+
+
+def _due(attempt: Optional[tuple], file_id: int, now: float) -> bool:
+    """True when a language may be searched now. attempt is (file_id, tries,
+    last_tried) or None."""
+    if attempt is None or attempt[0] != file_id:
+        return True
+    _, tries, last = attempt
+    if tries > len(RETRY_AFTER_S):
+        return False
+    return now - last >= RETRY_AFTER_S[max(tries, 1) - 1]
+
+
+class _Pass:
+    def __init__(self, app, bazarr, store, cap: int, now: float):
+        bd = app.bot_data
+        self.bazarr = bazarr
+        self.store = store
+        self.cap = cap
+        self.now = now
+        self.radarr = bd.get("radarr")
+        self.sonarr = bd.get("sonarr")
+        self.seerr = bd.get("seerr")
+        self.result = PassResult()
+        self._profiles: Optional[dict[int, set[str]]] = None
+
+    async def profile_languages(self, profile_id: int) -> Optional[set[str]]:
+        """The languages of one Bazarr language profile (lower case), or None
+        when Bazarr's profile list has no such profile."""
+        if self._profiles is None:
+            profiles: dict[int, set[str]] = {}
+            for p in await _bz(self.bazarr.get_language_profiles()):
+                if not isinstance(p, dict) or not isinstance(
+                        p.get("profileId"), int):
+                    continue
+                items = p.get("items")
+                profiles[p["profileId"]] = {
+                    str(i["language"]).lower()
+                    for i in (items if isinstance(items, list) else [])
+                    if isinstance(i, dict) and i.get("language")}
+            self._profiles = profiles
+        return self._profiles.get(profile_id)
+
+    async def search_missing(self, kind: str, item_id: int, file_id: int,
+                             wanted: set[str], subtitles: list,
+                             profile_langs: set[str], attempts: dict,
+                             start) -> bool:
+        """Start a search for each wanted language that is missing and due.
+        Returns False when the title cannot be searched (no profile, or
+        unknown to Bazarr), so the caller stops with it."""
+        present = {s.code2.lower() for s in subtitles if not s.forced}
+        now_present = [lang for lang in wanted
+                       if lang.lower() in present
+                       and (item_id, lang) in attempts]
+        if now_present:
+            await self.store.clear_subtitle_attempts(kind, item_id,
+                                                     now_present)
+        for lang in sorted(wanted):
+            low = lang.lower()
+            if low in present or low in profile_langs:
+                continue
+            if not _due(attempts.get((item_id, lang)), file_id, self.now):
+                continue
+            if self.result.searches >= self.cap:
+                self.result.capped = True
+                raise _PassEnd()
+            try:
+                await _bz(start(lang), write=True)
+            except TitleNotSearchableError as exc:
+                self._not_searchable(str(exc))
+                return False
+            except _BazarrDown as exc:
+                if exc.maybe_sent:
+                    await self.store.record_subtitle_attempt(
+                        kind, item_id, lang, file_id, int(self.now))
+                    self.result.searches += 1
+                raise
+            await self.store.record_subtitle_attempt(
+                kind, item_id, lang, file_id, int(self.now))
+            self.result.searches += 1
+        return True
+
+    def _not_searchable(self, why: str) -> None:
+        if why.startswith("unknown"):
+            self.result.unknown_to_bazarr += 1
+        else:
+            self.result.no_profile += 1
+
+    async def movie(self, tmdb_id: int, wanted: set[str]) -> None:
+        if self.radarr is None:
+            return
+        movie = await _other(self.radarr.get_movie_by_tmdb(tmdb_id))
+        if movie is None or not movie.has_file:
+            return
+        rows = await _bz(self.bazarr.get_movie_subtitles([movie.id]))
+        if not rows:
+            self.result.unknown_to_bazarr += 1
+            return
+        row = rows[0]
+        if row.profile_id is None:
+            self.result.no_profile += 1
+            return
+        profile_langs = await self.profile_languages(row.profile_id)
+        if profile_langs is None:
+            self.result.no_profile += 1
+            return
+        if not any(w.lower() not in profile_langs for w in wanted):
+            return
+        file_id = movie.movie_file_id or 0
+        attempts = await self.store.get_subtitle_attempts("movie", [movie.id])
+        await self.search_missing(
+            "movie", movie.id, file_id, wanted, row.subtitles, profile_langs,
+            attempts, lambda lang: self.bazarr.start_movie_search(
+                movie.id, lang))
+
+    async def show(self, tmdb_id: int, wanted: set[str], tvdb_hint: int,
+                   new_numbers: set) -> None:
+        if self.sonarr is None:
+            return
+        tvdb = tvdb_hint
+        if not tvdb and self.seerr is not None:
+            tvdb = (await _other(self.seerr.get_tv_seasons(tmdb_id)))[1]
+        if not tvdb:
+            return
+        series = await _other(self.sonarr.get_series_by_tvdb(tvdb))
+        if series is None:
+            return
+        known, profile_id = await _bz(self.bazarr.get_series_profile(series.id))
+        if not known:
+            self.result.unknown_to_bazarr += 1
+            return
+        if profile_id is None:
+            self.result.no_profile += 1
+            return
+        profile_langs = await self.profile_languages(profile_id)
+        if profile_langs is None:
+            self.result.no_profile += 1
+            return
+        if not any(w.lower() not in profile_langs for w in wanted):
+            return
+        episodes = [e for e in await _other(
+            self.sonarr.get_series_episodes(series.id)) if e.has_file]
+        episodes.sort(key=lambda e: (
+            (e.season, e.episode) not in new_numbers,
+            -(e.season or 0), -(e.episode or 0)))
+        for i in range(0, len(episodes), EPISODE_BATCH):
+            batch = episodes[i:i + EPISODE_BATCH]
+            ids = [e.id for e in batch]
+            by_id = {r.item_id: r for r in await _bz(
+                self.bazarr.get_episode_subtitles(ids))}
+            attempts = await self.store.get_subtitle_attempts("episode", ids)
+            for e in batch:
+                row = by_id.get(e.id)
+                if row is None:
+                    continue
+                ok = await self.search_missing(
+                    "episode", e.id, e.episode_file_id or 0, wanted,
+                    row.subtitles, profile_langs, attempts,
+                    lambda lang, e=e: self.bazarr.start_episode_search(
+                        series.id, e.id, lang))
+                if not ok:
+                    return
+
+
+async def _user_requests(seerr, seerr_id: int) -> list:
+    """A user's Seerr Requests, any status, paged. A page with nothing new
+    ends the paging (a server that ignores `skip` sends the same page), and
+    only requests that name this user are kept."""
+    seen: set[int] = set()
+    out: list = []
+    for page in range(REQUEST_MAX_PAGES):
+        items, _total = await _other(seerr.list_requests(
+            filter="all", take=REQUEST_PAGE, requested_by=seerr_id,
+            skip=page * REQUEST_PAGE))
+        fresh = [i for i in items if i.id not in seen]
+        if not fresh:
+            break
+        for i in fresh:
+            seen.add(i.id)
+            if i.requested_by_id == seerr_id:
+                out.append(i)
+        if len(items) < REQUEST_PAGE:
+            break
+    return out
+
+
+async def _tracked(store, seerr, by_user: dict[int, list[str]]):
+    """({(media_type, tmdb_id): wanted languages}, {tmdb_id: tvdb_id}) with
+    media_type "movie" or "tv". A source that fails for one user is logged
+    and skipped; the rest still count."""
+    tracked: dict[tuple[str, int], set[str]] = {}
+    tvdb: dict[int, int] = {}
+    seerr_ids = {t: s for t, s, _ in await store.list_linked_users()}
+
+    def add(media_type: str, tmdb_id, langs) -> None:
+        if media_type in ("movie", "tv") and isinstance(tmdb_id, int) \
+                and tmdb_id > 0:
+            tracked.setdefault((media_type, tmdb_id), set()).update(langs)
+
+    for telegram_id, langs in by_user.items():
+        try:
+            for tmdb_id, tvdb_id in await store.list_follow_ids(telegram_id):
+                add("tv", tmdb_id, langs)
+                if tvdb_id:
+                    tvdb[tmdb_id] = tvdb_id
+            for _sid, media_type, tmdb_id, _title in \
+                    await store.list_subscriptions(telegram_id):
+                add(media_type, tmdb_id, langs)
+        except Exception:
+            logger.warning("Subtitle fetch: could not read follows or "
+                           "subscriptions (telegram_id=%d)", telegram_id,
+                           exc_info=True)
+        seerr_id = seerr_ids.get(telegram_id)
+        if seerr is None or seerr_id is None:
+            continue
+        try:
+            for req in await _user_requests(seerr, seerr_id):
+                add(req.media_type, req.tmdb_id, langs)
+        except Exception:
+            logger.warning("Subtitle fetch: could not read Requests "
+                           "(telegram_id=%d)", telegram_id, exc_info=True)
+    return tracked, tvdb
+
+
+async def run_subtitle_fetch(app, now: Optional[float] = None) -> PassResult:
+    """One pass. Never raises for a failure of Bazarr, Radarr, Sonarr or
+    Seerr; the result says what happened."""
+    bd = app.bot_data
+    bazarr = bd.get("bazarr")
+    settings = bd["settings_store"].settings
+    result = PassResult()
+    if bazarr is None or not settings.bazarr_fetch_subtitles:
+        return result
+    store = bd["store"]
+    by_user = await store.list_subtitle_languages_by_user()
+    if not by_user:
+        return result
+    cap = max(1, int(settings.bazarr_searches_per_pass))
+    run = _Pass(app, bazarr, store, cap,
+                time.time() if now is None else now)
+    run.result = result
+    try:
+        async with asyncio.timeout(PASS_DEADLINE_S):
+            tracked, tvdb = await _tracked(store, run.seerr, by_user)
+            recent = await store.list_recent_new_content(NEW_CONTENT_READ)
+            rank: dict[tuple[str, int], int] = {}
+            new_numbers: dict[int, set] = {}
+            for n, (media_type, tmdb_id, season, episode) in enumerate(recent):
+                key = ("movie" if media_type == "movie" else "tv", tmdb_id)
+                rank.setdefault(key, n)
+                if media_type == "episode":
+                    new_numbers.setdefault(tmdb_id, set()).add(
+                        (season, episode))
+            order = sorted(tracked, key=lambda k: (
+                rank.get(k, math.inf), k[0], k[1]))
+            consecutive_failures = 0
+            for media_type, tmdb_id in order:
+                result.titles += 1
+                try:
+                    if media_type == "movie":
+                        await run.movie(tmdb_id, tracked[(media_type, tmdb_id)])
+                    else:
+                        await run.show(
+                            tmdb_id, tracked[(media_type, tmdb_id)],
+                            tvdb.get(tmdb_id, 0),
+                            new_numbers.get(tmdb_id, set()))
+                    consecutive_failures = 0
+                except (_BazarrDown, _PassEnd):
+                    raise
+                except Exception:
+                    result.failed_titles += 1
+                    consecutive_failures += 1
+                    logger.warning("Subtitle fetch: a %s could not be "
+                                   "read (tmdb=%d)", media_type, tmdb_id,
+                                   exc_info=True)
+                    if consecutive_failures >= TITLE_FAILURES_MAX:
+                        logger.warning("Subtitle fetch: %d titles in a row "
+                                       "failed; ending this pass",
+                                       consecutive_failures)
+                        break
+    except _BazarrDown:
+        result.bazarr_down = True
+        logger.warning("Subtitle fetch: Bazarr did not answer; ending this "
+                       "pass, the next one starts normally")
+    except _PassEnd:
+        pass
+    except TimeoutError:
+        logger.warning("Subtitle fetch: the pass ran past %d minutes; "
+                       "ending it", PASS_DEADLINE_S // 60)
+    logger.info("Subtitle fetch: %d searches started over %d titles "
+                "(%d without a language profile, %d unknown to Bazarr, "
+                "%d failed%s)", result.searches, result.titles,
+                result.no_profile, result.unknown_to_bazarr,
+                result.failed_titles, ", cap reached" if result.capped else "")
+    return result
+
+
+async def subtitle_fetch_job(ctx) -> None:
+    try:
+        await run_subtitle_fetch(ctx.application)
+    except Exception:
+        logger.exception("Subtitle fetch job failed")
+
+
+def sync_subtitle_fetch_job(app) -> None:
+    """Make the job exist exactly while Bazarr is set up and the fetch switch
+    is on: schedule it when it should run and is absent, remove it when it
+    should not run and is there. An existing job is left alone."""
+    queue = getattr(app, "job_queue", None)
+    if queue is None:
+        return
+    s = app.bot_data["settings_store"].settings
+    wanted = app.bot_data.get("bazarr") is not None \
+        and bool(s.bazarr_fetch_subtitles)
+    existing = queue.get_jobs_by_name(JOB_NAME)
+    if wanted and not existing:
+        queue.run_repeating(subtitle_fetch_job,
+                            interval=SUBTITLE_FETCH_INTERVAL_S,
+                            first=SUBTITLE_FETCH_FIRST_DELAY_S,
+                            name=JOB_NAME)
+    elif not wanted:
+        for job in existing:
+            job.schedule_removal()

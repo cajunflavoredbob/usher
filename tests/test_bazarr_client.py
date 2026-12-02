@@ -184,3 +184,131 @@ async def test_a_read_that_fails_is_a_warning_not_an_error():
     assert await collect_warnings(client) == [
         "Could not read Bazarr's providers."]
     await client.close()
+
+
+# Subtitle reads and the search start
+
+def _episode_row(eid, **over):
+    row = {"sonarrEpisodeId": eid, "sonarrSeriesId": 7, "monitored": True,
+           "subtitles": [
+               {"code2": "en", "forced": False, "hi": False,
+                "path": "/tv/a.en.srt", "id": 4},
+               {"code2": "es", "forced": False, "hi": True, "path": None},
+               {"code2": "fr", "forced": True, "hi": False,
+                "path": "/tv/a.fr.forced.srt"}],
+           "missing_subtitles": [{"code2": "de", "forced": False,
+                                  "hi": False}]}
+    row.update(over)
+    return row
+
+
+async def test_episode_subtitles_are_read_with_language_flags_path_and_missing():
+    seen = []
+    client = _client({"/api/episodes": {"data": [_episode_row(11)]}}, seen)
+    rows = await client.get_episode_subtitles([11, 12])
+    assert [str(r.url) for r in seen] == [
+        "http://bazarr.test/api/episodes?episodeid%5B%5D=11&episodeid%5B%5D=12"]
+    assert [(r.item_id, r.profile_id) for r in rows] == [(11, None)]
+    assert [(s.code2, s.forced, s.hi, s.path) for s in rows[0].subtitles] == [
+        ("en", False, False, "/tv/a.en.srt"),
+        ("es", False, True, None),
+        ("fr", True, False, "/tv/a.fr.forced.srt")]
+    assert [m.code2 for m in rows[0].missing] == ["de"]
+    await client.close()
+
+
+async def test_movie_subtitles_carry_the_profile_id_and_unknown_titles_are_left_out():
+    seen = []
+    client = _client({"/api/movies": {"data": [
+        {"radarrId": 5, "profileId": 2, "subtitles": [], "missing_subtitles": []},
+        {"radarrId": 99, "profileId": 1, "subtitles": []}]}}, seen)
+    rows = await client.get_movie_subtitles([5, 6])
+    assert [(r.item_id, r.profile_id) for r in rows] == [(5, 2)]
+    assert "radarrid%5B%5D=5&radarrid%5B%5D=6" in str(seen[0].url)
+    await client.close()
+
+
+async def test_no_ids_means_no_call():
+    seen = []
+    client = _client({}, seen)
+    assert await client.get_episode_subtitles([]) == []
+    assert await client.get_movie_subtitles([]) == []
+    assert seen == []
+    await client.close()
+
+
+async def test_a_series_profile_is_read_and_null_means_none():
+    client = _client({"/api/series": {"data": [
+        {"sonarrSeriesId": 7, "profileId": None}], "total": 1}})
+    assert await client.get_series_profile(7) == (True, None)
+    assert await client.get_series_profile(8) == (False, None)
+    client2 = _client({"/api/series": {"data": [
+        {"sonarrSeriesId": 7, "profileId": 3}], "total": 1}})
+    assert await client2.get_series_profile(7) == (True, 3)
+    await client.close()
+    await client2.close()
+
+
+def _search_routes(profile, patch_seen):
+    def patch(request):
+        patch_seen.append(request)
+        return httpx.Response(204)
+    return {"/api/series": {"data": [
+                {"sonarrSeriesId": 7, "profileId": profile}]},
+            "/api/movies": {"data": [
+                {"radarrId": 5, "profileId": profile}]},
+            "/api/episodes/subtitles": patch,
+            "/api/movies/subtitles": patch}
+
+
+async def test_an_episode_search_sends_the_named_params_as_true_false_strings_and_takes_a_204():
+    patches = []
+    client = _client(_search_routes(1, patches))
+    assert await client.start_episode_search(7, 11, "fr") is None
+    assert len(patches) == 1
+    assert patches[0].method == "PATCH"
+    assert dict(patches[0].url.params) == {
+        "seriesid": "7", "episodeid": "11", "language": "fr",
+        "forced": "false", "hi": "false"}
+    await client.close()
+
+
+async def test_a_movie_search_sends_the_named_params_and_takes_a_204():
+    patches = []
+    client = _client(_search_routes(1, patches))
+    await client.start_movie_search(5, "es")
+    assert dict(patches[0].url.params) == {
+        "radarrid": "5", "language": "es", "forced": "false", "hi": "false"}
+    await client.close()
+
+
+async def test_a_series_with_no_profile_is_refused_before_any_search_call():
+    from bazarr import TitleNotSearchableError
+    patches = []
+    client = _client(_search_routes(None, patches))
+    with pytest.raises(TitleNotSearchableError):
+        await client.start_episode_search(7, 11, "fr")
+    with pytest.raises(TitleNotSearchableError):
+        await client.start_movie_search(5, "fr")
+    assert patches == []
+    await client.close()
+
+
+async def test_a_title_unknown_to_bazarr_is_refused_before_any_search_call():
+    from bazarr import TitleNotSearchableError
+    patches = []
+    client = _client(_search_routes(1, patches))
+    with pytest.raises(TitleNotSearchableError):
+        await client.start_episode_search(8, 11, "fr")
+    assert patches == []
+    await client.close()
+
+
+async def test_a_search_that_fails_raises_instead_of_claiming_it_started():
+    routes = _search_routes(1, [])
+    routes["/api/episodes/subtitles"] = lambda r: httpx.Response(
+        409, json={"message": "path"})
+    client = _client(routes)
+    with pytest.raises(PermanentAPIError):
+        await client.start_episode_search(7, 11, "fr")
+    await client.close()
