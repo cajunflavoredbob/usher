@@ -1254,7 +1254,7 @@ async def _refuse_language(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     rows = []
     if refusal.offer_missing:
         rows.append([InlineKeyboardButton(
-            "No subtitles",
+            "🔎 No subtitles",
             callback_data=f"{TICKET_SUBFIX_OFFER}:{version}:{CHOICE_NONE}")])
     rows.append([InlineKeyboardButton(
         "📨 Report to Admin",
@@ -1416,12 +1416,13 @@ def _subtitle_started_text(choice: str, outcome, name: str
                 "started (it could not be confirmed). The video was not "
                 "touched.")
     if choice == CHOICE_WRONG and outcome.how == "blacklisted":
-        return ([f"🔧 Subtitle fix: blacklisted the {name} subtitle so it "
-                 "won't come back, and started a search for a new one. The "
-                 "video is left alone."],
+        return ([f"🔧 Subtitle fix: removed the {name} subtitle and marked "
+                 "it so it won't be picked again, and started a search for a "
+                 "new one. The video is left alone."],
                 f"Subtitle fix requested by reporter: the {name} subtitle "
-                "was blacklisted and a search for a new one was started. "
-                "The video was not touched.")
+                "was removed and marked so it won't be picked again, and a "
+                "search for a new one was started. The video was not "
+                "touched.")
     if choice == CHOICE_WRONG:
         return ([f"🔧 Subtitle fix: replaced the {name} subtitle. The old one "
                  "is deleted and a search for a new one has started. The "
@@ -1543,7 +1544,10 @@ async def _run_subtitle_fix(ctx, update: Update, created: CreatedIssue,
                 + f" (or after {timeout_minutes_text(choice)}).")
         except Exception:
             logger.exception("failed to enqueue the subtitle search")
-            lines.append("(Couldn't enqueue completion notification.)")
+            lines.append(
+                "⚠️ This fix can't be followed. No completion message will "
+                "come, so check the subtitles later and ask the Admin if "
+                "they don't turn up.")
         return _SubtitleFixRun(lines, note, pending_id)
     finally:
         end_action(ctx, media_key)

@@ -13,7 +13,9 @@ poller that finishes the fix.
 Starting (`resolve_target`, `start_search`):
 - The title is resolved to its Radarr movie or Sonarr episode, which must have
   a file. Radarr, Sonarr and the subtitle service are each called under a
-  time limit (CALL_DEADLINE_S). resolve_target turns every failure into a
+  time limit (CALL_DEADLINE_S; the blacklist, which answers only after the
+  service's own search ran, gets BLACKLIST_DEADLINE_S, which is longer).
+  resolve_target turns every failure into a
   SubtitleFixError, and start_search turns a failure of its own into a
   StartOutcome.
 - The video's subtitles are read first. A language the file already has (a
@@ -24,22 +26,26 @@ Starting (`resolve_target`, `start_search`):
 - A replace and a sync both need a separate subtitle file in the language
   (not forced). With none, or only a built-in one, they are refused before
   anything is sent (`separate_state` tells the report flow which case it is).
-- A replace reads the title's subtitle history first. When a download row
-  matches the subtitle file (same path and language, with a provider and a
-  provider subtitle id), the subtitle is blacklisted through the service
-  (`how` "blacklisted"), which deletes the file; with no matching row the file
-  is deleted through the service (`how` "replaced"). Either way one search for
-  the language follows (the service's own re-search after a blacklist only
-  fetches the profile's missing languages). If the first write is sent but the
-  search is refused or lost, the outcome is MAYBE: the old subtitle may be
-  gone, so the use is kept and the row is polled. A blacklist whose answer was
-  lost is MAYBE and no search is sent.
+- A replace needs the title's language profile (it searches afterwards); a
+  sync does not. A replace reads the title's subtitle history first. When a
+  non-forced download row matches the subtitle file (same path and language,
+  with a provider and a provider subtitle id), the subtitle is blacklisted
+  through the service (`how` "blacklisted"), which deletes the file; with no
+  matching row the file is deleted through the service (`how` "replaced").
+  Either way one search for the language follows (the service's own re-search
+  after a blacklist only fetches the profile's missing languages). If the
+  first write is sent but the search is refused or lost, the outcome is MAYBE:
+  the old subtitle may be gone, so the use is kept and the row is polled. A
+  first write whose answer was lost is MAYBE and no search is sent (`how` is
+  then ""). Either way the Reporter is told the old subtitle was (or may have
+  been) removed and that no new search could be started.
 - A sync is one PATCH with action sync for that file (path as the service
   reports it). The service queues the job and answers at once, and logs a
-  "synced" history row when it rewrote the file: the baseline is the count of
-  those rows for the language.
-- One search for that language is then sent through the same client calls the
-  Subtitle fetch uses (start_movie_search, start_episode_search). Whether the
+  "synced" history row for that subtitle file when it rewrote it: the baseline
+  is the count of those rows for the language and file.
+- A search (No subtitles; a replace sends its own, above) sends one search for
+  the language through the same client calls the Subtitle fetch uses
+  (start_movie_search, start_episode_search). Whether the
   search landed is known only when the answer came back: a lost answer, a
   timeout or a 5xx may have landed (outcome MAYBE), so the caller keeps the
   daily-limit use and polls; a refusal or a read that failed before the send
@@ -47,21 +53,25 @@ Starting (`resolve_target`, `start_search`):
 
 Finishing (`poll_subtitle_searches`, every minute from the job queue):
 - The row lives in pending_subtitle_searches, so a restart resumes the poll.
-- A tick reads the video's subtitles (a sync row also reads the title's
-  history). The fix is done when: for a search, the count of non-forced
+- A tick reads the video's subtitles (a replace or sync row also reads the
+  title's history). The fix is done when: for a search, the count of non-forced
   subtitles in the language is above the baseline (0: it is only started when
   the language is missing); for a replace, a separate non-forced subtitle in
-  the language has a path, size or row id that was not in the baseline list
-  (so a subtitle replaced in place counts, and a deletion alone does not); for
-  a sync, the count of "synced" history rows for the language is above the
-  baseline. Then the Progress card is edited, a
+  the language with the replaced subtitle's hearing-impaired flag has a path,
+  size or row id that was not in the baseline list (so a subtitle replaced in
+  place counts, and a deletion alone does not), or the count of download rows
+  for that language and flag is above the baseline (a re-download to the same
+  path, with no size or id to tell it apart); for a sync, the count of
+  "synced" history rows for the language and the picked subtitle's path is
+  above the baseline. Then the Progress card is edited, a
   comment is added to the Seerr Ticket and the Reporter is DMed "Did this
   resolve the problem?" with Ask the Admin (the Admin, as Reporter, gets no
   Ask button).
 - A tick that finds the title gone from the subtitle service, or its file
   gone or replaced (the row keeps the file's name and size from the start),
-  ends the search with a neutral message: the file changed, so the search
-  was stopped. The use is given back.
+  ends the fix with a neutral message: the file changed, so the search (or
+  replacement, or sync) was stopped. The use is given back for a search or
+  replace, and kept for a sync, which may have run.
 - After SUBTITLE_FIX_TIMEOUT_MINUTES (SUBTITLE_SYNC_TIMEOUT_MINUTES for a
   sync) with nothing new, the fix times out: the Reporter is told none was
   found (a sync: it could not be confirmed), the daily-limit use is given back
@@ -156,10 +166,13 @@ class StartOutcome:
     landed) or FAILED (nothing was changed or queued). `baseline` is the
     count the poll compares with: non-forced subtitles in the language before
     a search (0 for a search that was sent: a language the file has is
-    refused), or "synced" history rows for a sync. `marker` is a replace's
+    refused), "synced" history rows of the picked file for a sync, or download
+    rows of the picked slot for a replace. `marker` is a replace's
     list of the separate subtitles it started from (see
-    `baseline_marker`). `how` is a replace's first step: "blacklisted" or
-    "replaced" ("" when it did not get that far)."""
+    `baseline_marker`), a sync's the file it synced (see `sync_marker`). A
+    replace's `baseline` is the count of download rows for its slot. `how` is
+    a replace's first step: "blacklisted" or "replaced" ("" when it did not
+    get that far, or when the answer to that first write was lost)."""
     status: str
     message: str = ""
     baseline: int = 0
@@ -376,44 +389,80 @@ def _identity(sub: SubtitleInfo) -> str:
     return f"{sub.path}|{sub.file_size}|{sub.sub_id}"
 
 
-def baseline_marker(subtitles: list[SubtitleInfo], language: str) -> str:
-    """The separate subtitles in `language` now, as a JSON list of their
-    path, recorded size and row id: what a replace compares against."""
-    return json.dumps(sorted(_identity(s)
-                             for s in separate_subtitles(subtitles, language)))
+def baseline_marker(subtitles: list[SubtitleInfo], language: str,
+                    hi: bool = False) -> str:
+    """What a replace compares against: a JSON object holding the flag of the
+    slot it replaces (`hi`, hearing-impaired or not) and `ids`, the path,
+    recorded size and row id of the separate subtitles in `language` with
+    that flag now."""
+    ids = sorted(_identity(s) for s in separate_subtitles(subtitles, language)
+                 if s.hi == hi)
+    return json.dumps({"hi": hi, "ids": ids})
+
+
+def sync_marker(path: Optional[str]) -> str:
+    """What a sync remembers: the path of the subtitle file it syncs."""
+    return json.dumps({"path": path})
+
+
+def _read_marker(marker: str) -> dict:
+    """The JSON object a marker holds; {} for none or an unreadable one. A
+    marker written before the flag was kept is a bare list of ids."""
+    try:
+        data = json.loads(marker) if marker else {}
+    except (ValueError, TypeError):
+        return {}
+    if isinstance(data, list):
+        return {"hi": False, "ids": data}
+    return data if isinstance(data, dict) else {}
 
 
 def has_new_separate(subtitles: list[SubtitleInfo], language: str,
                      marker: str) -> bool:
-    """True when a separate subtitle in `language` has a path, size or row id
-    that `marker` (from baseline_marker) does not hold. A subtitle replaced
-    in place with a new size or row id counts; a deleted one does not. An
-    unreadable marker counts every separate subtitle as new."""
-    try:
-        before = set(json.loads(marker)) if marker else set()
-    except (ValueError, TypeError):
-        before = set()
+    """True when a separate subtitle in `language`, with the flag the marker
+    holds (see baseline_marker), has a path, size or row id that `marker` does
+    not hold. A subtitle replaced in place with a new size or row id counts; a
+    deleted one does not; one of the other hearing-impaired flag never does.
+    An unreadable marker counts every plain separate subtitle as new."""
+    data = _read_marker(marker)
+    hi = bool(data.get("hi", False))
+    ids = data.get("ids")
+    before = set(ids) if isinstance(ids, list) else set()
     return any(_identity(s) not in before
-               for s in separate_subtitles(subtitles, language))
+               for s in separate_subtitles(subtitles, language) if s.hi == hi)
 
 
 def match_history(history: list[HistoryEntry],
                   sub: SubtitleInfo) -> Optional[HistoryEntry]:
     """The newest history row that downloaded `sub`: same file path and
-    language, with a provider and a provider subtitle id. The rows come
-    newest first."""
+    language, not forced, with a provider and a provider subtitle id. The rows
+    come newest first."""
     return next((h for h in history
                  if h.provider and h.subs_id and sub.path
                  and h.subtitles_path == sub.path and not h.forced
                  and h.code2.lower() == sub.code2.lower()), None)
 
 
-def synced_count(history: list[HistoryEntry], language: str) -> int:
-    """How many finished-sync rows the history holds for `language`."""
+def synced_count(history: list[HistoryEntry], language: str,
+                 path: Optional[str] = None) -> int:
+    """How many finished-sync rows the history holds for `language`, for the
+    subtitle file at `path` (any file when `path` is None)."""
     low = language.lower()
     return sum(1 for h in history
                if h.action == HISTORY_ACTION_SYNCED and not h.forced
-               and h.code2.lower() == low)
+               and h.code2.lower() == low
+               and (path is None or h.subtitles_path == path))
+
+
+def download_count(history: list[HistoryEntry], language: str,
+                   hi: bool) -> int:
+    """How many download rows (a provider and a provider subtitle id, not a
+    sync) the history holds for `language` and the hearing-impaired flag."""
+    low = language.lower()
+    return sum(1 for h in history
+               if h.provider and h.subs_id
+               and h.action != HISTORY_ACTION_SYNCED and not h.forced
+               and h.hi == hi and h.code2.lower() == low)
 
 
 async def read_history(bazarr, item_kind: str, item_id: int
@@ -425,23 +474,28 @@ async def read_history(bazarr, item_kind: str, item_id: int
     return await _bz(bazarr.get_episode_history(item_id))
 
 
-async def _prepare(bazarr, target: SubtitleTarget, language: str):
+async def _prepare(bazarr, target: SubtitleTarget, language: str,
+                   need_profile: bool):
     """The reads a replace or sync makes before it writes anything: the
     title's row, the separate subtitle to work on and the history. Returns
-    (row, pick, history, None) or (None, None, None, a FAILED outcome); the
+    ((row, profile), pick, history, None) or (None, None, None, a FAILED
+    outcome). With `need_profile` (a replace, which searches afterwards) the
     title's language profile is checked too, so a fix never removes a
-    subtitle the search then cannot follow."""
+    subtitle the search then cannot follow; a sync reads no profile and
+    `profile` is None."""
     try:
         row = await read_subtitles(bazarr, target.item_kind, target.item_id)
         if row is None:
             return None, None, None, StartOutcome(FAILED, _NOT_SET_UP)
-        if target.item_kind == "movie":
-            profile = row.profile_id
-        else:
-            _known, profile = await _bz(
-                bazarr.get_series_profile(target.series_id))
-        if profile is None:
-            return None, None, None, StartOutcome(FAILED, _NOT_SET_UP)
+        profile = None
+        if need_profile:
+            if target.item_kind == "movie":
+                profile = row.profile_id
+            else:
+                _known, profile = await _bz(
+                    bazarr.get_series_profile(target.series_id))
+            if profile is None:
+                return None, None, None, StartOutcome(FAILED, _NOT_SET_UP)
         pick = pick_separate(row.subtitles, language)
         if pick is None:
             return None, None, None, StartOutcome(
@@ -461,19 +515,21 @@ async def start_replace(bot_data: dict, target: SubtitleTarget, language: str
                         ) -> StartOutcome:
     """Wrong subtitles: blacklist the title's separate subtitle in `language`
     when the history shows which download it was (`how` "blacklisted"), else
-    delete it ("replaced"), then send one search for the language. Nothing is
-    raised. See the module docstring for FAILED and MAYBE: before the first
+    delete it ("replaced"), then send one search for the language. The
+    baseline is the count of download rows for the subtitle's slot. Nothing
+    is raised. See the module docstring for FAILED and MAYBE: before the first
     write only a definite refusal or a failed read is FAILED; after it, a
     search that did not start is MAYBE, because the old subtitle may be
     gone."""
     bazarr = bot_data.get("bazarr")
     if bazarr is None:
         return StartOutcome(FAILED, "Subtitles aren't set up right now.")
-    state, pick, history, failed = await _prepare(bazarr, target, language)
+    state, pick, history, failed = await _prepare(bazarr, target, language, True)
     if failed is not None:
         return failed
     row, profile = state
-    marker = baseline_marker(row.subtitles, language)
+    marker = baseline_marker(row.subtitles, language, pick.hi)
+    downloads = download_count(history, language, pick.hi)
     entry = match_history(history, pick)
     how = "blacklisted" if entry is not None else "replaced"
     try:
@@ -498,7 +554,7 @@ async def start_replace(bot_data: dict, target: SubtitleTarget, language: str
             await _bz(call, write=True)
     except _BazarrDown as exc:
         if exc.maybe_sent:
-            return StartOutcome(MAYBE, _REPLACE_UNCONFIRMED, 0, marker)
+            return StartOutcome(MAYBE, _REPLACE_UNCONFIRMED, downloads, marker)
         return StartOutcome(FAILED, _UNREACHABLE)
     except APIError as exc:
         logger.warning("Subtitle fix: the %s was refused (%s)", how,
@@ -507,32 +563,39 @@ async def start_replace(bot_data: dict, target: SubtitleTarget, language: str
     except Exception:
         logger.warning("Subtitle fix: the %s ended in an error; treating it "
                        "as maybe sent", how, exc_info=True)
-        return StartOutcome(MAYBE, _REPLACE_UNCONFIRMED, 0, marker)
+        return StartOutcome(MAYBE, _REPLACE_UNCONFIRMED, downloads, marker)
     sent = await _send_search(bazarr, target, language, profile, 0)
+    if sent.status == MAYBE:
+        return StartOutcome(MAYBE, _SEARCH_AFTER_REMOVAL_UNSURE, downloads,
+                            marker, how)
     if sent.status != STARTED:
-        return StartOutcome(MAYBE, _SEARCH_AFTER_REMOVAL, 0, marker, how)
-    return StartOutcome(STARTED, "", 0, marker, how)
+        return StartOutcome(MAYBE, _SEARCH_AFTER_REMOVAL, downloads, marker,
+                            how)
+    return StartOutcome(STARTED, "", downloads, marker, how)
 
 
 async def start_sync(bot_data: dict, target: SubtitleTarget, language: str
                      ) -> StartOutcome:
     """Out of sync: send one sync of the title's separate subtitle in
     `language`. The baseline is the count of finished-sync history rows for
-    the language. Nothing is raised."""
+    the language and that subtitle file, and the marker names the file.
+    Needs no language profile. Nothing is raised."""
     bazarr = bot_data.get("bazarr")
     if bazarr is None:
         return StartOutcome(FAILED, "Subtitles aren't set up right now.")
-    _state, pick, history, failed = await _prepare(bazarr, target, language)
+    _state, pick, history, failed = await _prepare(bazarr, target, language,
+                                                   False)
     if failed is not None:
         return failed
-    baseline = synced_count(history, language)
+    baseline = synced_count(history, language, pick.path)
+    marker = sync_marker(pick.path)
     try:
         await _bz(bazarr.start_subtitle_sync(
             target.item_kind, target.item_id, language, pick.path, False,
             pick.hi), write=True)
     except _BazarrDown as exc:
         if exc.maybe_sent:
-            return StartOutcome(MAYBE, _SYNC_UNCONFIRMED, baseline)
+            return StartOutcome(MAYBE, _SYNC_UNCONFIRMED, baseline, marker)
         return StartOutcome(FAILED, _UNREACHABLE)
     except APIError as exc:
         logger.warning("Subtitle fix: the sync was refused (%s)",
@@ -541,8 +604,8 @@ async def start_sync(bot_data: dict, target: SubtitleTarget, language: str
     except Exception:
         logger.warning("Subtitle fix: the sync send ended in an error; "
                        "treating it as maybe sent", exc_info=True)
-        return StartOutcome(MAYBE, _SYNC_UNCONFIRMED, baseline)
-    return StartOutcome(STARTED, "", baseline)
+        return StartOutcome(MAYBE, _SYNC_UNCONFIRMED, baseline, marker)
+    return StartOutcome(STARTED, "", baseline, marker)
 
 
 def already_has_text(name: str) -> str:
@@ -558,11 +621,17 @@ _NOT_SET_UP = ("This title isn't set up for subtitle searches yet, so nothing "
                "was started.")
 _UNCONFIRMED = ("I couldn't confirm the search started, so I'll keep "
                 "checking for a while.")
-_REPLACE_UNCONFIRMED = ("I couldn't confirm the old subtitle was replaced, so "
-                        "I'll keep checking for a while.")
-_SEARCH_AFTER_REMOVAL = ("The old subtitle may be gone, and I couldn't "
-                         "confirm the search for a new one started, so I'll "
-                         "keep checking for a while.")
+_REPLACE_UNCONFIRMED = ("The old subtitle may have been removed, but I "
+                        "couldn't start a search for a new one. The subtitle "
+                        "service may still find one on its own, so I'll keep "
+                        "checking for a while.")
+_SEARCH_AFTER_REMOVAL = ("The old subtitle was removed, but I couldn't start a "
+                         "search for a new one. The subtitle service may "
+                         "still find one on its own, so I'll keep checking "
+                         "for a while.")
+_SEARCH_AFTER_REMOVAL_UNSURE = ("The old subtitle was removed, and I couldn't "
+                                "confirm the search for a new one started, so "
+                                "I'll keep checking for a while.")
 _SYNC_UNCONFIRMED = ("I couldn't confirm the sync started, so I'll keep "
                      "checking for a while.")
 _NO_SEPARATE_STARTED = ("The file has no separate subtitles in that language "
@@ -755,16 +824,25 @@ async def _finish_timeout(ctx, search, checked: bool) -> None:
                           give_back=choice != CHOICE_SYNC)
 
 
+_STOPPED_WORD = {CHOICE_NONE: "search", CHOICE_WRONG: "replacement",
+                 CHOICE_SYNC: "sync"}
+
+
 async def _finish_file_changed(ctx, search) -> None:
     """The title's file is gone or was replaced: the baseline no longer
-    describes it, so the search stops without a verdict."""
+    describes it, so the fix stops without a verdict. The use is given back
+    for a search or replace; a sync keeps it, like its timeout, because it
+    may have run."""
     label = html.escape(search.label)
+    choice = _choice_of(search)
+    word = _STOPPED_WORD[choice]
     await _finish_unfound(
         ctx, search, OUTCOME_FAILED,
-        "⏹️ The file changed, so the search was stopped.",
-        f"⏹️ The file for <b>{label}</b> changed, so the search was stopped.",
-        "Subtitle fix requested by reporter: the video's file changed, so "
-        "the subtitle search was stopped.")
+        f"⏹️ The file changed, so the {word} was stopped.",
+        f"⏹️ The file for <b>{label}</b> changed, so the {word} was stopped.",
+        f"Subtitle fix requested by reporter: the video's file changed, so "
+        f"the subtitle {word} was stopped.",
+        give_back=choice != CHOICE_SYNC)
 
 
 def _seconds_past_deadline(search) -> float:
@@ -796,29 +874,35 @@ async def _file_changed(ctx, search) -> bool:
                               and marker != search.file_marker)
 
 
-def _is_done(search, row, synced: int) -> bool:
+def _is_done(search, row, history: list) -> bool:
     """True when the title now shows what the fix was after (see the module
-    docstring). `synced` is the finished-sync row count, read for a sync."""
+    docstring). `history` is the title's history, read for a replace or sync."""
     if search.fix_kind == KIND_SUBTITLE_REPLACE:
-        return has_new_separate(row.subtitles, search.language,
-                                search.baseline_marker)
+        marker = _read_marker(search.baseline_marker)
+        hi = bool(marker.get("hi", False))
+        return (has_new_separate(row.subtitles, search.language,
+                                 search.baseline_marker)
+                or download_count(history, search.language, hi)
+                > search.baseline)
     if search.fix_kind == KIND_SUBTITLE_SYNC:
-        return synced > search.baseline
+        path = _read_marker(search.baseline_marker).get("path")
+        return synced_count(history, search.language, path) > search.baseline
     return _count(row.subtitles, search.language) > search.baseline
 
 
 async def _tick_one(ctx, search) -> None:
     bazarr = ctx.bot_data.get("bazarr")
     row = None
-    synced = 0
+    history: list = []
     read_ok = False
     if bazarr is not None:
         try:
             row = await read_subtitles(bazarr, search.item_kind,
                                        search.item_id)
-            if row is not None and search.fix_kind == KIND_SUBTITLE_SYNC:
-                synced = synced_count(await read_history(
-                    bazarr, search.item_kind, search.item_id), search.language)
+            if row is not None and search.fix_kind in (KIND_SUBTITLE_REPLACE,
+                                                       KIND_SUBTITLE_SYNC):
+                history = await read_history(bazarr, search.item_kind,
+                                             search.item_id)
             read_ok = True
         except _BazarrDown:
             logger.debug("subtitle search %d: the check got no answer",
@@ -831,7 +915,7 @@ async def _tick_one(ctx, search) -> None:
     if read_ok and (row is None or await _file_changed(ctx, search)):
         await _finish_file_changed(ctx, search)
         return
-    if read_ok and _is_done(search, row, synced):
+    if read_ok and _is_done(search, row, history):
         await _finish_found(ctx, search)
         return
     late = _seconds_past_deadline(search)

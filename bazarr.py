@@ -1,6 +1,6 @@
 """Async Bazarr API client: the reads the connection Test needs, the reads of a
-title's subtitles and language profile, and the call that starts a one-language
-subtitle search.
+title's subtitles, history and language profile, and the calls that change a
+title's subtitles (a one-language search, a blacklist, a delete and a sync).
 
 Bazarr takes its key in the `X-API-KEY` header and answers under `/api`. Its
 list endpoints wrap rows as `{"data": [...]}`; the languages and language
@@ -287,7 +287,6 @@ class BazarrClient:
                       service=_SERVICE,
                       params={"radarrid": radarr_id, "language": language,
                               "forced": "false", "hi": "false"})
-
 
     async def get_episode_history(self, episode_id: int) -> list[HistoryEntry]:
         """GET /episodes/history?episodeid=...: the subtitle history of one

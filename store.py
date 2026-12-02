@@ -227,8 +227,9 @@ class StuckDownload:
 
 @dataclass
 class PendingSubtitleSearch:
-    """A subtitle search a Reporter's Ticket started, polled until the
-    language shows up on the video or the time runs out."""
+    """A subtitle fix a Reporter's Ticket started (a search, a replace or a
+    sync, by `fix_kind`), polled until the title shows what the fix was after
+    or the time runs out."""
     id: int
     chat_id: int
     user_id: int
@@ -240,7 +241,8 @@ class PendingSubtitleSearch:
                                         # subtitles in the language (not
                                         # forced) when it started; sync: the
                                         # "synced" history rows for the
-                                        # language; replace: 0
+                                        # language and file; replace: the
+                                        # download rows for the slot
     label: str
     ticket_id: int
     ticket_url: str
@@ -253,9 +255,11 @@ class PendingSubtitleSearch:
                                         # when it started ("" = not read)
     fix_kind: str = KIND_SUBTITLE_SEARCH  # the Fix kind it logged: search,
                                         # replace or sync
-    baseline_marker: str = ""           # replace: JSON list of the separate
-                                        # subtitles in the language before the
-                                        # Fix (path, size and id each)
+    baseline_marker: str = ""           # replace: JSON {"hi", "ids"}: the
+                                        # slot's flag and the separate
+                                        # subtitles in it before the Fix
+                                        # (path, size and id each); sync:
+                                        # JSON {"path"} of the file synced
 
 
 @dataclass
