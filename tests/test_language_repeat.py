@@ -116,11 +116,17 @@ async def test_an_audio_fix_whose_new_file_lacks_the_original_language_is_a_repe
 
 
 async def test_the_language_repeat_message_is_a_hint_and_names_no_service():
-    ctx = await _tick()
-    text = _sent(ctx, 100)[-1]["text"]
-    assert "may not have fixed the problem" in text
-    for word in ("Radarr", "Sonarr", "Bazarr"):
-        assert word not in text and word not in _card_text(ctx)
+    audio = await _tick()
+    subtitles = await _tick(issue_type=SUBTITLES,
+                            languages=FileLanguages(built_in_subtitles=["fr"]),
+                            subtitles=[SubtitleInfo("de", path="/x.de.srt")])
+    for ctx, lacking in ((audio, "no English audio"),
+                         (subtitles, "no English subtitles")):
+        text = _sent(ctx, 100)[-1]["text"]
+        assert lacking in text
+        assert "may not have fixed the problem" in text
+        for word in ("Radarr", "Sonarr", "Bazarr"):
+            assert word not in text and word not in _card_text(ctx)
 
 
 async def test_an_audio_fix_with_the_original_language_and_a_different_release_is_not_a_repeat():
@@ -229,6 +235,28 @@ async def test_the_retrys_own_language_repeat_does_not_run_mark_failed_again():
 async def test_a_language_repeat_with_the_switch_off_runs_no_mark_failed():
     ctx = await _tick(blocklist=False)
     ctx.bot_data["radarr"].mark_failed.assert_not_awaited()
+
+
+async def test_a_subtitles_language_repeat_never_runs_mark_failed_even_with_the_switch_on():
+    ctx = await _tick(blocklist=True, issue_type=SUBTITLES,
+                      languages=FileLanguages(built_in_subtitles=["fr"]),
+                      subtitles=[SubtitleInfo("de", path="/x.de.srt")])
+    ctx.bot_data["radarr"].mark_failed.assert_not_awaited()
+    ctx.bot_data["store"].add_pending_autofix.assert_not_awaited()
+    assert _sent(ctx, ADMIN) == []
+    dm = _sent(ctx, 100)[-1]
+    assert "different release now" not in dm["text"]
+    # It is still a Repeat: the use is given back and Ask the Admin is offered.
+    ctx.bot_data["store"].mark_autofix_repeat.assert_awaited_once_with(
+        1, refunded=True)
+    assert any(c.startswith("askadm:") for c in _callbacks(dm))
+
+
+async def test_a_subtitles_fix_that_brings_back_the_same_release_still_runs_mark_failed():
+    ctx = await _tick(blocklist=True, same=True, issue_type=SUBTITLES,
+                      languages=FileLanguages(built_in_subtitles=["fr"]),
+                      subtitles=[SubtitleInfo("de", path="/x.de.srt")])
+    ctx.bot_data["radarr"].mark_failed.assert_awaited_once()
 
 
 # --- the stored facts -----------------------------------------------------------

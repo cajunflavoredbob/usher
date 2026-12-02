@@ -6,12 +6,16 @@ subtitle service for its separate subtitles):
 - `ticket_languages_line` is the Admin's one-line "Audio: eng, jpn.
   Subtitles: eng (separate), spa (built in)" on the Ticket card and the
   new-Ticket DM. It runs next to the Tautulli playback lines under the same
-  time limit, and every failure (a service not set up, slow, failing, a
-  title or file it cannot find, a Ticket on a whole season) gives no line.
+  time limit. Every Radarr, Sonarr or Seerr failure (a service not set up,
+  slow, failing, a title or file it cannot find, a Ticket on a whole season)
+  gives no line; a subtitle-service failure only drops the separate
+  subtitles.
 - `language_gap` is what the Fix poller asks once a replacement has landed on
   an Audio or Subtitles Ticket: why the new file still lacks the wanted
   language, or "" when it has it or when that cannot be told. An unreadable
-  service or an unknown language is never a gap.
+  service or an unknown language is never a gap. A Subtitles gap is never
+  enough to blocklist (see autofix_poll), because the subtitle service may
+  not have fetched yet.
 
 Every call is time-limited: the Radarr and Sonarr calls by `_other`, the
 subtitle service's read by LOOKUP_S (it is optional on the card and is left
@@ -24,7 +28,7 @@ import html
 import logging
 from typing import Optional
 
-from media_languages import (audio_lacks_original, language_name,
+from media_languages import (audio_lacks_original, is_known, language_name,
                              line, normalise)
 
 from bot.playback import PLAYBACK_TIMEOUT_S
@@ -107,7 +111,9 @@ async def _ticket_languages_line(bot_data: dict, issue) -> list[str]:
 async def ticket_languages_line(bot_data: dict, issue) -> list[str]:
     """[the Admin's languages line] for the Ticket `issue` (a Seerr
     IssueListItem read with the Admin key), or [] when anything is missing,
-    fails or runs past PLAYBACK_TIMEOUT_S."""
+    fails or runs past PLAYBACK_TIMEOUT_S. Every Radarr, Sonarr or Seerr
+    failure gives no line; a subtitle-service failure only drops the separate
+    subtitles."""
     try:
         return await asyncio.wait_for(_ticket_languages_line(bot_data, issue),
                                       PLAYBACK_TIMEOUT_S)
@@ -134,6 +140,8 @@ async def _subtitle_gap(bot_data: dict, fix, wanted: list[str]) -> str:
     target = _target_of(fix)
     codes = [normalise(w) for w in wanted]
     if bazarr is None or target is None or not codes:
+        return ""
+    if any(not is_known(c) for c in codes):
         return ""
     languages = await _file_languages(bot_data, target, original=False)
     if any(c in languages.built_in_subtitles for c in codes):

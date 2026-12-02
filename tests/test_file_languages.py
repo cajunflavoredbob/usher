@@ -291,6 +291,12 @@ async def test_a_forced_subtitle_in_the_wanted_language_does_not_count():
     assert await language_gap(data, _fix(3), ["en"]) == "no English subtitles"
 
 
+async def test_a_wanted_language_usher_does_not_know_is_never_a_gap():
+    data = _bot_data(languages=FileLanguages(), subtitles=[])
+    assert await language_gap(data, _fix(3), ["zt"]) == ""
+    assert await language_gap(data, _fix(3), ["en", "zt"]) == ""
+
+
 async def test_a_subtitles_ticket_is_not_judged_when_the_subtitle_service_cannot_be_read():
     data = _bot_data(languages=FileLanguages(), subtitles=None)
     assert await language_gap(data, _fix(3), ["en"]) == ""

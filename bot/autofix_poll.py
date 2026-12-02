@@ -301,6 +301,13 @@ async def _record_repeat(store: UserStore, fix, *, refund: bool) -> bool:
     return refund
 
 
+def _is_subtitles_language_only(fix, repeat) -> bool:
+    """True for a Repeat that is only a missing Subtitles language (no
+    same-release finding): that one never blocklists."""
+    return (fix.issue_type == ISSUE_TYPE_SUBTITLES
+            and _repeat_of(repeat).release is None)
+
+
 async def _blocklist_on_repeat(ctx, store: UserStore, fix,
                                repeat: Repeat) -> bool:
     """With the "Auto-fix blocklists on a repeat" switch on, run Mark Failed
@@ -314,6 +321,10 @@ async def _blocklist_on_repeat(ctx, store: UserStore, fix,
     admin_id = ctx.bot_data.get("admin_id")
     if (not getattr(cfg, "autofix_blocklist_on_repeat", False)
             or fix.user_id == admin_id or fix.auto_blocklisted):
+        return False
+    if _is_subtitles_language_only(fix, repeat):
+        # The subtitle service may simply not have fetched yet: Mark Failed
+        # would delete a good file and blocklist a good release.
         return False
     blocklisted = False  # Mark Failed ran: a later error is not a skip.
     try:
@@ -386,7 +397,7 @@ async def _notify_admin_skipped(ctx, fix, repeat: Repeat,
         lines = [
             f"⚠️ Auto-fix could not blocklist a repeat on its own: "
             f"<b>{html.escape(fix.label)}</b>",
-            f"A Reporter's Auto-fix brought back {html.escape(_admin_what(repeat))}.",
+            f"A Reporter's Auto-fix brought back {_admin_what(repeat)}.",
             f"Why: {html.escape(reason)}",
             *_ticket_line(fix),
             "Use Mark Failed from the Ticket if you want it blocklisted.",
@@ -402,7 +413,7 @@ async def _notify_admin_blocklisted(ctx, fix, repeat: Repeat,
                                     message: str) -> None:
     lines = [
         f"🚫 Auto-fix blocklisted a release on its own: <b>{html.escape(fix.label)}</b>",
-        f"A Reporter's Auto-fix brought back {html.escape(_admin_what(repeat))}.",
+        f"A Reporter's Auto-fix brought back {_admin_what(repeat)}.",
         html.escape(message),
         *_ticket_line(fix),
         "If it was a good release, remove it from the blocklist in Sonarr or Radarr.",
@@ -423,7 +434,8 @@ def _limit_enforced(ctx) -> bool:
 
 
 def _repeat_sentence(repeat) -> str:
-    """The repeat line for a Repeat (or a bare fingerprint), worded as a hint:
+    """The repeat line for a Repeat (or a bare fingerprint), already escaped
+    for HTML, worded as a hint:
     for a same-release repeat it names the group and quality when known; for a
     language repeat it names what the new file looks like it still lacks."""
     r = _repeat_of(repeat)
@@ -440,14 +452,15 @@ def _repeat_sentence(repeat) -> str:
 
 
 def _admin_what(repeat) -> str:
-    """What a Reporter's repeat brought back, for the Admin's DMs."""
+    """What a Reporter's repeat brought back, for the Admin's DMs, already
+    escaped for HTML (like `_repeat_sentence`)."""
     r = _repeat_of(repeat)
     if r.release is None:
-        return f"a file that looks like it still has {r.language}"
+        return html.escape(f"a file that looks like it still has {r.language}")
     what = f"the same release: {release_description(r.release)}"
     if r.language:
         what += f", and it looks like it still has {r.language}"
-    return what
+    return html.escape(what)
 
 
 async def _paint_progress(ctx: ContextTypes.DEFAULT_TYPE, store: UserStore,

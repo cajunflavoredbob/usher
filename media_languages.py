@@ -110,9 +110,10 @@ def language_name(code: str) -> str:
 
 
 def split_languages(value) -> list[str]:
-    """The normalised languages in a media info string ("eng/jpn"), each
-    once, in order. Anything but a string, empty tokens and "und" (undefined)
-    give nothing."""
+    """The normalised languages in a media info string ("eng/jpn" or
+    "eng,jpn": split on a slash or a comma), each once, in order. Dropped:
+    anything but a string, empty tokens, and a token that normalises to "und"
+    or "unknown". A language Usher does not know is kept, in lowercase."""
     if not isinstance(value, str):
         return []
     out: list[str] = []
@@ -140,7 +141,8 @@ class FileLanguages:
 def original_language(value) -> Optional[str]:
     """The normalised original language from the app's `originalLanguage`
     object ({"id": 1, "name": "English"}) or a plain name; None when it is
-    missing, empty or "Unknown"."""
+    missing, not a string, empty, or normalises to "unknown", "und", "any" or
+    "original". A language Usher does not know is kept, in lowercase."""
     name = value.get("name") if isinstance(value, dict) else value
     if not isinstance(name, str) or not name.strip():
         return None
