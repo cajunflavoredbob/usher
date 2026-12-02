@@ -187,7 +187,7 @@ class Broadcast:
 @dataclass(frozen=True)
 class RecentFixEvent:
     """A Fix event on an item: kind ('auto-fix', 'redownload', 'mark
-    failed'), outcome, and how many seconds ago it ran."""
+    failed', 'subtitle search'), outcome, and how many seconds ago it ran."""
     kind: str
     outcome: str
     age_seconds: int
@@ -221,6 +221,31 @@ class StuckDownload:
     who: str                    # who it is for
     release: str                # the file or release name
     card_id: int = 0            # the request_watches row it belongs to (0 = none)
+
+
+@dataclass
+class PendingSubtitleSearch:
+    """A subtitle search a Reporter's Ticket started, polled until the
+    language shows up on the video or the time runs out."""
+    id: int
+    chat_id: int
+    user_id: int
+    item_kind: str                      # "movie" or "episode"
+    item_id: int                        # the Radarr movie id or Sonarr episode id
+    language: str                       # the subtitle service's code2
+    language_name: str                  # shown to the Reporter
+    baseline: int                       # separate or built-in subtitles in the
+                                        # language (not forced) when it started
+    label: str
+    ticket_id: int
+    ticket_url: str
+    started_at: str
+    timeout_at: str
+    event_id: Optional[int]             # the autofix_events row it logged
+    message_id: Optional[int] = None    # the Progress card (None = none)
+    reply_markup: str = ""              # the card's keyboard as JSON
+    read_ok: int = 0                    # 1 = at least one check of the video's
+                                        # subtitles worked
 
 
 @dataclass
@@ -682,6 +707,36 @@ class UserStore:
                     tries INTEGER NOT NULL DEFAULT 0,
                     last_tried INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (kind, item_id, language)
+                )
+                """
+            )
+            # A subtitle search started for a Ticket (a Subtitle fix): one
+            # row each, polled until the language appears or timeout_at.
+            # status is 'pending', then 'complete' or 'timeout'. event_id is
+            # the autofix_events row it logged (its outcome and refund are
+            # written there). Rows are Fix history like pending_autofixes:
+            # an Unlink leaves them, the prune deletes finished ones.
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS pending_subtitle_searches (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    chat_id INTEGER NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    item_kind TEXT NOT NULL,
+                    item_id INTEGER NOT NULL,
+                    language TEXT NOT NULL,
+                    language_name TEXT NOT NULL DEFAULT '',
+                    baseline INTEGER NOT NULL DEFAULT 0,
+                    label TEXT NOT NULL DEFAULT '',
+                    ticket_id INTEGER NOT NULL,
+                    ticket_url TEXT NOT NULL DEFAULT '',
+                    started_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    timeout_at TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    event_id INTEGER,
+                    message_id INTEGER,
+                    reply_markup TEXT NOT NULL DEFAULT '',
+                    read_ok INTEGER NOT NULL DEFAULT 0
                 )
                 """
             )
@@ -1966,8 +2021,8 @@ class UserStore:
     ) -> Optional[int]:
         """Record a Fix event; returns its id so the caller can tie it to
         the pending fix row (add_pending_autofix event_id=). kind is
-        'auto-fix', 'redownload' or 'mark failed'. With limit, the daily
-        count and the insert happen in one write transaction and None comes
+        'auto-fix', 'redownload', 'mark failed' or 'subtitle search'. With
+        limit, the daily count and the insert happen in one write transaction and None comes
         back, with nothing recorded, when the user already has limit uses in
         the last 24 hours: overlapping submits cannot all pass a count taken
         before any of them recorded its use."""
@@ -2310,6 +2365,100 @@ class UserStore:
 
         await self._run(_do)
 
+    # Pending subtitle searches
+
+    _SUBTITLE_SEARCH_COLUMNS = (
+        "id, chat_id, user_id, item_kind, item_id, language, language_name, "
+        "baseline, label, ticket_id, ticket_url, started_at, timeout_at, "
+        "event_id, message_id, reply_markup, read_ok")
+
+    async def add_pending_subtitle_search(
+            self, *, chat_id: int, user_id: int, item_kind: str, item_id: int,
+            language: str, language_name: str, baseline: int, label: str,
+            ticket_id: int, ticket_url: str, timeout_minutes: int,
+            event_id: Optional[int] = None) -> int:
+        """Start polling a subtitle search; returns the row id. event_id is
+        the autofix_events row the search logged, where its outcome and any
+        refund are written."""
+        def _do() -> int:
+            with self._conn() as c:
+                return c.execute(
+                    """
+                    INSERT INTO pending_subtitle_searches (
+                        chat_id, user_id, item_kind, item_id, language,
+                        language_name, baseline, label, ticket_id, ticket_url,
+                        event_id, timeout_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                              datetime('now', ?))
+                    """,
+                    (chat_id, user_id, item_kind, item_id, language,
+                     language_name, baseline, label, ticket_id, ticket_url,
+                     event_id, f"+{int(timeout_minutes)} minutes"),
+                ).lastrowid
+        return await self._run(_do)
+
+    async def list_pending_subtitle_searches(
+            self) -> list[PendingSubtitleSearch]:
+        """The searches still being polled, oldest first."""
+        def _do() -> list[tuple]:
+            with self._conn() as c:
+                return c.execute(
+                    f"SELECT {self._SUBTITLE_SEARCH_COLUMNS} "
+                    "FROM pending_subtitle_searches WHERE status = ? "
+                    "ORDER BY id", (OUTCOME_PENDING,)).fetchall()
+        return [PendingSubtitleSearch(
+            id=r[0], chat_id=r[1], user_id=r[2], item_kind=r[3], item_id=r[4],
+            language=r[5], language_name=r[6] or r[5], baseline=r[7] or 0,
+            label=r[8] or "", ticket_id=r[9], ticket_url=r[10] or "",
+            started_at=r[11], timeout_at=r[12], event_id=r[13],
+            message_id=r[14], reply_markup=r[15] or "", read_ok=r[16] or 0)
+            for r in await self._run(_do)]
+
+    async def set_subtitle_search_message(self, search_id: int,
+                                          message_id: int,
+                                          reply_markup: str = "") -> None:
+        """Attach the message the search's Progress card lives on, with its
+        keyboard as JSON ("" for none) so the final edit keeps it."""
+        def _do() -> None:
+            with self._conn() as c:
+                c.execute(
+                    "UPDATE pending_subtitle_searches SET message_id = ?, "
+                    "reply_markup = ? WHERE id = ?",
+                    (message_id, reply_markup, search_id))
+        await self._run(_do)
+
+    async def mark_subtitle_search_read(self, search_id: int) -> None:
+        """A check of the video's subtitles worked for this search."""
+        def _do() -> None:
+            with self._conn() as c:
+                c.execute("UPDATE pending_subtitle_searches SET read_ok = 1 "
+                          "WHERE id = ?", (search_id,))
+        await self._run(_do)
+
+    async def finish_subtitle_search(self, search_id: int, status: str, *,
+                                     refund: bool = False) -> bool:
+        """End a search: status 'complete' or 'timeout'. Only a search still
+        pending is ended, so of two callers racing, one gets True and the
+        other False (it must not notify). The logged Fix event gets the same
+        outcome and, with refund, stops counting against the daily limit."""
+        def _do() -> bool:
+            with self._conn() as c:
+                row = c.execute(
+                    "SELECT event_id FROM pending_subtitle_searches "
+                    "WHERE id = ? AND status = ?",
+                    (search_id, OUTCOME_PENDING)).fetchone()
+                if row is None:
+                    return False
+                c.execute(
+                    "UPDATE pending_subtitle_searches SET status = ? "
+                    "WHERE id = ?", (status, search_id))
+                if row[0] is not None:
+                    c.execute(
+                        "UPDATE autofix_events SET outcome = ?, refunded = ? "
+                        "WHERE id = ?", (status, 1 if refund else 0, row[0]))
+                return True
+        return await self._run(_do)
+
     # Service alarms
 
     async def list_alarms(self) -> list[tuple[str, str, bool]]:
@@ -2644,10 +2793,11 @@ class UserStore:
     async def prune_autofix_history(self) -> tuple[int, int]:
         """Delete rows nothing reads anymore, so neither table grows for the
         life of the install: pending_autofixes rows in a terminal state
-        (only 'pending' is ever polled) older than 7 days, and
-        autofix_events older than 30 days (count_autofix_24h looks back 24h;
-        the rest is kept for later lookups by item), and "Ask the Admin"
-        claims older than TICKET_ESCALATION_KEEP_DAYS. Returns
+        (only 'pending' is ever polled) older than 7 days, the same for
+        pending_subtitle_searches rows that are no longer pending (not
+        counted in the return value), and autofix_events older than 30 days
+        (count_autofix_24h looks back 24h; the rest is kept for later
+        lookups by item), and "Ask the Admin" claims older than TICKET_ESCALATION_KEEP_DAYS. Returns
         (pending_deleted, events_deleted).
         Called at startup and daily by the bot's job queue."""
         def _do() -> tuple[int, int]:
@@ -2660,6 +2810,12 @@ class UserStore:
                     """,
                     (OUTCOME_COMPLETE, OUTCOME_TIMEOUT, OUTCOME_FAILED),
                 ).rowcount
+                # Finished subtitle searches, the same 7 days (not counted
+                # in the return value).
+                c.execute(
+                    "DELETE FROM pending_subtitle_searches "
+                    "WHERE status != ? AND started_at < datetime('now', "
+                    "'-7 days')", (OUTCOME_PENDING,))
                 events = c.execute(
                     "DELETE FROM autofix_events WHERE occurred_at < datetime('now', ?)",
                     (f"-{AUTOFIX_HISTORY_DAYS} days",),

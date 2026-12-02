@@ -9,6 +9,7 @@ from typing import Final
 KIND_AUTO_FIX: Final = "auto-fix"
 KIND_REDOWNLOAD: Final = "redownload"
 KIND_MARK_FAILED: Final = "mark failed"
+KIND_SUBTITLE_SEARCH: Final = "subtitle search"
 
 # How it ended.
 OUTCOME_PENDING: Final = "pending"

@@ -66,6 +66,8 @@ logger = logging.getLogger("usher")
 
 # Ticket creation
 TITLE, PICK_MEDIA, PICK_SEASON, PICK_EPISODE, PICK_TYPE, DESCRIPTION, OFFER_AUTOFIX, CONFIRM_AUTOFIX = range(8)
+# Ticket creation, the Subtitle fix choice and its language picker
+PICK_SUBTITLE_FIX, PICK_SUBTITLE_LANG = 8, 9
 # Post-completion follow-up
 AWAIT_COMMENT = 100
 # Plex link flow
@@ -97,6 +99,8 @@ ISSUE_TYPES: Final = {
 }
 
 AUTOFIX_ELIGIBLE_TYPES = {1, 2, 3}
+# The Issue type of a Subtitles Ticket.
+ISSUE_TYPE_SUBTITLES: Final = 3
 
 # Maps Seerr's issueType enum string (from webhook payloads) to a (emoji, label)
 # pair. Subtitle/Subtitles spelling varies between Seerr forks.
@@ -1123,7 +1127,8 @@ async def reset_stale_flows(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
 ISSUE_KEYS: Final = ("media", "search_results", "seasons", "season", "episode",
                      "issue_type", "description", "research_parent",
                      "submitting_ticket", "rq_jump_media", "hub_origin",
-                     "issue_chat", "issue_chat_draft")
+                     "issue_chat", "issue_chat_draft", "subtitle_lang",
+                     "subtitle_offered")
 # The ones force-ending the /issue conversation leaves alone: a jump that
 # ends it hands the Hub origin to the next flow, and submitting_ticket belongs
 # to the in-flight submit (it pops its own marker itself).

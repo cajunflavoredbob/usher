@@ -39,6 +39,7 @@ from webui import attach_webui, set_token_rejected
 from _version import __version__ as USHER_VERSION
 
 from bot.autofix_poll import poll_pending_autofixes
+from bot.subtitle_fix import SUBTITLE_POLL_INTERVAL_S, poll_subtitle_searches
 from bot.htmlcap import cap_html
 from bot.progress_card import poll_progress_cards
 from bot.callback_prefixes import (
@@ -782,6 +783,12 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
         name="autofix_poller",
     )
     app.job_queue.run_repeating(
+        poll_subtitle_searches,
+        interval=SUBTITLE_POLL_INTERVAL_S,
+        first=AUTOFIX_POLL_FIRST_DELAY_S,
+        name="subtitle_fix_poller",
+    )
+    app.job_queue.run_repeating(
         check_alarms,
         interval=ALARM_INTERVAL_S,
         first=ALARM_FIRST_DELAY_S,
@@ -1152,6 +1159,7 @@ _CONVERSATION_USER_DATA_KEYS = REPLY_MARKER_KEYS + (
     "media", "search_results", "seasons", "season",
     "episode", "issue_type", "description",
     "submitting_ticket", "issue_chat", "issue_chat_draft",
+    "subtitle_lang", "subtitle_offered",
     "research_parent",
     "awaiting_comment_for", "awaiting_comment_chat",
 ) + _RQ_KEYS + (

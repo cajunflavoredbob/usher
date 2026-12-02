@@ -39,6 +39,10 @@ TICKET_EPISODE_PAGE: Final = "ep_page"
 ISSUE_TYPE: Final = "type"
 TICKET_AUTOFIX_OFFER: Final = "autofix"
 TICKET_AUTOFIX_CONFIRM: Final = "confirm"
+TICKET_SUBFIX_OFFER: Final = "subfix"  # subfix:<version>:<none|wrong|sync|no>
+                                      # the Subtitle fix choice
+TICKET_SUBFIX_LANG: Final = "sublang"  # sublang:<version>:<code2> its language
+                                      # picker
 TICKET_CANCEL: Final = "cancel"
 TICKET_RESEARCH_PARENT: Final = "research_parent"
 

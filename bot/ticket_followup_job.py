@@ -195,9 +195,13 @@ async def _followup_after_autofix(app, store: UserStore, row: TicketFollowup,
     if closing and not (age >= close_age and
                         now - parse_db_time(row.asked_at) >= close_age - delay):
         return
-    # The Ticket's Auto-fix, or the bot's own retry after it, still runs.
+    # The Ticket's Auto-fix, or the bot's own retry after it, or its
+    # subtitle search, still runs.
     if any(f.ticket_id == row.ticket_id
            for f in await store.list_pending_autofixes()):
+        return
+    if any(f.ticket_id == row.ticket_id
+           for f in await store.list_pending_subtitle_searches()):
         return
     seerr = app.bot_data.get("seerr")
     if seerr is None:
