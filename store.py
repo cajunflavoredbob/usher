@@ -1729,8 +1729,9 @@ class UserStore:
         """True when the language was newly chosen."""
         def _do() -> bool:
             with self._conn() as c:
-                # Only while the user is still Linked, in one statement, so an
-                # Unlink in between cannot leave an orphan row.
+                # Only while the user still has a mapping row, in one
+                # statement, so an Unlink in between cannot leave an
+                # orphan row.
                 return c.execute(
                     "INSERT OR IGNORE INTO subtitle_languages "
                     "(telegram_id, code2) SELECT ?, ? WHERE EXISTS "

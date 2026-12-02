@@ -382,7 +382,7 @@ async def test_a_user_can_hold_at_most_twenty_languages(fresh_store):
     assert len(_flat(upd)) <= 100
 
 
-async def test_an_add_that_is_ignored_tells_the_user_why(fresh_store):
+async def test_an_add_of_an_unavailable_language_or_unreadable_list_tells_the_user_why(fresh_store):
     import re
     from tests.test_no_service_names import SERVICE_NAME
     await _link(fresh_store, 1)

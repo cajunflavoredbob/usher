@@ -164,8 +164,9 @@ async def subtitle_toggle(update: Update,
     """A language tap: drop it when chosen (a Linked user can always do
     this), else add it (only a language the service currently has enabled,
     and only up to MAX_SUBTITLE_LANGUAGES), then redraw the first page. An
-    add that is refused answers the tap with a short note. A user who is no
-    longer Linked changes nothing."""
+    add refused because the cap is reached, the language list can't be
+    read, or the language isn't enabled answers the tap with a short note.
+    A user who is no longer Linked changes nothing."""
     q = update.callback_query
     uid = update.effective_user.id
     code = q.data.split(":", 1)[1]
