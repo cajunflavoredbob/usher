@@ -839,8 +839,9 @@ async def _reporter_tip(ctx, tg_id: int, media: dict,
                         season: Optional[int], episode: Optional[int],
                         recent) -> str:
     """The transcode tip plus a blank line, or "" when there is no tip. The
-    offer is for one episode or a movie. A play from before the title's latest
-    Fix (`recent`, when there is one) gives no tip. Never raises."""
+    offer is for one episode or a movie. A play from before `recent` (the
+    newest Fix event in the last 30 days, of any kind, by anyone, on that
+    movie or episode) gives no tip. Never raises."""
     try:
         link = await ctx.bot_data["store"].get(tg_id)
     except Exception:
