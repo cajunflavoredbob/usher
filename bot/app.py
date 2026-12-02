@@ -55,6 +55,7 @@ from bot.callback_prefixes import (
     DIGEST_INFO,
     DOWNLOADS_LIMIT,
     NOTICE_TOGGLE,
+    SUBTITLE_CODE_PATTERN,
     SUBTITLE_PAGE,
     SUBTITLE_TOGGLE,
     DOWNLOADS_PAUSE,
@@ -695,7 +696,7 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(CallbackQueryHandler(
         subtitles_page, pattern=fr"^{SUBTITLE_PAGE}:[0-9]+$"))
     app.add_handler(CallbackQueryHandler(
-        subtitle_toggle, pattern=fr"^{SUBTITLE_TOGGLE}:[A-Za-z0-9_-]{{1,12}}$"))
+        subtitle_toggle, pattern=fr"^{SUBTITLE_TOGGLE}:{SUBTITLE_CODE_PATTERN}$"))
     app.add_handler(CallbackQueryHandler(account_unlink,
                                          pattern=fr"^{ACCOUNT_UNLINK}$"))
     # Requests Hub list buttons (New request is a request-conversation entry).

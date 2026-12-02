@@ -3234,7 +3234,8 @@ PING_DEADLINE_S = 20.0
 # (connection_check_job.TEST_TIMEOUT_S) sits above the sum.
 BAZARR_WARNINGS_DEADLINE_S = 5.0
 # The user store the Bazarr Test reads chosen languages from (set by
-# attach_webui; the daily check and Test all have no request to take it from).
+# attach_webui; _ping_connection takes no request, and the daily check has
+# none to give it).
 _warning_user_store = None
 
 

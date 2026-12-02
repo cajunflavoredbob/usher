@@ -63,6 +63,10 @@ def _flat(upd):
     return [pair for row in _buttons(upd) for pair in row]
 
 
+def _labels(upd):
+    return [t for t, _ in _flat(upd)]
+
+
 def _text(upd):
     return upd.callback_query.edits[-1]["text"]
 
@@ -84,6 +88,8 @@ async def _toggle(ctx, code, user_id=1):
 # --- store ---------------------------------------------------------------
 
 async def test_store_keeps_each_chosen_language_once_in_the_order_chosen(fresh_store):
+    await _link(fresh_store, 1)
+    await _link(fresh_store, 2)
     assert await fresh_store.list_subtitle_languages(1) == []
     assert await fresh_store.add_subtitle_language(1, "fr") is True
     assert await fresh_store.add_subtitle_language(1, "en") is True
@@ -93,6 +99,8 @@ async def test_store_keeps_each_chosen_language_once_in_the_order_chosen(fresh_s
 
 
 async def test_store_removes_one_language_and_reports_whether_it_was_there(fresh_store):
+    await _link(fresh_store, 1)
+    await _link(fresh_store, 2)
     await fresh_store.add_subtitle_language(1, "fr")
     await fresh_store.add_subtitle_language(1, "en")
     assert await fresh_store.remove_subtitle_language(1, "fr") is True
@@ -101,6 +109,8 @@ async def test_store_removes_one_language_and_reports_whether_it_was_there(fresh
 
 
 async def test_store_lists_every_chosen_language_once_across_users(fresh_store):
+    await _link(fresh_store, 1)
+    await _link(fresh_store, 2)
     await fresh_store.add_subtitle_language(1, "fr")
     await fresh_store.add_subtitle_language(2, "fr")
     await fresh_store.add_subtitle_language(2, "en")
@@ -125,6 +135,15 @@ async def test_unlinking_by_plex_username_removes_their_rows_too(fresh_store):
     assert await fresh_store.list_subtitle_languages(1) == []
 
 
+async def test_add_for_a_user_who_is_not_linked_stores_nothing(fresh_store):
+    assert await fresh_store.add_subtitle_language(9, "en") is False
+    assert await fresh_store.list_subtitle_languages(9) == []
+    await _link(fresh_store, 9)
+    await fresh_store.unlink(9)
+    assert await fresh_store.add_subtitle_language(9, "en") is False
+    assert await fresh_store.list_chosen_subtitle_languages() == []
+
+
 async def test_a_database_without_the_table_upgrades_and_keeps_its_rows(
         tmp_db_path, fresh_token_crypto):
     with sqlite3.connect(tmp_db_path) as c:
@@ -135,6 +154,7 @@ async def test_a_database_without_the_table_upgrades_and_keeps_its_rows(
         c.execute("PRAGMA user_version = 6")
     store = UserStore(tmp_db_path, crypto=fresh_token_crypto)
     assert (await store.get_prefs(7))["digest"] is True
+    await _link(store, 7)
     await store.add_subtitle_language(7, "en")
     assert await store.list_subtitle_languages(7) == ["en"]
 
@@ -195,7 +215,7 @@ async def test_two_languages_can_be_chosen_and_both_are_stored(fresh_store):
     await _toggle(ctx, "en")
     upd = await _toggle(ctx, "de")
     assert await fresh_store.list_subtitle_languages(1) == ["en", "de"]
-    ticked = [t for t, _ in _flat(upd) if t.startswith("✅")]
+    ticked = [t for t in _labels(upd) if t.startswith("✅")]
     assert ticked == ["✅ English", "✅ German"]
 
 
@@ -204,7 +224,7 @@ async def test_current_picks_are_listed_first(fresh_store):
     await fresh_store.add_subtitle_language(1, "de")
     ctx = _ctx(fresh_store, [EN, FR, DE])
     upd = await _open(ctx)
-    assert [t for t, _ in _flat(upd)][:3] == ["✅ German", "English", "French"]
+    assert _labels(upd)[:3] == ["✅ German", "English", "French"]
 
 
 async def test_a_pick_bazarr_no_longer_enables_stays_listed_and_removable(fresh_store):
@@ -213,7 +233,7 @@ async def test_a_pick_bazarr_no_longer_enables_stays_listed_and_removable(fresh_
     ctx = _ctx(fresh_store, [EN])
     upd = await _open(ctx)
     assert _flat(upd)[0] == ("✅ zz (not offered now)", f"{SUBTITLE_TOGGLE}:zz")
-    upd = await _toggle(ctx, "zz")
+    await _toggle(ctx, "zz")
     assert await fresh_store.list_subtitle_languages(1) == []
 
 
@@ -256,16 +276,16 @@ async def test_more_languages_than_fit_page_with_picks_on_the_first_page(
     await fresh_store.add_subtitle_language(1, "a7")
     ctx = _ctx(fresh_store, [_lang(c, c.upper()) for c in codes])
     first = await _open(ctx)
-    labels = [t for t, _ in _flat(first)]
+    labels = _labels(first)
     assert labels[:3] == ["✅ A7", "A1", "A2"]
     assert ("Next ➡️", f"{SUBTITLE_PAGE}:1") in _flat(first)
     assert not any(t.startswith("⬅️ Prev") for t in labels)
     second = await _open(ctx, data=f"{SUBTITLE_PAGE}:1")
-    assert [t for t, _ in _flat(second)][:3] == ["A3", "A4", "A5"]
+    assert _labels(second)[:3] == ["A3", "A4", "A5"]
     assert ("⬅️ Prev", f"{SUBTITLE_PAGE}:0") in _flat(second)
     last = await _open(ctx, data=f"{SUBTITLE_PAGE}:2")
-    assert [t for t, _ in _flat(last)][:1] == ["A6"]
-    assert not any(t.startswith("Next") for t in [t for t, _ in _flat(last)])
+    assert _labels(last)[:1] == ["A6"]
+    assert not any(t.startswith("Next") for t in _labels(last))
 
 
 async def test_the_first_page_grows_to_hold_every_pick(fresh_store, monkeypatch):
@@ -276,15 +296,15 @@ async def test_the_first_page_grows_to_hold_every_pick(fresh_store, monkeypatch)
     ctx = _ctx(fresh_store, [_lang(c, c.upper())
                              for c in ("a1", "a2", "a3", "a4")])
     upd = await _open(ctx)
-    assert [t for t, _ in _flat(upd)][:3] == ["✅ A1", "✅ A2", "✅ A3"]
+    assert _labels(upd)[:3] == ["✅ A1", "✅ A2", "✅ A3"]
 
 
-async def test_a_toggle_from_a_later_page_redraws_the_first_page(fresh_store, monkeypatch):
+async def test_a_toggle_redraws_the_card_with_the_new_pick_first(fresh_store, monkeypatch):
     monkeypatch.setattr(subtitles, "SUBTITLE_PAGE_SIZE", 2)
     await _link(fresh_store, 1)
     ctx = _ctx(fresh_store, [_lang(c, c.upper()) for c in ("a1", "a2", "a3")])
     upd = await _toggle(ctx, "a3")
-    assert [t for t, _ in _flat(upd)][0] == "✅ A3"
+    assert _labels(upd)[0] == "✅ A3"
 
 
 async def test_a_toggle_from_a_user_who_is_no_longer_linked_changes_nothing(fresh_store):
@@ -293,7 +313,9 @@ async def test_a_toggle_from_a_user_who_is_no_longer_linked_changes_nothing(fres
     assert await fresh_store.list_subtitle_languages(5) == []
     assert "Link your Plex account first." in _text(upd)
     # and a removal does not either
-    await fresh_store.add_subtitle_language(5, "en")
+    with fresh_store._conn() as c:
+        c.execute("INSERT INTO subtitle_languages (telegram_id, code2) "
+                  "VALUES (5, 'en')")
     await _toggle(ctx, "en", user_id=5)
     assert await fresh_store.list_subtitle_languages(5) == ["en"]
 
@@ -315,8 +337,63 @@ async def test_the_card_text_names_no_backend_service(fresh_store):
     for ctx in (_ctx(fresh_store, [EN]), _ctx(fresh_store, unreadable=True),
                 _ctx(fresh_store, configured=False)):
         upd = await _open(ctx)
-        shown = _text(upd) + " ".join(t for t, _ in _flat(upd))
+        shown = _text(upd) + " ".join(_labels(upd))
         assert not re.search(SERVICE_NAME, shown), shown
+
+
+async def test_a_stale_card_can_still_remove_a_pick_when_bazarr_is_not_set_up(fresh_store):
+    await _link(fresh_store, 1)
+    await fresh_store.add_subtitle_language(1, "en")
+    ctx = _ctx(fresh_store, configured=False)
+    await _toggle(ctx, "en")
+    assert await fresh_store.list_subtitle_languages(1) == []
+
+
+async def test_a_pick_bazarr_no_longer_lists_at_all_still_explains_itself(fresh_store):
+    await _link(fresh_store, 1)
+    await fresh_store.add_subtitle_language(1, "zz")
+    upd = await _open(_ctx(fresh_store, []))
+    assert _flat(upd)[0][0] == "✅ zz (not offered now)"
+    assert "(not offered now) is no longer available" in _text(upd)
+
+
+async def test_a_language_code_the_button_route_cannot_match_is_not_offered(fresh_store):
+    import re
+    from bot.callback_prefixes import SUBTITLE_CODE_PATTERN
+    await _link(fresh_store, 1)
+    bad = [_lang("a.b", "Dot"), _lang("x" * 13, "Long"), _lang("x" * 70, "Huge")]
+    upd = await _open(_ctx(fresh_store, [EN] + bad))
+    assert _labels(upd) == ["English", "⬅️ Account"]
+    for _, data in _flat(upd)[:-1]:
+        assert re.fullmatch(f"{SUBTITLE_TOGGLE}:{SUBTITLE_CODE_PATTERN}", data)
+
+
+async def test_a_user_can_hold_at_most_twenty_languages(fresh_store):
+    await _link(fresh_store, 1)
+    codes = [f"l{i:02d}" for i in range(21)]
+    ctx = _ctx(fresh_store, [_lang(c, c.upper()) for c in codes])
+    for c in codes[:20]:
+        await _toggle(ctx, c)
+    upd = await _toggle(ctx, codes[20])
+    assert len(await fresh_store.list_subtitle_languages(1)) == 20
+    assert upd.callback_query.answers[-1][0] == "You can choose up to 20 languages."
+    upd = await _toggle(ctx, codes[0])  # a removal still works at the cap
+    assert len(await fresh_store.list_subtitle_languages(1)) == 19
+    assert len(_flat(upd)) <= 100
+
+
+async def test_an_add_that_is_ignored_tells_the_user_why(fresh_store):
+    import re
+    from tests.test_no_service_names import SERVICE_NAME
+    await _link(fresh_store, 1)
+    upd = await _toggle(_ctx(fresh_store, [EN]), "qq")
+    gone = upd.callback_query.answers[-1][0]
+    assert gone == "That language isn't available now."
+    upd = await _toggle(_ctx(fresh_store, unreadable=True), "en")
+    down = upd.callback_query.answers[-1][0]
+    assert down == "I couldn't load the languages just now. Try again soon."
+    assert not re.search(SERVICE_NAME, gone + down)
+    assert await fresh_store.list_subtitle_languages(1) == []
 
 
 # --- Test Bazarr ---------------------------------------------------------
@@ -382,6 +459,7 @@ async def test_the_bazarr_test_lists_a_chosen_language_that_is_not_enabled(
         async def get_languages(self):
             return [_lang("en", "English")]
 
+    await _link(fresh_store, 1)
     await fresh_store.add_subtitle_language(1, "fr")
     monkeypatch.setattr(webui, "BazarrClient", lambda *a, **k: Fake())
     monkeypatch.setattr(webui, "_warning_user_store", fresh_store)

@@ -1,5 +1,5 @@
-"""The Account Hub's "Subtitles" card: a Linked user chooses the Subtitle
-languages Usher fetches for every title they Request, Follow or Subscribe to.
+"""The Account Hub's "Subtitles" card: a Linked user chooses the languages
+Usher is to fetch subtitles in (the fetch itself lands in ticket #98).
 
 The languages offered are the ones enabled in the subtitle service (read on
 each tap, never cached). When that read fails the card says so and lists only
@@ -14,7 +14,10 @@ from typing import Optional
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
-from bot.callback_prefixes import SUBTITLE_PAGE, SUBTITLE_TOGGLE
+import re
+
+from bot.callback_prefixes import (SUBTITLE_CODE_PATTERN, SUBTITLE_PAGE,
+                                   SUBTITLE_TOGGLE)
 from bot.digest import is_linked
 from bot.hub import back_button, hub_rows
 from bot.shared import edit_or_send, record_btn
@@ -23,6 +26,11 @@ logger = logging.getLogger("usher")
 
 # Languages on one page of the card.
 SUBTITLE_PAGE_SIZE = 8
+# Most languages one User can hold: keeps the first page, which holds every
+# pick, inside Telegram's limit on buttons per message.
+MAX_SUBTITLE_LANGUAGES = 20
+
+_CODE = re.compile(SUBTITLE_CODE_PATTERN)
 
 _EXPLAIN = ("I'll fetch subtitles in these languages for everything you "
             "request, follow or subscribe to.")
@@ -44,14 +52,14 @@ async def _enabled_languages(bazarr) -> Optional[list[tuple[str, str]]]:
         if not isinstance(row, dict) or not row.get("enabled"):
             continue
         code = row.get("code2")
-        if isinstance(code, str) and code:
+        if isinstance(code, str) and _CODE.fullmatch(code):
             out.append((code, str(row.get("name") or code)))
     return sorted(out, key=lambda item: item[1].lower())
 
 
 def _pages(picks: list[str], enabled: Optional[list[tuple[str, str]]]
            ) -> list[list[tuple[str, str, bool, bool]]]:
-    """Pages of (code, label, chosen, offered): picks first, in the order
+    """Pages of (code, name, chosen, offered): picks first, in the order
     chosen, then the other enabled languages. The first page holds every
     pick, even when that is more than a page. `enabled` None (the list could
     not be read) offers nothing but the picks, none marked as gone."""
@@ -78,12 +86,12 @@ def _label(name: str, chosen: bool, offered: bool) -> str:
 
 async def _card(store, bazarr, telegram_id: int, page: int
                 ) -> tuple[str, InlineKeyboardMarkup]:
-    picks = await store.list_subtitle_languages(telegram_id)
-    enabled = await _enabled_languages(bazarr)
-    lines = ["💬 <b>Subtitles</b>", "", _EXPLAIN]
     if bazarr is None:
         return ("💬 <b>Subtitles</b>\n\nSubtitles aren't available on this "
                 "server.", InlineKeyboardMarkup([[back_button("account")]]))
+    picks = await store.list_subtitle_languages(telegram_id)
+    enabled = await _enabled_languages(bazarr)
+    lines = ["💬 <b>Subtitles</b>", "", _EXPLAIN]
     if enabled is None:
         lines += ["", "I couldn't load the list of languages just now, so "
                   "only your current picks are shown. Tap one to remove it."]
@@ -96,7 +104,7 @@ async def _card(store, bazarr, telegram_id: int, page: int
     page = min(max(page, 0), len(pages) - 1)
     if len(pages) > 1:
         lines += ["", f"Page {page + 1} of {len(pages)}."]
-    if any(not offered for _, _, _, offered in pages[page]) and enabled:
+    if any(not offered for _, _, _, offered in pages[page]) and enabled is not None:
         lines += ["", "A pick marked (not offered now) is no longer "
                   "available; tap it to remove it."]
     buttons = [InlineKeyboardButton(
@@ -153,21 +161,32 @@ async def subtitles_page(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
 
 async def subtitle_toggle(update: Update,
                           ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """A language tap: drop it when chosen, else add it (only a language the
-    service currently has enabled), then redraw the first page. A user who
-    is no longer Linked, or a server with no subtitle service, changes
-    nothing."""
+    """A language tap: drop it when chosen (a Linked user can always do
+    this), else add it (only a language the service currently has enabled,
+    and only up to MAX_SUBTITLE_LANGUAGES), then redraw the first page. An
+    add that is refused answers the tap with a short note. A user who is no
+    longer Linked changes nothing."""
     q = update.callback_query
-    await q.answer()
     uid = update.effective_user.id
     code = q.data.split(":", 1)[1]
-    bazarr = ctx.bot_data.get("bazarr")
-    if bazarr is not None and await is_linked(ctx, uid):
+    note = ""
+    if await is_linked(ctx, uid):
         store = ctx.bot_data["store"]
-        if code in await store.list_subtitle_languages(uid):
+        picks = await store.list_subtitle_languages(uid)
+        bazarr = ctx.bot_data.get("bazarr")
+        if code in picks:
             await store.remove_subtitle_language(uid, code)
-        else:
+        elif bazarr is not None:
             enabled = await _enabled_languages(bazarr)
-            if enabled is not None and code in dict(enabled):
+            if len(picks) >= MAX_SUBTITLE_LANGUAGES:
+                note = (f"You can choose up to {MAX_SUBTITLE_LANGUAGES} "
+                        "languages.")
+            elif enabled is None:
+                note = ("I couldn't load the languages just now. Try again "
+                        "soon.")
+            elif code not in dict(enabled):
+                note = "That language isn't available now."
+            else:
                 await store.add_subtitle_language(uid, code)
+    await q.answer(note)
     await _show(update, ctx)

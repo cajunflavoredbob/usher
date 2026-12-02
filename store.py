@@ -1729,10 +1729,13 @@ class UserStore:
         """True when the language was newly chosen."""
         def _do() -> bool:
             with self._conn() as c:
+                # Only while the user is still Linked, in one statement, so an
+                # Unlink in between cannot leave an orphan row.
                 return c.execute(
                     "INSERT OR IGNORE INTO subtitle_languages "
-                    "(telegram_id, code2) VALUES (?, ?)",
-                    (telegram_id, code2)).rowcount > 0
+                    "(telegram_id, code2) SELECT ?, ? WHERE EXISTS "
+                    "(SELECT 1 FROM user_mapping WHERE telegram_id = ?)",
+                    (telegram_id, code2, telegram_id)).rowcount > 0
         return await self._run(_do)
 
     async def remove_subtitle_language(self, telegram_id: int,
@@ -1755,11 +1758,15 @@ class UserStore:
                     "ORDER BY code2").fetchall()]
         return await self._run(_do)
 
+    @staticmethod
+    def _delete_subtitle_rows(c, telegram_ids: list[int]) -> None:
+        c.executemany("DELETE FROM subtitle_languages WHERE telegram_id = ?",
+                      [(i,) for i in telegram_ids])
+
     async def unlink(self, telegram_id: int) -> bool:
         def _do() -> bool:
             with self._conn() as c:
-                c.execute("DELETE FROM subtitle_languages "
-                          "WHERE telegram_id = ?", (telegram_id,))
+                self._delete_subtitle_rows(c, [telegram_id])
                 cur = c.execute(
                     "DELETE FROM user_mapping WHERE telegram_id = ?",
                     (telegram_id,),
@@ -1783,8 +1790,7 @@ class UserStore:
                     if r[0] != self.admin_telegram_id]
                 c.executemany("DELETE FROM user_mapping WHERE telegram_id = ?",
                               [(i,) for i in ids])
-                c.executemany("DELETE FROM subtitle_languages "
-                              "WHERE telegram_id = ?", [(i,) for i in ids])
+                self._delete_subtitle_rows(c, ids)
                 return ids
 
         return await self._run(_do)
