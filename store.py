@@ -2099,10 +2099,18 @@ class UserStore:
         tmdb_id: int,
         season: Optional[int] = None,
         episode: Optional[int] = None,
+        kinds: Optional[tuple] = None,
     ) -> Optional[RecentFixEvent]:
         """The newest Fix event on this item from anyone in the last 30
         days: a movie by tmdb_id; an episode by tmdb_id, season and episode.
-        None when there is none."""
+        With `kinds`, only events of those kinds count. None when there is
+        none."""
+        kind_sql = ""
+        kind_args: tuple = ()
+        if kinds is not None:
+            kind_sql = f"AND kind IN ({', '.join('?' * len(kinds))})"
+            kind_args = tuple(kinds)
+
         def _do() -> Optional[RecentFixEvent]:
             with self._conn() as c:
                 row = c.execute(
@@ -2114,10 +2122,11 @@ class UserStore:
                     WHERE media_type = ? AND tmdb_id = ?
                       AND season IS ? AND episode IS ?
                       AND occurred_at >= datetime('now', ?)
+                      """ + kind_sql + """
                     ORDER BY occurred_at DESC, id DESC LIMIT 1
                     """,
                     (media_type, tmdb_id, season, episode,
-                     f"-{AUTOFIX_HISTORY_DAYS} days"),
+                     f"-{AUTOFIX_HISTORY_DAYS} days") + kind_args,
                 ).fetchone()
             return RecentFixEvent(row[0], row[1], max(0, row[2])) if row else None
 

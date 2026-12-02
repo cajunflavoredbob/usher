@@ -270,6 +270,39 @@ async def test_a_play_after_the_latest_fix_gives_the_tip():
     assert (await _offer(ctx)).startswith("💡")
 
 
+def _events(*events):
+    """A recent_fix_event stand-in over (kind, age_seconds) pairs, newest
+    first: it returns the first pair that passes the kinds filter."""
+    async def lookup(media_type, tmdb_id, season=None, episode=None,
+                     kinds=None):
+        for kind, age in events:
+            if kinds is None or kind in kinds:
+                return RecentFixEvent(kind, "complete", age)
+        return None
+    return lookup
+
+
+@pytest.mark.parametrize("kind", ["subtitle search", "subtitle replace",
+                                  "subtitle sync"])
+async def test_a_play_older_than_only_a_subtitle_fix_still_gives_the_tip(kind):
+    ctx = _ctx(tau=_tau(rows=_played(10_000)))
+    ctx.bot_data["store"].recent_fix_event.side_effect = _events((kind, 7200))
+    text = await _offer(ctx)
+    assert text.startswith("💡")
+    assert "A subtitle " in text
+
+
+@pytest.mark.parametrize("kind", ["auto-fix", "redownload", "mark failed"])
+async def test_a_play_older_than_a_video_fix_gives_no_tip_after_a_subtitle_fix(
+        kind):
+    ctx = _ctx(tau=_tau(rows=_played(10_000)))
+    ctx.bot_data["store"].recent_fix_event.side_effect = _events(
+        ("subtitle sync", 60), (kind, 7200))
+    text = await _offer(ctx)
+    assert "💡" not in text
+    assert "A subtitle sync" in text
+
+
 async def test_the_subtitle_fix_choice_starts_with_the_tip():
     ctx = _ctx(SUBTITLES, bazarr=object())
     text = await _offer(ctx)

@@ -4,8 +4,8 @@ to their screen, shown before the Auto-fix offer (or the Subtitle fix choice).
 The play comes from the same history query and row pick as the Admin's
 playback lines (bot/playback.py last_play), read under the same time limit.
 The tip matches the Reporter by their Plex username only, with the title's
-Plex rating key. A play from before the newest Fix event in the last 30 days
-(of any kind, by anyone) on that movie or episode gives no tip. Any failure (no Tautulli, no Plex username, no rating key, an
+Plex rating key. A play from before the newest Auto-fix, Redownload or Mark
+failed in the last 30 days (by anyone) on that movie or episode gives no tip. Any failure (no Tautulli, no Plex username, no rating key, an
 unmapped Reporter, no play found, an error, a timeout) gives no tip, so the
 offer is shown as it is without one.
 """
@@ -74,8 +74,8 @@ async def _tip(bot_data, plex_username, media, season, episode,
     if not play:
         return ""
     if fix_age_seconds is not None:
-        # A play from before the newest Fix event in the last 30 days gives
-        # no tip. A play with no readable date can't be placed after the Fix
+        # A play from before the newest Fix that replaced the video, in the
+        # last 30 days, gives no tip. A play with no readable date can't be placed after the Fix
         # either.
         played = playback.play_time(play[0])
         if played is None or played < time.time() - fix_age_seconds:
@@ -88,8 +88,8 @@ async def transcode_tip(bot_data, *, plex_username: Optional[str], media: dict,
                         fix_age_seconds: Optional[int] = None) -> str:
     """The tip for the Reporter's last play of `media` (one episode or a
     movie), or "" when there is none or it cannot be worked out. When the
-    newest Fix event in the last 30 days (of any kind, by anyone) on that
-    movie or episode ran `fix_age_seconds` ago, a play from before it gives
+    newest Auto-fix, Redownload or Mark failed in the last 30 days (by
+    anyone) on that movie or episode ran `fix_age_seconds` ago, a play from before it gives
     no tip. Never raises;
     the whole lookup, the rating key read included, ends after
     PLAYBACK_TIMEOUT_S."""

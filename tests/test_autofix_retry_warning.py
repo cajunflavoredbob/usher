@@ -55,6 +55,24 @@ async def test_the_newest_event_wins(fresh_store: UserStore):
     assert (await fresh_store.recent_fix_event("movie", 5)).kind == "mark failed"
 
 
+async def test_a_kinds_filter_skips_a_newer_subtitle_event(
+        fresh_store: UserStore):
+    video = ("auto-fix", "redownload", "mark failed")
+    await fresh_store.log_autofix(1, "movie", 5, kind="auto-fix")
+    await fresh_store.log_autofix(1, "movie", 5, kind="subtitle sync")
+    assert (await fresh_store.recent_fix_event("movie", 5)).kind == "subtitle sync"
+    found = await fresh_store.recent_fix_event("movie", 5, kinds=video)
+    assert found.kind == "auto-fix"
+
+
+async def test_a_kinds_filter_finds_nothing_when_only_subtitle_events_exist(
+        fresh_store: UserStore):
+    video = ("auto-fix", "redownload", "mark failed")
+    await fresh_store.log_autofix(1, "movie", 5, kind="subtitle search")
+    assert (await fresh_store.recent_fix_event("movie", 5)).kind == "subtitle search"
+    assert await fresh_store.recent_fix_event("movie", 5, kinds=video) is None
+
+
 # --- the offer -----------------------------------------------------------------
 
 

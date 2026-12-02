@@ -840,8 +840,8 @@ async def _reporter_tip(ctx, tg_id: int, media: dict,
                         recent) -> str:
     """The transcode tip plus a blank line, or "" when there is no tip. The
     offer is for one episode or a movie. A play from before `recent` (the
-    newest Fix event in the last 30 days, of any kind, by anyone, on that
-    movie or episode) gives no tip. Never raises."""
+    newest Auto-fix, Redownload or Mark failed in the last 30 days, by
+    anyone, on that movie or episode) gives no tip. Never raises."""
     try:
         link = await ctx.bot_data["store"].get(tg_id)
     except Exception:
@@ -922,8 +922,17 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     # The offer's buttons carry the version of the draft that started the
     # lookup, never a newer one.
     version = _current_version(ctx)
+    # The tip is hidden only by a Fix that replaced the video file, so a
+    # subtitle Fix newer than that does not count for it.
+    tip_event = recent
+    if recent is not None and recent.kind in _SUBTITLE_KINDS:
+        tip_event = await store.recent_fix_event(
+            media["type"], media["tmdb_id"],
+            ctx.user_data.get("season") if is_tv else None,
+            episode if is_tv else None,
+            kinds=_VIDEO_KINDS)
     tip = await _reporter_tip(ctx, tg_id, media,
-                              ctx.user_data.get("season"), episode, recent)
+                              ctx.user_data.get("season"), episode, tip_event)
     if _replaced(update, ctx):
         # Another chat's /issue took the draft while the tip was looked up.
         return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,
@@ -971,6 +980,7 @@ _FIX_KIND_NAMES = {KIND_AUTO_FIX: "An Auto-fix",
                    KIND_SUBTITLE_SYNC: "A subtitle sync"}
 _SUBTITLE_KINDS = (KIND_SUBTITLE_SEARCH, KIND_SUBTITLE_REPLACE,
                    KIND_SUBTITLE_SYNC)
+_VIDEO_KINDS = (KIND_AUTO_FIX, KIND_REDOWNLOAD, KIND_MARK_FAILED)
 
 
 def _fix_age_text(seconds: int) -> str:
