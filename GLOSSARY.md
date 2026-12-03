@@ -80,18 +80,18 @@ A Fix that deletes the file and searches for it again.
 A Fix that blocklists the current release (when one is found), deletes the file, then searches again.
 
 **Auto-fix**:
-A Fix the Reporter starts themselves on one episode or movie, allowed by the Admin's allowlist and daily limit: a Redownload, or a Mark failed on an Audio Ticket. On an Audio Ticket the release on disk is skipped if it can be identified, so it is not grabbed again; the Admin approved Users triggering a blocklist this way for Audio Tickets only.
+A Fix the Reporter starts themselves on one episode or movie, allowed by the Admin's allowlist and daily limit: a Redownload, or a Mark failed on an Audio Ticket. On an Audio Ticket the release on disk is skipped if it can be identified, so it is not grabbed again. The Admin approved Users triggering a blocklist this way for Audio Tickets only.
 _Avoid_: self-fix, re-search
 
 **Repeat**:
-A finished Fix whose replacement looks like it did not fix the problem, for one of two reasons. Same release: it looks like the same release as the file it replaced; the bot compares release name, or else group, quality and size. Language: on an Audio Ticket the new file's audio lacks the title's original language, or on a Subtitles Ticket the new file has none of the Reporter's Subtitle languages (built in, or separate in Bazarr); the message names it ("no English audio"). Either reason counts, whatever the other says. A Repeat is a hint, not proof; a wanted language Usher does not know, an unknown original language or audio track, or an unreadable service is never a reason. A Repeat for a missing subtitle never blocklists (the subtitle service may not have fetched yet), though it still refunds and offers Ask the Admin.
+A finished Fix whose replacement looks like it did not fix the problem, for one of two reasons. Same release: it looks like the same release as the file it replaced. The bot compares release name, or else group, quality and size. Language: on an Audio Ticket the new file's audio lacks the title's original language, or on a Subtitles Ticket the new file has none of the Reporter's Subtitle languages, built in or separate in Bazarr. The message names it, such as "no English audio". Either reason counts, whatever the other says. A Repeat is a hint, not proof. A wanted language Usher does not know, an unknown original language or audio track, or an unreadable service is never a reason. A Repeat for a missing subtitle never blocklists, because the subtitle service may not have fetched yet, though it still refunds and offers Ask the Admin.
 
 **Stuck download**:
 A download Usher started, for a Request or a Ticket's Fix, that has finished but that the server will not add to the library without the Admin. The Reporter or Requester is told it waits on the Admin. The Admin can import it, or remove it, block that release and search again. Downloads the server starts on its own, such as upgrades and new episodes, never count.
 _Avoid_: manual interaction, stuck file, stuck import
 
 **Ask the Admin**:
-A Reporter's one-tap request, after a Repeat or a comment, that the Admin try a different release. The bot sends the Admin a DM with Mark Failed first, once per Ticket. On a subtitle Ticket (one with a subtitle fix row) the wording is about the subtitles instead, and the DM has no Mark Failed button.
+A Reporter's one-tap request, after a Repeat or a comment, that the Admin try a different release. The bot sends the Admin a DM with Mark Failed first, once per Ticket. On a subtitle Ticket, one with a subtitle fix row, the wording is about the subtitles instead, and the DM has no Mark Failed button.
 
 **Auto-fix blocklists on a repeat**:
 An Admin setting, off by default, that makes the bot run Mark Failed once by itself when a Reporter's Auto-fix is a Repeat. The retry is marked so its own Repeat never triggers it again.
@@ -99,7 +99,7 @@ An Admin setting, off by default, that makes the bot run Mark Failed once by its
 ## Subtitles
 
 **Subtitle language**:
-A language a Linked user has chosen for subtitles. A User may choose several. Chosen on the Account Hub's Subtitles card, from the languages enabled in Bazarr; Unlink deletes them.
+A language a Linked user has chosen for subtitles. A User may choose several. Chosen on the Account Hub's Subtitles card, from the languages enabled in Bazarr. Unlink deletes them.
 
 **Tracked title**:
 A movie or show a User Requested, Follows or has a Subscription to, whatever their notice settings. The Subtitle fetch covers Tracked titles.
@@ -108,8 +108,8 @@ A movie or show a User Requested, Follows or has a Subscription to, whatever the
 Usher asking Bazarr ahead of time for the missing Subtitle languages of every Tracked title, so subtitles are usually there before the User presses play. Only the Admin's Bazarr connection and its "Fetch subtitles for tracked titles" setting turn it on.
 
 **Subtitle fix**:
-A Fix through Bazarr that leaves the video file alone: search for a subtitle, replace the current one, or re-time it. Searching ("No subtitles" on a Subtitles Ticket), replacing ("Wrong subtitles") and re-timing ("Out of sync") are all built; the last two need a separate subtitle file in the language. It takes a daily-limit slot like an Auto-fix and is logged as a subtitle search, subtitle replace or subtitle sync. The Admin runs the same three from the Fix menu (Search, Replace and Sync subtitles) with no daily limit.
-_Avoid_: Redownload (that deletes the video)
+A Fix through Bazarr that leaves the video file alone: search for a subtitle, replace the current one, or re-time it. On a Subtitles Ticket the Reporter picks them as "No subtitles", "Wrong subtitles" and "Out of sync". Replacing and re-timing need a separate subtitle file in the language. It takes a daily-limit slot like an Auto-fix and is logged as a subtitle search, subtitle replace or subtitle sync. The Admin runs the same three from the Fix menu as Search, Replace and Sync subtitles, with no daily limit.
+_Avoid_: Redownload, which deletes the video
 
 ## Requests and notifications
 

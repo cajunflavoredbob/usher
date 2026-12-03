@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.23.0] - 2026-12-03
+
+### Added
+
+- **Bazarr connection**: a Bazarr page in the web admin panel takes the URL and API key, a "Fetch subtitles for tracked titles" switch and a cap on searches per pass. Test Bazarr checks the connection and passes with warnings for what is missing, such as language profiles or providers. It fails only when Bazarr cannot be reached or rejects the key.
+- **Subtitle languages**: Linked users pick the languages they want subtitles in on a new Subtitles card in the Account Hub, shown when Bazarr is set up. Unlink deletes them.
+- **Subtitle fetch**: with the switch on, Usher asks Bazarr every 6 hours for the missing subtitle languages of every movie and show a User Requested, Follows or is Subscribed to. It skips a language the file already has or the title's Bazarr language profile covers, and retries a missing one after 1, 3 and 7 days.
+- **Subtitle fixes on Tickets**: with Bazarr connected, a Subtitles Ticket on one episode or a movie offers No subtitles, Wrong subtitles and Out of sync instead of deleting the video. Usher searches for, replaces or re-times the subtitle through Bazarr, watches for the result, and tells the Reporter. These follow the Auto-fix allowlist and daily limit, and the day's use is given back when nothing comes of a search or replace.
+- **Subtitle actions in the Admin's Fix menu**: Search subtitles, Replace subtitles and Sync subtitles sit beside Redownload and Mark failed on a Subtitles Ticket, with no daily limit.
+- **File languages on Tickets**: the Admin's Ticket card and new-Ticket DM show the file's audio and subtitle languages, such as "Audio: eng, jpn. Subtitles: eng (separate), spa (built in)".
+- **Transcode tip**: when the Reporter's last play of the title was transcoded, the Auto-fix offer and the Subtitle fix choice start with which parts were converted and a step to try first: set the app's video quality to Original or Maximum. Needs Tautulli.
+- **Test all** on the panel's Settings overview runs the Test of every set-up connection at once and updates each row with its result.
+
+### Changed
+
+- **Audio Ticket Auto-fix** is now a Mark failed: it blocklists the release on disk when Radarr or Sonarr can identify it, so the same wrong-language release is not grabbed again. The offer and confirmation say so.
+- **Repeat** now also covers language: an Audio Ticket's new file that still lacks the title's original language, or a Subtitles Ticket's new file with none of the Reporter's subtitle languages, counts as a Repeat. The day's use is given back and Ask the Admin is offered. A missing subtitle never triggers blocklist-on-repeat.
+- **Ask the Admin** on a subtitle Ticket talks about the subtitles, and its DM has no Mark Failed button.
+
 ## [0.22.0] - 2026-12-01
 
 ### Added
