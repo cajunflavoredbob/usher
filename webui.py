@@ -2959,9 +2959,9 @@ async def bazarr_languages_post(request: web.Request) -> web.Response:
     """Enable a language Bazarr knows, or disable one no User chose. Bazarr's
     save replaces its whole enabled list, so the list is read fresh, changed
     by this one code and sent whole; no other Bazarr setting is sent. Changes
-    through this route run one at a time (a second Admin tab included). A
-    change made in Bazarr's own UI between the read and the write is not
-    covered: the write replaces it."""
+    through this route run one at a time (a second Admin tab included).
+    Usher sends the whole list it read, so a change made in Bazarr's own UI
+    in between is overwritten if Bazarr applies the list as given."""
     form = await request.post()
     csrf_resp = _csrf_check_or_403(request, form)
     if csrf_resp is not None:
