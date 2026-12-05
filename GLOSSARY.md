@@ -130,15 +130,15 @@ A Linked user's or the Admin's ask to be told about a title. For a movie, once w
 _Avoid_: Follow and Unfollow in anything a User sees, watch, availability watch, track
 
 **Notifications**:
-The menu under Account, 🔔 Notifications. It lists Subscriptions and Digest, hides whatever the server has off, and says there is nothing to set when it has everything off. The Subscriptions page is one list of a User's Subscriptions with a remove button each, and holds the Automatic subscriptions switch when the server has a watch stats connection. The Digest page holds the User's Digest on/off switch. Coming soon gets an entry once its page is built.
+The menu under Account's Notifications button. It lists Subscriptions and Digest, hides whatever the server has off, and says there is nothing to set when it has everything off. The Subscriptions page is one list of a User's Subscriptions with a remove button each, and holds the Automatic subscriptions switch when the server has a watch stats connection. The Digest page holds the User's Digest on/off switch. Coming soon gets an entry once its page is built.
 _Avoid_: Notices
 
 **Digest**:
-A message listing the new movies and new shows added to the server since the last Digest of its slot. New episodes or seasons of shows already on the server are left out, because Subscriptions cover them. An empty period sends nothing. The Admin sets when it goes: Digest and Coming soon share three slots, Daily (an hour), Weekly (a day of the week and an hour) and Monthly (the start, middle or end of the month, meaning the 1st, the 15th or the last day, and an hour), each with its own on/off, plus an on/off for the Digest and one for Coming soon.
+A message listing the new movies and new shows added to the server since the last Digest of its slot. New episodes or seasons of shows already on the server are left out, because Subscriptions cover them. An empty period sends nothing. The Admin sets when it goes: Digest and Coming soon share three slots: Daily at an hour, Weekly on a day of the week at an hour, and Monthly at the start, middle or end of the month, meaning the 1st, the 15th or the last day, at an hour. Each slot has its own on/off, and the Digest and Coming soon each have one too.
 _Avoid_: newsletter, summary
 
 **Time zone**:
-The Admin's chosen zone, picked on the panel's Messages to Users page, for the Digest schedule hours (only the Daily hour is read today), the episode days in Coming this week, the panel's tested times, the Played date and older Request or Ticket dates, Share Expiry dates and the backup names. Log times, Tautulli query dates and movie release days are not in it. When none is chosen, the container's own zone is used.
+The Admin's chosen zone, picked on the panel's Messages to Users page, for the Digest schedule hours, the episode days in Coming this week, the panel's tested times, the Played date and older Request or Ticket dates, Share Expiry dates and the backup names. Only the Daily hour of the Digest schedule is read today. Log times, Tautulli query dates and movie release days are not in it. When none is chosen, the container's own zone is used.
 
 **Coming soon**:
 A message listing the titles Requested on this server that have not arrived yet, so a User can Subscribe to the ones they want. It never says who Requested a title. The Admin has an on/off switch for it on the panel's Messages to Users page, and it shares the Digest's Daily, Weekly and Monthly slots.
