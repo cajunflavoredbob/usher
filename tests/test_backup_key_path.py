@@ -65,7 +65,8 @@ async def test_restore_writes_key_to_custom_path_and_snapshots_it(env):
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("settings.json", (data_dir / "settings.json").read_bytes())
         zf.writestr("encryption.key", new_key)
-    form = {"csrf_token": CSRF, "passphrase": "", "backup": buf.getvalue()}
+    form = {"csrf_token": CSRF, "passphrase": "", "confirm_restore": "1",
+            "backup": buf.getvalue()}
     resp = await client.post("/admin/restore", data=form, cookies=_cookies())
     assert resp.status == 200
     assert key_path.read_bytes() == new_key
@@ -82,7 +83,8 @@ async def test_a_save_after_a_restore_does_not_write_over_it(env):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("settings.json", restored)
-    form = {"csrf_token": CSRF, "passphrase": "", "backup": buf.getvalue()}
+    form = {"csrf_token": CSRF, "passphrase": "", "confirm_restore": "1",
+            "backup": buf.getvalue()}
     resp = await client.post("/admin/restore", data=form, cookies=_cookies())
     assert resp.status == 200
     done = await resp.text()
@@ -110,7 +112,8 @@ async def test_a_restore_failing_after_settings_was_written_restarts(env, monkey
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("settings.json", (data_dir / "settings.json").read_bytes())
         zf.writestr("encryption.key", Fernet.generate_key())
-    form = {"csrf_token": CSRF, "passphrase": "", "backup": buf.getvalue()}
+    form = {"csrf_token": CSRF, "passphrase": "", "confirm_restore": "1",
+            "backup": buf.getvalue()}
     resp = await client.post("/admin/restore", data=form, cookies=_cookies())
     assert resp.status == 500
     text = await resp.text()
@@ -142,7 +145,8 @@ async def test_a_restore_failing_before_any_write_does_not_restart_or_freeze(env
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("settings.json", (data_dir / "settings.json").read_bytes())
-    form = {"csrf_token": CSRF, "passphrase": "", "backup": buf.getvalue()}
+    form = {"csrf_token": CSRF, "passphrase": "", "confirm_restore": "1",
+            "backup": buf.getvalue()}
     resp = await client.post("/admin/restore", data=form, cookies=_cookies())
     assert resp.status == 500
     assert "partway" not in await resp.text()
@@ -150,3 +154,27 @@ async def test_a_restore_failing_before_any_write_does_not_restart_or_freeze(env
     store.settings.admin.username = "after"
     await store.save_async()
     assert '"after"' in (data_dir / "settings.json").read_text()
+
+
+def _plain_backup(data_dir):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("settings.json", (data_dir / "settings.json").read_bytes())
+    return buf.getvalue()
+
+
+async def test_a_restore_without_the_confirm_field_is_refused_and_changes_nothing(env):
+    client, data_dir, key_path = env
+    before = (data_dir / "settings.json").read_bytes()
+    form = {"csrf_token": CSRF, "passphrase": "", "backup": _plain_backup(data_dir)}
+    resp = await client.post("/admin/restore", data=form, cookies=_cookies())
+    assert resp.status == 400
+    assert "overwrites" in await resp.text()
+    assert (data_dir / "settings.json").read_bytes() == before
+    assert not list(data_dir.glob("pre-restore-*"))
+
+
+async def test_the_restore_form_has_a_required_confirm_checkbox(env):
+    client, data_dir, key_path = env
+    html = await (await client.get("/admin/backup", cookies=_cookies())).text()
+    assert 'name="confirm_restore" value="1" required' in html

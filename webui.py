@@ -1894,7 +1894,7 @@ def _form_backup(c: _Ctx) -> str:
   <div class="note">⚠️ Unencrypted backups contain every key and token in plain text.</div>
   <label>Passphrase <span class="note">recommended</span></label>
   <input type="password" name="passphrase" placeholder="Encrypts the backup">
-  <label><input type="checkbox" name="unencrypted_ok" value="1"> Download unencrypted anyway</label>
+  <label><input type="checkbox" name="unencrypted_ok" value="1"> I understand a backup without a passphrase holds every key and token in plain text</label>
   <button type="submit" class="secondary">Download Backup</button>{c.marker("backup")}
 </form>
 
@@ -1905,6 +1905,7 @@ def _form_backup(c: _Ctx) -> str:
   <label>Passphrase <span class="note">if encrypted</span></label>
   <input type="password" name="passphrase" placeholder="Leave blank for plain ZIP">
   <div class="note">Overwrites settings, the database, and the encryption key. A snapshot is saved first.</div>
+  <label><input type="checkbox" name="confirm_restore" value="1" required> I understand this overwrites my current settings and data</label>
   <button type="submit" class="danger">Restore</button>{c.marker("restore")}
 </form>
 """
@@ -3417,8 +3418,9 @@ async def backup_download(request: web.Request) -> web.Response:
     # key + the DB it decrypts + every API key/token), so it requires the
     # explicit acknowledgement checkbox.
     if not passphrase and not form.get("unencrypted_ok"):
-        return _backup_error("Set a passphrase, or tick the acknowledgement "
-                             "to download an unencrypted backup.")
+        return _backup_error("Set a passphrase, or tick the box to confirm that "
+                             "a backup without one holds every key and token "
+                             "in plain text.")
     # A 1-character passphrase would pass the gate above while wrapping a
     # total-compromise artifact PBKDF2 can't save from a tiny keyspace.
     if passphrase and len(passphrase) < MIN_BACKUP_PASSPHRASE_CHARS:
@@ -3510,6 +3512,7 @@ async def _restore_upload_locked(request: web.Request) -> web.Response:
     reader = await request.multipart()
     csrf_form_value: Optional[str] = None
     passphrase = ""
+    confirmed = False
     file_bytes: Optional[bytes] = None
     while True:
         field = await reader.next()
@@ -3519,6 +3522,8 @@ async def _restore_upload_locked(request: web.Request) -> web.Response:
             csrf_form_value = (await field.text()).strip()
         elif field.name == "passphrase":
             passphrase = await field.text()
+        elif field.name == "confirm_restore":
+            confirmed = bool((await field.text()).strip())
         elif field.name == "backup":
             # multipart()/BodyPartReader don't honor client_max_size, so cap
             # the streamed read ourselves; otherwise a multi-GB body OOMs the
@@ -3547,6 +3552,13 @@ async def _restore_upload_locked(request: web.Request) -> web.Response:
         audit("admin_csrf_fail", user=_current_user(request) or "-",
               ip=client_ip(request), path=request.path)
         return web.Response(text="CSRF token mismatch.", status=403)
+
+    # Server-side confirm: the form's checkbox is required, but the warning
+    # must not depend on the browser enforcing that.
+    if not confirmed:
+        return _restore_error(
+            request, "Tick the box to confirm that Restore overwrites your "
+            "current settings and data.")
 
     if file_bytes is None:
         return _restore_error(request, "No backup file in upload.")

@@ -295,3 +295,9 @@ async def test_password_change_never_saves_over_a_restore_that_landed(
     }, cookies=_cookies(pwd_ver=0))
     assert resp.status == 503
     assert client.settings_store.settings.admin.password_version == 0
+
+
+async def test_the_unencrypted_download_acknowledgement_says_what_is_exposed(client):
+    html = await (await client.get("/admin/backup", cookies=_cookies())).text()
+    assert 'name="unencrypted_ok"' in html
+    assert "holds every key and token in plain text" in html
