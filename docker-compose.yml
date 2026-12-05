@@ -9,6 +9,8 @@ services:
       - "8765:8765"
     volumes:
       - ./data:/data
+    # Usher runs as PUID:PGID (default 99:100) and, on start, gives /data to
+    # that user. To use another user, set both under `environment:` below.
     # No environment variables required. After first start, open
     # http://<host>:8765/admin to finish setup. Advanced users can pin
     # the Plex-token encryption key here (otherwise auto-generated), and
@@ -16,4 +18,6 @@ services:
     # (see "Securing the admin UI" in the README):
     #   environment:
     #     USHER_ENCRYPTION_KEY: ${USHER_ENCRYPTION_KEY}
+    #     PUID: "1000"
+    #     PGID: "1000"
     #     TRUSTED_PROXIES: "<your reverse proxy's IP or CIDR>"

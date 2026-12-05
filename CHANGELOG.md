@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Usher runs as a non-root user in Docker**: the container starts as root only to give `/data` to `PUID:PGID` (default `99:100`, Unraid's nobody and users), then runs Usher as that user. The first start after an upgrade changes the owner of existing files in `/data` that another user owns, without changing their permissions. Starting with `--user`, or setting `PUID=0`, skips the drop. The Unraid template and the compose file have PUID and PGID settings.
+
 ## [0.24.0] - 2026-12-05
 
 ### Added

@@ -71,13 +71,19 @@ docker run -d --name usher \
 
 Then do [First-run setup](#first-run-setup).
 
+### Running as a non-root user
+
+The container no longer runs the bot as root. It starts as root only long enough to give `/data` to the user named by `PUID` and `PGID` (default `99` and `100`, Unraid's `nobody` and `users`), then runs Usher as that user. Add `-e PUID=1000 -e PGID=1000` to the `docker run` command to use another user.
+
+**Upgrading:** the first start after the upgrade changes the owner of any file in `/data` that another user owns, such as files an earlier Usher version wrote as root, so settings, the database and the encryption key keep working. File permissions are not changed. Later starts change nothing when the owner already matches. If you start the container with `--user` (or `user:` in compose), Usher skips that step and `/data` must already belong to that user. Setting `PUID=0` keeps the old behaviour of running as root and logs a warning.
+
 ## Install (Unraid)
 
 Usher is not in Community Applications; the repo ships `unraid-template.xml` instead.
 
 1. Docker tab, **Template Repositories**, add `https://github.com/cajunflavoredbob/usher` and save.
 2. **Add Container**, pick **usher** from the template list.
-3. Set **App Data** (e.g. `/mnt/user/appdata/usher`) and the **Web UI / Webhook Port** (default `8765`). Start the container.
+3. Set **App Data** (e.g. `/mnt/user/appdata/usher`) and the **Web UI / Webhook Port** (default `8765`). Start the container. The advanced view has **PUID** and **PGID** (default `99` and `100`); leave them unless your appdata belongs to another user. On the first start after an upgrade, Usher changes the owner of existing files in App Data to that user.
 4. Do [First-run setup](#first-run-setup).
 
 ## Install (docker compose, from source)
@@ -191,7 +197,7 @@ Configuration is managed in the `/admin` web admin panel and persisted to `/data
 | `USHER_WEBHOOK_SECRET` | no | Auto-generated on first run if unset. To put a known value in Seerr, set it here, or generate one on the panel's Seerr page |
 | `USHER_ENCRYPTION_KEY` | no | Fernet key for encrypting stored Plex tokens. Unlike the settings above, it is read at every start and never saved: once you set it, keep it set, or every Link stops decrypting. Unset, a key is generated once and kept in `/data/encryption.key` |
 
-Runtime/path overrides: `DATA_DIR` (default `/data`), `STORE_PATH` (mappings DB), `WEBHOOK_PORT` (default `8765`), `WEBHOOK_BIND` (default `0.0.0.0`), `TRUSTED_PROXIES` (comma-separated IPs/CIDRs of reverse proxies allowed to set `X-Forwarded-For`/`X-Forwarded-Proto`; unset by default, so those headers are ignored).
+Runtime/path overrides: `PUID` and `PGID` (the user the container runs Usher as, default `99` and `100`), `DATA_DIR` (default `/data`), `STORE_PATH` (mappings DB), `WEBHOOK_PORT` (default `8765`), `WEBHOOK_BIND` (default `0.0.0.0`), `TRUSTED_PROXIES` (comma-separated IPs/CIDRs of reverse proxies allowed to set `X-Forwarded-For`/`X-Forwarded-Proto`; unset by default, so those headers are ignored).
 
 ## How user attribution works
 

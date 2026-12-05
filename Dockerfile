@@ -32,4 +32,6 @@ VOLUME ["/data"]
 # HTTP server: /webhook/seerr (webhook receiver) + /admin (webui)
 EXPOSE 8765
 
-CMD ["python", "-m", "bot"]
+# Starts as root only long enough to give /data to PUID:PGID (default 99:100)
+# and drop to that user, then runs `python -m bot`. See docker_entrypoint.py.
+CMD ["python", "docker_entrypoint.py"]
