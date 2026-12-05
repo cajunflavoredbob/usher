@@ -184,7 +184,7 @@ async def subtitle_toggle(update: Update,
     """A language tap: drop it when chosen (a Linked user can always do
     this), else add it (only a language the service currently has enabled,
     and only up to MAX_SUBTITLE_LANGUAGES), then redraw the first page. A
-    first tap on the card makes the Admin's default the User's own picks
+    first language tap makes the Admin's default the User's own picks
     before the change applies (see UserStore.begin_subtitle_choice). An
     add refused because the cap is reached, the language list can't be
     read, or the language isn't enabled answers the tap with a short note.
@@ -196,7 +196,7 @@ async def subtitle_toggle(update: Update,
     if await is_linked(ctx, uid):
         store = ctx.bot_data["store"]
         default = default_language(ctx.bot_data)
-        # Touching the card ends the Admin's default for this user: the
+        # Tapping a language ends the Admin's default for this user: the
         # default becomes their own pick first, so a tap changes it.
         await store.begin_subtitle_choice(uid, default)
         picks = await store.effective_subtitle_languages(uid, default)

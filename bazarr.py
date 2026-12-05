@@ -32,6 +32,7 @@ whose form fields are `seriesid`, `radarrid` and `profileid`).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import weakref
@@ -60,6 +61,25 @@ def settings_write_lock() -> asyncio.Lock:
     if lock is None:
         lock = _WRITE_LOCKS[loop] = asyncio.Lock()
     return lock
+
+
+class SettingsBusy(Exception):
+    """settings_write_lock() could not be taken in time."""
+
+
+@contextlib.asynccontextmanager
+async def settings_write_lock_within(seconds: float):
+    """settings_write_lock(), held for the block, but waited for at most
+    `seconds`: raises SettingsBusy when another writer still holds it."""
+    lock = settings_write_lock()
+    try:
+        await asyncio.wait_for(lock.acquire(), seconds)
+    except asyncio.TimeoutError:
+        raise SettingsBusy() from None
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 # Series and movie lists are read a page at a time, capped so a pathological

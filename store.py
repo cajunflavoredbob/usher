@@ -712,11 +712,11 @@ class UserStore:
                 )
                 """
             )
-            # A user who has touched their Subtitles card (any tap on it,
-            # even one that changed nothing, or the None button): from then
-            # on their picks are exactly their rows, an empty set included,
-            # and the Admin's default no longer applies. A direct
-            # add_subtitle_language does not mark it.
+            # A user who has touched their Subtitles card (any tap on a
+            # language, even one refused or one that changed nothing, or the
+            # None button): from then on their picks are exactly their rows,
+            # an empty set included, and the Admin's default no longer
+            # applies. A direct add_subtitle_language does not mark it.
             c.execute(
                 """
                 CREATE TABLE IF NOT EXISTS subtitle_choice_made (
@@ -728,7 +728,9 @@ class UserStore:
             # profile once the subtitle service knows the title: one row per
             # title (media_type "movie" or "tv", TMDb id) and language, with
             # the epoch seconds it was queued and the epoch seconds its title
-            # was last tried (0 for never), so titles take turns.
+            # was last tried (0 for never), so titles take turns. A language
+            # queued later for a title already tried takes that title's
+            # last_tried.
             c.execute(
                 """
                 CREATE TABLE IF NOT EXISTS pending_title_languages (
@@ -909,8 +911,8 @@ class UserStore:
             ("pending_id", "ALTER TABLE autofix_events ADD COLUMN pending_id INTEGER"),
         ],
         "pending_title_languages": [
-            # When the title was last tried (0 for never): titles are tried
-            # least recently tried first.
+            # When the title was last tried (0 for never): the least
+            # recently tried title is tried first.
             ("last_tried", "ALTER TABLE pending_title_languages ADD COLUMN last_tried INTEGER NOT NULL DEFAULT 0"),
         ],
         "pending_autofixes": [
@@ -1976,8 +1978,9 @@ class UserStore:
 
     async def begin_subtitle_choice(self, telegram_id: int,
                                     default: str = "") -> None:
-        """Mark the user's Subtitles card as touched: called on any tap on the
-        card, whether or not the tap then changes anything. For a
+        """Mark the user's Subtitles card as touched: called on any tap on a
+        language, whether or not the tap then changes anything (the None
+        button marks it through clear_subtitle_choice). For a
         user who had not touched it and holds no row, their picks until now
         were the `default`, so it becomes their own row first and the change
         applies to it. Needs the user's mapping row, like adding a pick."""
@@ -2021,22 +2024,41 @@ class UserStore:
                                   languages: list[str], now: int,
                                   max_rows: int = 0) -> int:
         """Queue languages for a title. A language already queued for it keeps
-        its first time. With `max_rows`, the oldest rows beyond that many go;
-        returns how many went."""
+        its first time, and a new one starts with the title's last_tried, so a
+        title already tried keeps its place in the line. With `max_rows`, when
+        more rows than that are queued the oldest titles (by their oldest
+        row, never the title just added to) go with all their rows until the
+        rest fit; returns how many titles went."""
         def _do() -> int:
             with self._conn() as c:
                 c.executemany(
                     "INSERT OR IGNORE INTO pending_title_languages "
-                    "(media_type, tmdb_id, language, queued_at) "
-                    "VALUES (?, ?, ?, ?)",
-                    [(media_type, tmdb_id, lang, now) for lang in languages])
+                    "(media_type, tmdb_id, language, queued_at, last_tried) "
+                    "VALUES (?, ?, ?, ?, COALESCE((SELECT MAX(last_tried) "
+                    "FROM pending_title_languages WHERE media_type = ? "
+                    "AND tmdb_id = ?), 0))",
+                    [(media_type, tmdb_id, lang, now, media_type, tmdb_id)
+                     for lang in languages])
                 if max_rows <= 0:
                     return 0
-                return c.execute(
-                    "DELETE FROM pending_title_languages WHERE rowid IN ("
-                    "SELECT rowid FROM pending_title_languages "
-                    "ORDER BY queued_at DESC, rowid DESC LIMIT -1 OFFSET ?)",
-                    (max_rows,)).rowcount
+                rows = c.execute(
+                    "SELECT COUNT(*) FROM pending_title_languages").fetchone()[0]
+                dropped = 0
+                for mt, tmdb, n in c.execute(
+                        "SELECT media_type, tmdb_id, COUNT(*) "
+                        "FROM pending_title_languages "
+                        "WHERE NOT (media_type = ? AND tmdb_id = ?) "
+                        "GROUP BY media_type, tmdb_id "
+                        "ORDER BY MIN(queued_at), MIN(rowid)",
+                        (media_type, tmdb_id)).fetchall():
+                    if rows <= max_rows:
+                        break
+                    c.execute("DELETE FROM pending_title_languages "
+                              "WHERE media_type = ? AND tmdb_id = ?",
+                              (mt, tmdb))
+                    rows -= n
+                    dropped += 1
+                return dropped
         return await self._run(_do)
 
     async def list_title_languages(self) -> dict[tuple[str, int], set[str]]:
@@ -2089,7 +2111,7 @@ class UserStore:
 
     async def list_chosen_subtitle_languages(self, default: str = "") -> list[str]:
         """Every language any user has, once each, sorted: their picks, and
-        the Admin's `default` for each user who has not touched the card."""
+        the Admin's `default` for each user who has not tapped a language or None on the card."""
         by_user = await self.effective_subtitle_languages_by_user(default)
         return sorted({code for picks in by_user.values() for code in picks})
 

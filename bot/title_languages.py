@@ -12,7 +12,9 @@ written (see bazarr.set_language_profiles), so a new profile is written by
 reading every profile fresh, sending them all back unchanged plus the new one,
 under bazarr.settings_write_lock(). The same lock is held across a title's
 read of its current profile, the plan and the write of its new profile, so two
-adds on one title cannot drop each other's languages.
+adds on one title cannot drop each other's languages. The fill of
+titles with no profile (below) holds it for FILL_CHUNK titles at a time, not
+across a whole pass.
 
 What is asked is saved first (pending_title_languages) and then tried at once
 in the background, so a Request or Subscribe never waits on it or fails
@@ -20,12 +22,15 @@ because of it. A title the service does not know yet stays saved, and so does
 a language the service has not enabled; the Subtitle fetch job's pass tries
 them again every run until the service lists the title (or the Admin enables
 the language), then adds the languages once and forgets them. Pending titles
-take turns: each pass tries the least recently tried first, so a long wait
-list cannot starve newer titles. Rows older than PENDING_MAX_AGE_S are dropped
-with a log line, and the table holds at most PENDING_ROWS_MAX rows (the oldest
-go first). The same pass works through the titles that have no profile, up to
-FILL_TITLES_MAX of each kind in a pass, giving them the Always get languages
-(nothing when Always get is empty). A User changing their languages later
+take turns: each pass tries the least recently tried title first, and a
+language added later to a title already tried keeps that title's place in the
+line, so a long wait list cannot starve newer titles and a repeat request
+cannot cut the line. Rows older than PENDING_MAX_AGE_S are dropped with a log
+line, and the table holds at most PENDING_ROWS_MAX rows: past that the oldest
+titles go, each with all its rows. The same pass works through the titles that
+have no profile, filling up to FILL_TITLES_MAX of each kind in a pass (a title
+that cannot be filled does not count toward it), giving them the Always get
+languages (nothing when Always get is empty). A User changing their languages later
 touches none of this: titles already Requested or Subscribed keep what they
 were given."""
 from __future__ import annotations
@@ -45,13 +50,16 @@ logger = logging.getLogger("usher")
 # A pending title older than this is dropped: its languages were never added
 # to it, so it is probably gone.
 PENDING_MAX_AGE_S = 14 * 86400
-# Most rows the pending table holds; past it the oldest go, with a log line.
+# Most rows the pending table holds; past it the oldest titles go (all their
+# rows), with a log line.
 PENDING_ROWS_MAX = 1000
-# Most pending titles one pass tries, and most profile-less titles it fills.
+# Most pending titles one pass tries, and most profile-less titles of each kind
+# it fills.
 PASS_TITLES_MAX = 100
 FILL_TITLES_MAX = 200
-# Titles per assignment call (the service handles each id one by one).
-FILL_CHUNK = 50
+# Titles read and given a profile under one hold of the settings write lock,
+# so an add or an Admin change waits for at most this many reads and one write.
+FILL_CHUNK = 5
 # Titles in a row whose languages could not be added (in the pending part of a
 # pass; the fill of profile-less titles is not counted) that end that part.
 FAILURES_MAX = 3
@@ -314,8 +322,8 @@ async def add_languages_for(bd: dict[str, Any], media_type: str, tmdb_id: int,
             media_type, tmdb_id, codes, int(time.time() if now is None
                                             else now), PENDING_ROWS_MAX)
         if dropped:
-            logger.warning("Subtitle languages: %d of the oldest saved "
-                           "languages were dropped to stay within %d",
+            logger.warning("Subtitle languages: %d of the oldest saved titles "
+                           "were dropped to stay within %d rows",
                            dropped, PENDING_ROWS_MAX)
         await _try_title(bd, media_type, tmdb_id, tvdb_id)
     except Exception:
@@ -351,38 +359,50 @@ class PassResult:
     failed: int = 0
 
 
-async def _fill(bazarr, always: list[str], result: PassResult) -> None:
+async def _fill(bd: dict[str, Any], bazarr, always: list[str],
+                result: PassResult) -> None:
     """Give titles with no profile the Always get languages (at most
-    FILL_TITLES_MAX of each kind in a pass). Each chunk of titles is handled
-    inside settings_write_lock(), and a title that gained a profile since the
-    list was read is left alone."""
-    series = (await _call(bazarr.list_titles_without_profile("series"))
-              )[:FILL_TITLES_MAX]
-    movies = (await _call(bazarr.list_titles_without_profile("movies"))
-              )[:FILL_TITLES_MAX]
+    FILL_TITLES_MAX of each kind in a pass; a title that turns out not to need
+    one, because it gained a profile since the list was read or is no longer
+    known, is passed over and does not count). The settings write lock is held
+    for FILL_CHUNK titles at a time: their profiles are read again, the
+    profile for Always get is found or made, and the bare ones are given it.
+    Between batches the lock is free, and the pass ends if the subtitle
+    service's connection was replaced."""
+    series = await _call(bazarr.list_titles_without_profile("series"))
+    movies = await _call(bazarr.list_titles_without_profile("movies"))
     for ids, get_profile, set_profile in (
             (series, bazarr.get_series_profile, bazarr.set_series_profile),
             (movies, bazarr.get_movie_profile, bazarr.set_movie_profile)):
+        filled = 0
         for i in range(0, len(ids), FILL_CHUNK):
+            if filled >= FILL_TITLES_MAX:
+                break
+            if bd.get("bazarr") is not bazarr:
+                return
             async with settings_write_lock():
-                target, _ = await _ensure_profile(bazarr, None, always)
-                if target is None:
-                    return
                 bare = []
                 for item_id in ids[i:i + FILL_CHUNK]:
+                    if filled + len(bare) >= FILL_TITLES_MAX:
+                        break
                     known, current = await _call(get_profile(item_id))
                     if known and current is None:
                         bare.append(item_id)
-                if bare:
-                    await _call(set_profile(bare, [target] * len(bare)))
-                    result.filled += len(bare)
+                if not bare:
+                    continue
+                target, _ = await _ensure_profile(bazarr, None, always)
+                if target is None:
+                    return
+                await _call(set_profile(bare, [target] * len(bare)))
+                filled += len(bare)
+                result.filled += len(bare)
 
 
 async def _try_pending(bd: dict[str, Any], bazarr, now: float,
                        result: PassResult) -> bool:
     """The pending part of a pass: try up to PASS_TITLES_MAX saved titles,
-    least recently tried first, each marked tried before it is tried so a
-    title that keeps failing goes to the back of the line. FAILURES_MAX
+    least recently tried title first, each marked tried before it is tried so
+    a title that keeps failing goes to the back of the line. FAILURES_MAX
     failures in a row end this part only. False when the subtitle service's
     connection was replaced meanwhile (the whole pass then ends)."""
     store = bd["store"]
@@ -440,7 +460,7 @@ async def run_title_language_pass(app, now: Optional[float] = None
             always = list(bd["settings_store"].settings.bazarr_always_get)
             if always and bd.get("bazarr") is bazarr:
                 try:
-                    await _fill(bazarr, always, result)
+                    await _fill(bd, bazarr, always, result)
                 except Exception:
                     result.failed += 1
                     logger.warning("Subtitle languages: could not fill the "

@@ -4,6 +4,7 @@ uses, behind a real BazarrClient, so the request bodies are the real ones:
 the profile table is replaced whole by a write, as in Bazarr's source."""
 from __future__ import annotations
 
+import ast
 import asyncio
 import json
 from types import SimpleNamespace
@@ -46,10 +47,31 @@ def profile(pid, name, items, **over):
     return out
 
 
+def as_bazarr_reads(p):
+    """A profile as Bazarr's profiles GET answers it after the settings post
+    stored it (bazarr/api/system/settings.py post, bazarr/app/database.py
+    update_profile_id_list at bfe4593): cutoff and originalFormat are integer
+    columns that hold NULL for null, undefined or empty, mustContain and
+    mustNotContain are stored as str(list) and read back with literal_eval,
+    and items are stored as JSON."""
+    def none_key(v):
+        return v in ("null", "undefined", "", None)
+    out = dict(p)
+    out["cutoff"] = None if none_key(p["cutoff"]) else p["cutoff"]
+    out["originalFormat"] = (None if none_key(p["originalFormat"])
+                             else int(p["originalFormat"]))
+    for key in ("mustContain", "mustNotContain"):
+        out[key] = ast.literal_eval(str(p[key]))
+    out["items"] = json.loads(json.dumps(p["items"]))
+    out["tag"] = p.get("tag")
+    return out
+
+
 class FakeBazarr:
     """Languages, profiles, and the series and movies lists with their
     profile ids. A settings write with `languages-profiles` replaces the
-    whole table (a profile not sent is deleted), as Bazarr's `post` does."""
+    whole table (a profile not sent is deleted), as Bazarr's `post` does, and
+    what is stored comes back the way Bazarr reads it (as_bazarr_reads)."""
 
     def __init__(self):
         self.enabled = {"en", "fr", "es"}
@@ -104,7 +126,8 @@ class FakeBazarr:
             if path == "/api/system/settings":
                 sent = pairs.get("languages-profiles")
                 if sent:
-                    self.profiles = json.loads(sent)
+                    self.profiles = [as_bazarr_reads(p)
+                                     for p in json.loads(sent)]
                 return httpx.Response(204)
             if path in ("/api/series", "/api/movies"):
                 table = self.series if path == "/api/series" else self.movies
@@ -311,7 +334,7 @@ async def test_a_user_with_no_picks_and_no_default_adds_nothing(rig):
     assert await rig.store.list_title_languages() == {}
 
 
-async def test_a_user_who_never_touched_their_card_gets_the_default(rig):
+async def test_a_user_who_has_not_tapped_a_language_or_none_gets_the_default(rig):
     await rig.user(ALICE)
     rig.settings.bazarr_default_language = "es"
     rig.bz.movies[MOVIE_ID] = None
@@ -442,7 +465,7 @@ async def test_the_pass_reuses_a_matching_profile_for_the_fill(rig):
 
 # --- The Subtitles card's default and its store --------------------------------
 
-async def test_the_default_applies_until_the_card_is_touched_then_the_picks_are_theirs(
+async def test_the_default_applies_until_a_language_is_tapped_then_the_picks_are_theirs(
         fresh_store):
     r = Rig(fresh_store)
     await r.user(ALICE)
@@ -573,7 +596,7 @@ def _labels(markup):
     return [b.text for row in markup.inline_keyboard for b in row]
 
 
-async def test_the_card_shows_the_default_as_chosen_until_the_user_changes_it(
+async def test_the_card_shows_the_default_as_chosen_for_a_user_who_has_not_tapped_a_language_or_none(
         rig):
     from bot.subtitles import _card
     await rig.user(ALICE)
@@ -705,7 +728,91 @@ async def test_the_fill_leaves_a_title_that_gained_a_profile_since_the_list(rig)
     assert result.filled == 1
 
 
+async def test_the_fill_gives_the_write_lock_up_between_small_batches(rig):
+    rig.settings.bazarr_always_get = ["en"]
+    rig.bz.series.update({n: None for n in range(1, 21)})
+    bazarr = rig.bd["bazarr"]
+    real = bazarr.get_series_profile
+    reads = []
+
+    async def slow_read(item_id):
+        await asyncio.sleep(0)
+        reads.append(item_id)
+        return await real(item_id)
+    bazarr.get_series_profile = slow_read
+    seen = []
+
+    async def rival():
+        async with tl.settings_write_lock():
+            seen.append(len(reads))
+    passing = asyncio.create_task(run_title_language_pass(rig.app, now=NOW))
+    while not reads:
+        await asyncio.sleep(0)
+    await asyncio.wait_for(rival(), 5)
+    result = await asyncio.wait_for(passing, 10)
+    assert seen[0] <= 5
+    assert result.filled == 20
+
+
+async def test_the_fill_stops_when_the_connection_was_replaced_between_batches(rig):
+    rig.settings.bazarr_always_get = ["en"]
+    rig.bz.series.update({n: None for n in range(1, 4 * tl.FILL_CHUNK)})
+    bazarr = rig.bd["bazarr"]
+    real = bazarr.set_series_profile
+
+    async def replace_then_set(ids, pids):
+        rig.bd["bazarr"] = object()
+        await real(ids, pids)
+    bazarr.set_series_profile = replace_then_set
+    result = await run_title_language_pass(rig.app, now=NOW)
+    assert result.filled == tl.FILL_CHUNK
+
+
+async def test_titles_that_cannot_be_filled_do_not_use_up_the_pass_limit(
+        rig, monkeypatch):
+    monkeypatch.setattr(tl, "FILL_TITLES_MAX", 5)
+    rig.settings.bazarr_always_get = ["en"]
+    stale = list(range(1, 11))           # listed as bare, but have a profile
+    bare = [11, 12, 13]
+    rig.bz.series.update({**{n: 1 for n in stale}, **{n: None for n in bare}})
+    bazarr = rig.bd["bazarr"]
+
+    async def listed(kind):
+        return stale + bare if kind == "series" else []
+    bazarr.list_titles_without_profile = listed
+    result = await run_title_language_pass(rig.app, now=NOW)
+    assert result.filled == 3
+    assert all(rig.bz.series[n] == 1 for n in bare)
+
+
 # --- Reusing a profile -------------------------------------------------------------
+
+async def test_a_profile_usher_wrote_is_reused_when_bazarr_answers_in_its_own_shape(rig):
+    """Bazarr stores mustContain as str(list) and the cutoff and originalFormat
+    in integer columns; the profile it answers with is the one reused."""
+    rig.bz.enabled.add("de")
+    rig.bz.profiles.append(profile(
+        3, "Spanish", [item("es", 1)], cutoff=1, originalFormat=True,
+        mustContain=["x"], mustNotContain=["cam"]))
+    rig.bz.series[SERIES_ID] = 3
+    rig.bz.movies[MOVIE_ID] = 3
+    await rig.user(ALICE, "fr")
+    await add_languages_for(rig.bd, "tv", SHOW_TMDB, ALICE, now=NOW)
+    made = rig.bz.series[SERIES_ID]
+    assert made == 4 and len(rig.profile_posts()) == 1
+    assert rig.bz.profiles[3]["originalFormat"] == 1
+    await add_languages_for(rig.bd, "movie", MOVIE_TMDB, ALICE, now=NOW)
+    assert rig.bz.movies[MOVIE_ID] == made and len(rig.profile_posts()) == 1
+
+
+async def test_a_title_with_no_profile_reuses_a_profile_usher_made_for_the_fill(rig):
+    rig.settings.bazarr_always_get = ["es", "fr"]
+    rig.bz.series.update({1: None})
+    rig.bz.movies.update({10: None})
+    await run_title_language_pass(rig.app, now=NOW)
+    assert len(rig.profile_posts()) == 1
+    assert rig.bz.series[1] == rig.bz.movies[10] == 3
+
 
 def test_two_titles_with_the_same_real_cutoff_profile_get_the_same_new_profile():
     profiles = [profile(3, "Spanish", [item("es", 1)], cutoff=1,
@@ -752,16 +859,40 @@ async def test_failures_in_the_saved_titles_do_not_skip_the_fill(rig):
     assert result.filled == 1 and rig.bz.series == {1: 1}
 
 
-async def test_the_saved_titles_stay_within_the_row_limit_and_log_what_went(
+async def test_past_the_row_limit_the_oldest_titles_go_with_all_their_languages_and_the_log_counts_titles(
         rig, caplog, monkeypatch):
-    monkeypatch.setattr(tl, "PENDING_ROWS_MAX", 3)
-    await rig.user(ALICE, "fr")
-    for tmdb in range(900, 905):
+    monkeypatch.setattr(tl, "PENDING_ROWS_MAX", 5)
+    await rig.user(ALICE, "fr", "es")
+    for tmdb in range(900, 904):
         with caplog.at_level("WARNING", logger="usher"):
             await add_languages_for(rig.bd, "movie", tmdb, ALICE, now=NOW + tmdb)
-    assert sorted(t for _, t in await rig.store.list_title_languages()) == [
-        902, 903, 904]
-    assert "were dropped to stay within 3" in caplog.text
+    left = await rig.store.list_title_languages()
+    assert left == {("movie", 902): {"fr", "es"}, ("movie", 903): {"fr", "es"}}
+    assert "1 of the oldest saved titles were dropped to stay within 5" in caplog.text
+
+
+async def test_a_title_just_added_to_is_not_the_one_the_row_limit_drops(rig):
+    await rig.store.add_title_languages("movie", 1, ["fr"], NOW)
+    await rig.store.add_title_languages("movie", 2, ["fr"], NOW + 1)
+    dropped = await rig.store.add_title_languages("movie", 1, ["es"], NOW + 2,
+                                                  2)
+    assert dropped == 1
+    assert await rig.store.list_title_languages() == {
+        ("movie", 1): {"fr", "es"}}
+
+
+async def test_a_new_language_on_a_title_already_tried_does_not_cut_the_line(rig):
+    await rig.store.add_title_languages("movie", 1, ["fr"], NOW)
+    await rig.store.add_title_languages("movie", 2, ["fr"], NOW + 1)
+    await rig.store.mark_title_languages_tried("movie", 1, NOW + 60)
+    await rig.store.mark_title_languages_tried("movie", 2, NOW + 50)
+    await rig.store.add_title_languages("movie", 1, ["es"], NOW + 100)
+    assert list(await rig.store.list_title_languages()) == [
+        ("movie", 2), ("movie", 1)]
+    await rig.store.mark_title_languages_tried("movie", 2, NOW + 70)
+    await rig.store.add_title_languages("movie", 2, ["es"], NOW + 101)
+    assert list(await rig.store.list_title_languages()) == [
+        ("movie", 1), ("movie", 2)]
 
 
 # --- A language Bazarr has not enabled yet -------------------------------------

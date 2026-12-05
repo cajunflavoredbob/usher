@@ -326,6 +326,17 @@ async def test_a_write_that_times_out_says_so_and_the_list_shows_the_current_sta
     assert "Spanish" in text
 
 
+async def test_a_change_made_while_the_settings_lock_stays_held_says_busy_and_sends_nothing(env, monkeypatch):
+    from bazarr import settings_write_lock
+    monkeypatch.setattr(webui, "BAZARR_LANGUAGES_DEADLINE_S", 0.3)
+    async with settings_write_lock():
+        r = await asyncio.wait_for(_change(env, "add", "fr"), 3)
+    assert r.status == 503
+    assert "Try again in a moment" in await r.text()
+    assert env.bazarr.posts() == []
+    assert (await _change(env, "add", "fr")).status == 200
+
+
 async def test_an_unknown_action_is_refused_before_anything_is_sent(env):
     r = await _change(env, "nuke", "fr")
     assert r.status == 400

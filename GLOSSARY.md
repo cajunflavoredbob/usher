@@ -99,10 +99,10 @@ An Admin setting, off by default, that makes the bot run Mark Failed once by its
 ## Subtitles
 
 **Subtitle language**:
-A language a Linked user has chosen for subtitles. A User may choose several, or None. Chosen on the Account Hub's Subtitles card, from the languages enabled in Bazarr. Until a User changes the card they have the Admin's Default for users. Unlink deletes them.
+A language a Linked user has chosen for subtitles. A User may choose several, or None. Chosen on the Account Hub's Subtitles card, from the languages enabled in Bazarr. Until a User taps a language or None on their Subtitles card they have the Admin's Default for users. Unlink deletes them.
 
 **Default for users**:
-The one Subtitle language, or none, every User has until they change their Subtitles card. Set by the Admin on the panel's Bazarr page. A User who picks None keeps None.
+The one Subtitle language, or none, every User has until they tap a language or None on their Subtitles card. Set by the Admin on the panel's Bazarr page. A User who picks None keeps None.
 
 **Always get**:
 Subtitle languages the Admin sets for every title, whoever asked. Added to a title on each Request or Subscribe, and given to titles that have no language profile (up to 200 of each kind in a pass). May be empty.

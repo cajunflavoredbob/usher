@@ -7,7 +7,7 @@ removes it). With "Fetch subtitles for tracked titles" off the job still runs
 the language pass of bot.title_languages but starts no search.
 
 A pass:
-1. Reads each Linked user's Subtitle languages (their own picks, or the Admin's Default for users until they touch their card). With none, it makes no call.
+1. Reads each Linked user's Subtitle languages (their own picks, or the Admin's Default for users until they tap a language or None on their card). With none, it makes no call.
 2. Builds the Tracked titles: Requests by the user in Seerr (any status),
    Follows that are not removed, and Subscriptions, whatever the notice
    settings. Per title it keeps the union of the languages wanted by every

@@ -103,7 +103,8 @@ from settings import (
 from bot.callback_prefixes import SUBTITLE_CODE_PATTERN
 from http_util import TransientAPIError, user_friendly_message
 from bazarr import (BazarrClient, collect_warnings as bazarr_warnings,
-                    failure_text as bazarr_failure, settings_write_lock)
+                    failure_text as bazarr_failure, SettingsBusy,
+                    settings_write_lock_within)
 from radarr import RadarrClient
 from seerr import SeerrClient
 from sonarr import SonarrClient
@@ -1731,7 +1732,7 @@ def _defaults_section(c: _Ctx) -> str:
 <h2>Languages for every title</h2>
 <form id="bazarr-defaults-form" method="POST" action="{_u('/admin/bazarr/defaults')}">
   {c.csrf}
-  <div class="note">When a User Requests or Subscribes to a title, Usher adds their subtitle languages to the title's language profile in Bazarr, and never removes one. It reuses a profile with exactly those languages or creates one named like "Usher: English + Spanish". Changing a User's languages later does not change titles they already Requested or Subscribed to.</div>
+  <div class="note">When a User Requests or Subscribes to a title, Usher adds their subtitle languages to the title's language profile in Bazarr, and never removes one. It reuses a profile with the title's current languages plus the new ones and the same settings, or creates one named like "Usher: English + Spanish". Changing a User's languages later does not change titles they already Requested or Subscribed to.</div>
   <fieldset>
     <legend>Always get</legend>
     <div class="note">Added to every title, whoever asked. About every 6 hours Usher also works through the titles that have no language profile, up to 200 of each kind a time, and gives them these languages. With none ticked, it changes nothing.</div>
@@ -1739,7 +1740,7 @@ def _defaults_section(c: _Ctx) -> str:
   </fieldset>
   <label for="bazarr-default-language">Default for users</label>
   <select id="bazarr-default-language" name="default"><option value="">None</option>{options}</select>
-  <div class="note">The subtitle language every User has until they change it on their Subtitles card. A User who picks None keeps None.</div>
+  <div class="note">The subtitle language every User has until they tap a language or None on their Subtitles card. A User who picks None keeps None.</div>
   <div class="btn-row divided">
     <button type="submit">Save</button>{c.marker(_DEFAULTS_TARGET)}
   </div>
@@ -2919,7 +2920,7 @@ async def _read_languages(client: BazarrClient) -> list:
 
 async def _chosen_for(request: web.Request) -> Optional[list[str]]:
     """The Subtitle languages Users have (their picks, and Default for users
-    for each User who has not touched their card), read from the panel's user
+    for each User who has not tapped a language or None on their card), read from the panel's user
     store, for the Bazarr page and its language changes. None when they cannot
     be read (no user store, or the read fails): callers then treat every
     language as possibly in use."""
@@ -3025,7 +3026,9 @@ async def bazarr_languages_post(request: web.Request) -> web.Response:
     """Enable a language Bazarr knows, or disable one no User chose. Bazarr's
     save replaces its whole enabled list, so the list is read fresh, changed
     by this one code and sent whole; no other Bazarr setting is sent. Changes
-    through this route run one at a time (a second Admin tab included).
+    through this route run one at a time (a second Admin tab included); one
+    that cannot get its turn within BAZARR_LANGUAGES_DEADLINE_S is refused as
+    busy.
     Usher sends the whole list it read, so a change made in Bazarr's own UI
     in between is overwritten if Bazarr applies the list as given."""
     form = await request.post()
@@ -3048,7 +3051,7 @@ async def bazarr_languages_post(request: web.Request) -> web.Response:
     if client is None:
         return await refuse("Connect Bazarr first.")
     try:
-        async with settings_write_lock():
+        async with settings_write_lock_within(BAZARR_LANGUAGES_DEADLINE_S):
             try:
                 rows = await _read_languages(client)
             except Exception as exc:
@@ -3077,6 +3080,9 @@ async def bazarr_languages_post(request: web.Request) -> web.Response:
                     else "Bazarr did not accept the change, or could not be "
                          "reached: " + user_friendly_message(exc, admin=True),
                     502)
+    except SettingsBusy:
+        return await refuse("Subtitle settings are being updated. Try again "
+                            "in a moment.", 503)
     finally:
         await client.close()
     audit("bazarr_language_" + action, user=_current_user(request) or "-",
@@ -3777,7 +3783,7 @@ BAZARR_LANGUAGES_DEADLINE_S = 8.0
 # so they read app["user_store"] instead (_chosen_for).
 _warning_user_store = None
 # The settings store beside it, for Default for users (a User who has not
-# touched their Subtitles card has that language).
+# tapped a language or None on their Subtitles card has that language).
 _warning_settings_store = None
 
 

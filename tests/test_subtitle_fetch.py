@@ -236,7 +236,7 @@ async def test_a_movie_missing_a_language_is_searched(rig):
     assert rig.bazarr.searches == [("movie", MOVIE_ID, "fr")]
 
 
-async def test_a_user_who_never_touched_their_card_is_searched_in_the_default(rig):
+async def test_a_user_who_has_not_tapped_a_language_or_none_is_searched_in_the_default(rig):
     rig.settings.bazarr_default_language = "fr"
     await rig.user(ALICE, 1)
     await rig.store.add_subscription(ALICE, "movie", MOVIE_TMDB, "M")
