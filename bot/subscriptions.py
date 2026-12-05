@@ -1,7 +1,7 @@
 """Subscriptions as users see them: the Subscribe button on a movie's detail
-card, the /subscriptions list (also opened by the Requests Hub's
-"Subscriptions" button, which edits it into the Hub message with a back row),
-and the MEDIA_AVAILABLE fan-out consumer.
+card, the /subscriptions list (typed, also /follows) and the same list as the
+Subscriptions page of Account, Notifications (with the Automatic subscriptions
+switch and a back row), and the MEDIA_AVAILABLE fan-out consumer.
 
 The list merges the two stores behind Subscribe (ADR 0010): availability
 rows and Follows, a show once. Strictly per-user: a user only ever sees their
@@ -22,8 +22,8 @@ from store import UserStore
 
 from bot.callback_prefixes import FOLLOW_REMOVE, SUBSCRIPTION_DEL
 from bot.follows import notice_markup, subscribe_show, swap_button
-from bot.hub import back_button, came_from_hub, end_markup, reply_end
-from bot.requests_hub import REQUESTS_HUB
+from bot.hub import back_button, came_from_hub, end_markup
+from bot.notifications import NOTIFICATIONS_HUB, auto_switch_buttons
 from bot.shared import (
     DECRYPT_FAILED_MSG,
     SUBSCRIPTION_DMS_OFF,
@@ -118,20 +118,21 @@ async def cmd_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
 
 
 async def subscriptions_hub(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Requests Hub "Subscriptions" button: the /subscriptions list, edited
-    into the tapped Hub message."""
+    """The Notifications menu's Subscriptions button (also an old Requests
+    Hub Subscriptions or Follows button still in a chat): the merged list,
+    edited into the tapped message."""
     q = update.callback_query
     await q.answer()
     force_end_flow_conversations(ctx, update)
     if await require_seerr(update, ctx,
-                           reply_markup=end_markup(REQUESTS_HUB)) is None:
+                           reply_markup=end_markup(NOTIFICATIONS_HUB)) is None:
         return
 
     async def edit_into_hub(text, **kwargs):
         return await edit_or_send(q, text, **kwargs)
 
     await _render_subscriptions(update, ctx, edit_into_hub,
-                                user_id=update.effective_user.id, hub=REQUESTS_HUB)
+                                user_id=update.effective_user.id, hub=NOTIFICATIONS_HUB)
 
 
 async def _merged_list(store: UserStore, user_id: int) -> list[tuple]:
@@ -157,10 +158,18 @@ async def _merged_list(store: UserStore, user_id: int) -> list[tuple]:
     return entries
 
 
+async def _hub_rows(ctx, user_id: int, hub: str) -> list[list[InlineKeyboardButton]]:
+    """The rows under the list on the Notifications page: the Automatic
+    subscriptions switch when the server can run it, then the back button."""
+    switch = await auto_switch_buttons(ctx, user_id)
+    return ([switch] if switch else []) + [[back_button(hub)]]
+
+
 async def _render_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                                 reply_method, *, user_id: int, hub=None) -> None:
-    """With `hub` set the empty text carries the end keyboard and the list
-    gets a last row holding the back button."""
+    """With `hub` set the page also carries the Automatic subscriptions
+    switch (when the server can run it) and a last row holding the back
+    button, on an empty list too."""
     store: UserStore = ctx.bot_data["store"]
     entries = await _merged_list(store, user_id)
     if not entries:
@@ -169,7 +178,12 @@ async def _render_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                 "it becomes available.")
         if subscription_dms_off(ctx.bot_data):
             text = f"You have no Subscriptions. {SUBSCRIPTION_DMS_OFF}"
-        await reply_end(ctx, reply_method, text, hub, user_id=user_id)
+        if not hub:
+            await reply_method(text)
+            return
+        sent = await reply_method(text, reply_markup=InlineKeyboardMarkup(
+            await _hub_rows(ctx, user_id, hub)))
+        record_btn(ctx.application, user_id, sent)
         return
     total = len(entries)
     # Telegram caps a keyboard at 100 buttons and a message at 4096
@@ -189,7 +203,7 @@ async def _render_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     if row:
         rows.append(row)
     if hub:
-        rows.append([back_button(hub)])
+        rows += await _hub_rows(ctx, user_id, hub)
     lines.append("")
     if total > len(entries):
         lines.append(f"Showing the first {len(entries)}. Remove some "
@@ -207,9 +221,10 @@ async def _render_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
 async def render_subscriptions_again(update: Update,
                                      ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Re-render the list into the tapped message after a removal, keeping
-    the back row when the list was opened from the Hub."""
+    the switch and back row when the list was opened from Notifications."""
     q = update.callback_query
-    hub = REQUESTS_HUB if came_from_hub(q.message, REQUESTS_HUB) else None
+    hub = (NOTIFICATIONS_HUB if came_from_hub(q.message, NOTIFICATIONS_HUB)
+           else None)
     await _render_subscriptions(update, ctx, q.edit_message_text,
                                 user_id=update.effective_user.id, hub=hub)
 

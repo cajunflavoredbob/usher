@@ -1602,7 +1602,7 @@ def _form_messages(c: _Ctx) -> str:
   <div class="note">The Digest hour and day, the days in Coming this week, the dates on Tickets and Requests, and the times shown on this panel use this zone. A change applies right away.</div>
 
   <h2>Digest</h2>
-  <div class="note">A daily DM to each user who opted in (Account, Notices) listing what was added to the server the day before. A day with nothing new sends nothing.</div>
+  <div class="note">A daily DM to each user who opted in (Account, Notifications, Digest) listing what was added to the server the day before. A day with nothing new sends nothing.</div>
   <label class="inline-check"><input type="checkbox" name="digest_enabled"{v.checked("digest_enabled")}> Send the daily Digest</label>
   <label>Digest hour <span class="note">0 to 23, in the time zone above</span></label>
   <input type="text" name="digest_hour" value="{_esc(v.text("digest_hour"))}" inputmode="numeric" pattern="[0-9]+" required>

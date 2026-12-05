@@ -1,6 +1,5 @@
 """Tests for the daily Digest (who gets it, what it lists, when it runs), its
-per-user opt-in on the Account Hub's Notices card, and the Admin's panel
-settings."""
+per-user opt-in, and the Admin's panel settings."""
 from __future__ import annotations
 
 from datetime import datetime, timezone
@@ -9,9 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from bot import hub
-from bot.digest import (account_notices, digest_info, notice_toggle,
-                        run_digest_if_due, send_digest)
-from bot.link_flow import render_account
+from bot.digest import digest_info, run_digest_if_due, send_digest
 from seerr import MediaResult
 from settings import Settings
 
@@ -191,73 +188,6 @@ async def test_digest_info_refuses_a_stranger_but_serves_the_admin():
     ctx.bot_data["seerr"].get_media_result.assert_awaited_once_with("tv", 1396)
 
 
-# --- Account Hub Notices -------------------------------------------------------
-
-async def test_account_hub_offers_notices_to_linked_users():
-    ctx = make_ctx(admin_id=ADMIN_ID, link=make_link(telegram_id=1))
-    view = await render_account(make_update(text="/account", user_id=1), ctx)
-    assert "accnt" in [b.callback_data for b in view.buttons]
-
-
-async def test_notices_toggles_persist(fresh_store):
-    await _link(fresh_store, 1)
-    hub.register_hub("account", "Account", None)
-    ctx = _ctx(fresh_store)
-    ctx.bot_data["tautulli"] = AsyncMock()
-    assert await fresh_store.get_prefs(1) == {"digest": False, "auto_follow": True}
-    await account_notices(make_update(callback_data="accnt", user_id=1), ctx)
-    await notice_toggle(make_update(callback_data="ntg:digest", user_id=1), ctx)
-    await notice_toggle(make_update(callback_data="ntg:auto", user_id=1), ctx)
-    assert await fresh_store.get_prefs(1) == {"digest": True, "auto_follow": False}
-    upd = make_update(callback_data="ntg:auto", user_id=1)
-    await notice_toggle(upd, ctx)
-    assert await fresh_store.get_prefs(1) == {"digest": True, "auto_follow": True}
-    shown = upd.callback_query.edits[-1]["text"].replace("<b>", "").replace("</b>", "")
-    assert "Daily digest: on" in shown
-
-
-def _buttons(upd):
-    markup = upd.callback_query.edits[-1]["reply_markup"]
-    return [b.callback_data for row in markup.inline_keyboard for b in row]
-
-
-@pytest.mark.parametrize("enabled,dm", [(False, True), (True, False)])
-async def test_notices_card_says_digest_is_off_on_the_server(
-        fresh_store, enabled, dm):
-    await _link(fresh_store, 1)
-    hub.register_hub("account", "Account", None)
-    ctx = _ctx(fresh_store, enabled=enabled)
-    ctx.bot_data["settings_store"].settings.tg_notify_digest = dm
-    ctx.bot_data["tautulli"] = AsyncMock()
-    upd = make_update(callback_data="accnt", user_id=1)
-    await account_notices(upd, ctx)
-    assert "Daily digest: <b>off on this server</b>" in upd.callback_query.edits[-1]["text"]
-    assert "ntg:digest" not in _buttons(upd)
-    assert "ntg:auto" in _buttons(upd)
-    await notice_toggle(make_update(callback_data="ntg:digest", user_id=1), ctx)
-    assert (await fresh_store.get_prefs(1))["digest"] is False
-
-
-async def test_notices_card_says_auto_follow_is_off_without_tautulli(fresh_store):
-    await _link(fresh_store, 1)
-    hub.register_hub("account", "Account", None)
-    ctx = _ctx(fresh_store)
-    upd = make_update(callback_data="accnt", user_id=1)
-    await account_notices(upd, ctx)
-    assert "Automatic subscriptions: <b>off on this server</b>" in upd.callback_query.edits[-1]["text"]
-    assert "ntg:auto" not in _buttons(upd)
-    assert "ntg:digest" in _buttons(upd)
-    await notice_toggle(make_update(callback_data="ntg:auto", user_id=1), ctx)
-    assert (await fresh_store.get_prefs(1))["auto_follow"] is True
-
-
-async def test_an_unlinked_user_cannot_change_notices(fresh_store):
-    hub.register_hub("account", "Account", None)
-    ctx = _ctx(fresh_store)
-    await notice_toggle(make_update(callback_data="ntg:digest", user_id=5), ctx)
-    assert await fresh_store.get_prefs(5) == {"digest": False, "auto_follow": True}
-
-
 # --- panel settings ---------------------------------------------------------------
 
 def test_digest_settings_default_off_at_18_and_round_trip():
@@ -267,19 +197,3 @@ def test_digest_settings_default_off_at_18_and_round_trip():
                             "tg_notify_digest": False})
     assert (s.digest_enabled, s.digest_hour, s.tg_notify_digest) == (True, 7, False)
     assert Settings.from_dict({"digest_hour": 30}).digest_hour == 18
-
-
-@pytest.mark.parametrize("pings,says_off", [(False, True), (True, False)])
-async def test_notices_card_says_follow_pings_are_off_on_the_server(
-        fresh_store, pings, says_off):
-    await _link(fresh_store, 1)
-    hub.register_hub("account", "Account", None)
-    ctx = _ctx(fresh_store)
-    ctx.bot_data["tautulli"] = AsyncMock()
-    ctx.bot_data["settings_store"].settings.tg_notify_follows = pings
-    upd = make_update(callback_data="accnt", user_id=1)
-    await account_notices(upd, ctx)
-    text = upd.callback_query.edits[-1]["text"]
-    assert ("pings are off on this server" in text) is says_off
-    assert ("so you hear about new episodes" in text) is not says_off
-    assert "ntg:auto" in _buttons(upd)

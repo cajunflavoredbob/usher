@@ -162,12 +162,12 @@ async def test_a_database_without_the_table_upgrades_and_keeps_its_rows(
 
 # --- the Account Hub button ----------------------------------------------
 
-async def test_account_hub_shows_subtitles_beside_notices_and_unlink_when_bazarr_is_set_up():
+async def test_account_hub_shows_subtitles_beside_notifications_and_unlink_when_bazarr_is_set_up():
     ctx = make_ctx(link=make_link(telegram_id=1))
     ctx.bot_data["bazarr"] = object()
     view = await render_account(make_update(text="/account", user_id=1), ctx)
     assert [(b.text, b.callback_data) for b in view.buttons] == [
-        ("🔔 Notices", "accnt"), ("💬 Subtitles", ACCOUNT_SUBTITLES),
+        ("🔔 Notifications", "accnt"), ("💬 Subtitles", ACCOUNT_SUBTITLES),
         ("🔓 Unlink", "accul")]
 
 

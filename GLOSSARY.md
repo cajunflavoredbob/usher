@@ -129,6 +129,10 @@ A Linked user's ask for a movie or show, made in Seerr as that user.
 A Linked user's or the Admin's ask to be told about a title. For a movie, once when it arrives. For a show, when it arrives and about each new episode after, until they Unsubscribe. The button is Subscribe, and Users see no other word for it. Episodes that land together arrive as one ping with a Watch now button.
 _Avoid_: Follow and Unfollow in anything a User sees, watch, availability watch, track
 
+**Notifications**:
+The menu under Account, 🔔 Notifications. It lists Subscriptions, Digest and Coming soon, hides whatever the server has off, and says there is nothing to set when it has everything off. The Subscriptions page is one list of a User's Subscriptions with a remove button each, and holds the Automatic subscriptions switch when the server has a watch stats connection.
+_Avoid_: Notices
+
 **Digest**:
 A message listing the new movies and new shows added to the server since the last Digest of its frequency. New episodes or seasons of shows already on the server are left out, because Subscriptions cover them. An empty period sends nothing.
 _Avoid_: newsletter, summary

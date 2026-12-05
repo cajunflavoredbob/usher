@@ -1,4 +1,4 @@
-"""The daily Digest ("New on the server") and the Account Hub's Notices card.
+"""The daily Digest ("New on the server").
 
 A job wakes every few minutes; in the hour the Admin chose (in the Admin's
 time zone) it sends each opted-in Linked user the previous day's rows
@@ -12,9 +12,7 @@ the Digest covered, so no hours are sent twice. Changing the hour skips
 none. Changing the zone skips none unless the new zone's day starts more
 than a day after the last window ended. Older marks are read in the current
 zone, which can be off by hours.
-
-The Notices card holds the two per-user switches: the Digest opt-in and
-automatic follows."""
+"""
 from __future__ import annotations
 
 import asyncio
@@ -26,12 +24,9 @@ from typing import Optional
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
-from bot.callback_prefixes import DIGEST_INFO, NOTICE_TOGGLE
-from bot.hub import back_button
+from bot.callback_prefixes import DIGEST_INFO
 from bot.media_card import send_detail_card
-from bot.shared import (
-    FOLLOW_PINGS_OFF, NOT_LINKED_MSG, edit_or_send, follow_pings_off,
-    record_btn, watch_now_button, zone_of)
+from bot.shared import NOT_LINKED_MSG, watch_now_button, zone_of
 from const import db_time, parse_db_time
 from local_time import now_local
 
@@ -193,92 +188,9 @@ async def digest_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         logger.exception("Digest job failed")
 
 
-# Account Hub "Notices" card
-
-def _onoff(value: bool) -> str:
-    return "on" if value else "off"
-
-
-def _digest_live(bot_data) -> bool:
-    cfg = bot_data["settings_store"].settings
-    return bool(cfg.digest_enabled and cfg.tg_notify_digest)
-
-
-def _auto_follow_live(bot_data) -> bool:
-    return bot_data.get("tautulli") is not None
-
-
-async def _notices_card(store, telegram_id: int, bot_data):
-    """The card. A switch the server cannot act on reads "off on this
-    server" and gets no button, so nobody opts in to nothing."""
-    prefs = await store.get_prefs(telegram_id)
-    digest_live = _digest_live(bot_data)
-    follow_live = _auto_follow_live(bot_data)
-    digest_state = _onoff(prefs["digest"]) if digest_live else "off on this server"
-    follow_state = (_onoff(prefs["auto_follow"]) if follow_live
-                    else "off on this server")
-    follow_text = ("Subscribe to shows you have been watching, so you hear "
-                   "about new episodes.")
-    if follow_live and follow_pings_off(bot_data):
-        follow_text = (f"Subscribe to shows you have been watching. "
-                       f"{FOLLOW_PINGS_OFF}")
-    text = (
-        "🔔 <b>Notices</b>\n\n"
-        f"Daily digest: <b>{digest_state}</b>. A daily message "
-        "listing what was added to the server.\n"
-        f"Automatic subscriptions: <b>{follow_state}</b>. {follow_text}")
-    rows = []
-    if digest_live:
-        rows.append([InlineKeyboardButton(
-            f"📰 Daily digest: {_onoff(prefs['digest'])}",
-            callback_data=f"{NOTICE_TOGGLE}:digest")])
-    if follow_live:
-        rows.append([InlineKeyboardButton(
-            f"➕ Automatic subscriptions: {_onoff(prefs['auto_follow'])}",
-            callback_data=f"{NOTICE_TOGGLE}:auto")])
-    rows.append([back_button("account")])
-    return text, InlineKeyboardMarkup(rows)
-
-
 async def is_linked(ctx, telegram_id: int) -> bool:
     link = await ctx.bot_data["store"].get(telegram_id)
     return link is not None and bool(link.plex_token)
-
-
-async def _show_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    q = update.callback_query
-    uid = update.effective_user.id
-    if not await is_linked(ctx, uid):
-        sent = await edit_or_send(
-            q, "Link your Plex account first.",
-            reply_markup=InlineKeyboardMarkup([[back_button("account")]]))
-        record_btn(ctx.application, uid, sent)
-        return
-    text, markup = await _notices_card(ctx.bot_data["store"], uid, ctx.bot_data)
-    sent = await edit_or_send(q, text, reply_markup=markup, parse_mode="HTML")
-    record_btn(ctx.application, uid, sent)
-
-
-async def account_notices(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Account Hub "Notices" tap: open the card."""
-    await update.callback_query.answer()
-    await _show_card(update, ctx)
-
-
-async def notice_toggle(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """A Notices toggle tap: flip the switch, redraw the card."""
-    q = update.callback_query
-    await q.answer()
-    name = {"digest": "digest", "auto": "auto_follow"}.get(
-        q.data.split(":", 1)[1])
-    uid = update.effective_user.id
-    live = (name is not None and
-            (_digest_live if name == "digest" else _auto_follow_live)(ctx.bot_data))
-    if live and await is_linked(ctx, uid):
-        store = ctx.bot_data["store"]
-        prefs = await store.get_prefs(uid)
-        await store.set_pref(uid, name, not prefs[name])
-    await _show_card(update, ctx)
 
 
 async def digest_info(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:

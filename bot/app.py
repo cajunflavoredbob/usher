@@ -56,6 +56,9 @@ from bot.callback_prefixes import (
     DIGEST_INFO,
     DOWNLOADS_LIMIT,
     NOTICE_TOGGLE,
+    NOTIFY_DIGEST,
+    NOTIFY_SOON,
+    NOTIFY_SUBS,
     SUBTITLE_CODE_PATTERN,
     SUBTITLE_NONE,
     SUBTITLE_PAGE,
@@ -166,8 +169,9 @@ from bot.share_expiry_job import (SHARE_EXPIRY_FIRST_DELAY_S,
 from bot.subtitles import (account_subtitles, subtitle_none, subtitle_toggle,
                            subtitles_page)
 from bot.digest import (DIGEST_FIRST_DELAY_S, DIGEST_INTERVAL_S,
-                        account_notices, digest_info, digest_job,
-                        notice_toggle)
+                        digest_info, digest_job)
+from bot.notifications import (account_notices, notice_toggle, notify_digest,
+                               notify_soon)
 from bot.coming_week import coming_week_hub
 from bot.follows import follow_add, follow_del, follow_remove
 from bot.auto_follow import (AUTO_FOLLOW_FIRST_DELAY_S,
@@ -468,7 +472,7 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             "Hi! I take movie/TV requests and file tickets about problems "
             "on this Plex server.\n\n"
             "*Commands*\n"
-            "  /request - new request, your requests, trending, subscriptions\n"
+            "  /request - new request, your requests, trending\n"
             "  /tickets - report a problem or check on your tickets\n"
             "  /account - link or unlink your Plex account\n"
             "  /help - show this\n\n"
@@ -476,7 +480,7 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             "still work when typed.)\n"
             "(/mystats shows your watch stats when this server has them.)\n"
             "Requests also holds what's coming this week; "
-            "/account holds Notices (daily digest, automatic subscriptions).",
+            "/account holds Notifications (Subscriptions, Digest, Coming soon).",
             parse_mode="Markdown",
         )
         return
@@ -494,7 +498,7 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     lines += [
         "<b>Commands</b>",
         "  /admin - invite someone, see and remove Shares, connection status",
-        "  /request - new request, your requests, trending, subscriptions",
+        "  /request - new request, your requests, trending",
         "  /tickets - report a problem or check on your tickets",
         "  /account - link or unlink your Plex account",
         "  /help - show this",
@@ -504,7 +508,7 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         "(/invite, /uninvite and /status still work when typed.)",
         "(/mystats shows your watch stats when Tautulli is linked.)",
         "Requests also holds what's coming this week; /account "
-        "holds Notices (daily digest, automatic subscriptions); /admin also holds "
+        "holds Notifications (Subscriptions, Digest, Coming soon); /admin also holds "
         "Now playing (via Status), Broadcast and Downloads.",
     ]
     await update.effective_message.reply_text(
@@ -630,6 +634,7 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(CallbackQueryHandler(mystats_button,
                                          pattern=fr"^{MYSTATS}$"))
     app.add_handler(CommandHandler("subscriptions", cmd_subscriptions))
+    app.add_handler(CommandHandler("follows", cmd_subscriptions))
     app.add_handler(new_ticket_conv)
     app.add_handler(request_conv)
     app.add_handler(invite_conv)
@@ -715,6 +720,12 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
                                          pattern=fr"^{ACCOUNT_NOTICES}$"))
     app.add_handler(CallbackQueryHandler(
         notice_toggle, pattern=fr"^{NOTICE_TOGGLE}:(digest|auto)$"))
+    app.add_handler(CallbackQueryHandler(subscriptions_hub,
+                                         pattern=fr"^{NOTIFY_SUBS}$"))
+    app.add_handler(CallbackQueryHandler(notify_digest,
+                                         pattern=fr"^{NOTIFY_DIGEST}$"))
+    app.add_handler(CallbackQueryHandler(notify_soon,
+                                         pattern=fr"^{NOTIFY_SOON}$"))
     app.add_handler(CallbackQueryHandler(
         digest_info, pattern=fr"^{DIGEST_INFO}:(movie|tv):[0-9]+$"))
     app.add_handler(CallbackQueryHandler(account_subtitles,
@@ -734,7 +745,8 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
                                          pattern=fr"^{REQUESTS_TRENDING}$"))
     app.add_handler(CallbackQueryHandler(subscriptions_hub,
                                          pattern=fr"^{REQUESTS_SUBSCRIPTIONS}$"))
-    # The old Follows button opens the merged Subscriptions list.
+    # The old Requests Hub Subscriptions and Follows buttons (still in old
+    # chats) open the merged Subscriptions page.
     app.add_handler(CallbackQueryHandler(subscriptions_hub,
                                          pattern=fr"^{REQUESTS_FOLLOWS}$"))
     app.add_handler(CallbackQueryHandler(
@@ -886,7 +898,7 @@ async def _prune_autofix_history_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
 # Order: Admin (the Admin only), Requests, Issues (/tickets), Account, Help.
 # cmd_start lists the commands in the same order.
 _BOT_COMMANDS = [
-    ("request", "new request, your requests, trending, subscriptions"),
+    ("request", "new request, your requests, trending"),
     ("tickets", "report a problem or check on your tickets"),
     ("account", "your Plex link: link or unlink"),
     ("help", "show commands and status"),

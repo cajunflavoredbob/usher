@@ -1,0 +1,351 @@
+"""Tests for Account, Notifications: the menu, the one Subscriptions list with
+its Automatic subscriptions switch, and the Digest and Coming soon
+placeholders (#130)."""
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from telegram.ext import ConversationHandler
+
+from bot import hub
+from bot import link_flow  # registers the Account Hub
+from bot.callback_prefixes import (FOLLOW_REMOVE, NOTICE_TOGGLE, NOTIFY_DIGEST,
+                                   NOTIFY_SOON, NOTIFY_SUBS,
+                                   REQUESTS_FOLLOWS, REQUESTS_SUBSCRIPTIONS,
+                                   SUBSCRIPTION_DEL)
+from bot.notifications import (NOTIFICATIONS_HUB, account_notices, notice_toggle,
+                               notify_digest, notify_soon)
+from bot.subscriptions import (cmd_subscriptions, subscription_del,
+                               subscriptions_hub)
+from bot.follows import follow_remove
+
+from tests._handler_harness import make_ctx, make_link, make_update
+
+ADMIN_ID = 999
+USER = 1
+BACK_TO_ACCOUNT = ("⬅️ Account", f"{hub.HUB_OPEN}:account")
+BACK_TO_MENU = ("⬅️ Notifications", f"{hub.HUB_OPEN}:{NOTIFICATIONS_HUB}")
+
+
+@pytest.fixture(autouse=True)
+def _restore_hubs(monkeypatch):
+    monkeypatch.setattr(hub, "HUBS", dict(hub.HUBS))
+
+
+async def _link(store, telegram_id=USER):
+    await store.link_with_plex(
+        telegram_id=telegram_id, seerr_id=telegram_id, seerr_display="U",
+        plex_token="tok", plex_uuid=f"u{telegram_id}",
+        plex_username=f"p{telegram_id}")
+
+
+def _ctx(store, *, digest=True, soon=True, subs_dm=True, pings=True,
+         watch_stats=True):
+    ctx = make_ctx(admin_id=ADMIN_ID)
+    ctx.args = []
+    ctx.bot_data["store"] = store
+    cfg = ctx.bot_data["settings_store"].settings
+    cfg.digest_enabled, cfg.coming_soon_enabled = digest, soon
+    cfg.tg_notify_subscriptions, cfg.tg_notify_follows = subs_dm, pings
+    ctx.bot_data["tautulli"] = AsyncMock() if watch_stats else None
+    return ctx
+
+
+def _flat(markup):
+    return [(b.text, b.callback_data)
+            for row in markup.inline_keyboard for b in row]
+
+
+def _from_menu(upd):
+    """Mark the tapped message as carrying the Notifications back button."""
+    upd.callback_query.message.reply_markup = hub.end_markup(NOTIFICATIONS_HUB)
+    return upd
+
+
+async def _open_menu(ctx):
+    upd = make_update(callback_data="accnt", user_id=USER)
+    await account_notices(upd, ctx)
+    edit = upd.callback_query.edits[-1]
+    return edit["text"], _flat(edit["reply_markup"])
+
+
+# --- the menu --------------------------------------------------------------
+
+async def test_menu_shows_subscriptions_digest_and_coming_soon(fresh_store):
+    await _link(fresh_store)
+    text, buttons = await _open_menu(_ctx(fresh_store))
+    assert text.startswith("🔔 <b>Notifications</b>")
+    assert buttons == [
+        ("🔔 Subscriptions", NOTIFY_SUBS), ("📰 Digest", NOTIFY_DIGEST),
+        ("⏳ Coming soon", NOTIFY_SOON), BACK_TO_ACCOUNT]
+
+
+@pytest.mark.parametrize("kwargs,gone", [
+    ({"digest": False}, NOTIFY_DIGEST),
+    ({"soon": False}, NOTIFY_SOON),
+    ({"subs_dm": False, "pings": False}, NOTIFY_SUBS),
+])
+async def test_menu_hides_what_the_server_has_off(fresh_store, kwargs, gone):
+    await _link(fresh_store)
+    text, buttons = await _open_menu(_ctx(fresh_store, **kwargs))
+    callbacks = [c for _, c in buttons]
+    assert gone not in callbacks
+    assert len(callbacks) == 3  # two entries and the back button
+    assert "off on this server" not in text
+
+
+async def test_menu_hides_digest_while_its_message_class_is_silenced(fresh_store):
+    await _link(fresh_store)
+    ctx = _ctx(fresh_store)
+    ctx.bot_data["settings_store"].settings.tg_notify_digest = False
+    _, buttons = await _open_menu(ctx)
+    assert NOTIFY_DIGEST not in [c for _, c in buttons]
+
+
+async def test_menu_keeps_subscriptions_while_either_message_class_is_on(fresh_store):
+    await _link(fresh_store)
+    for kwargs in ({"subs_dm": False}, {"pings": False}):
+        _, buttons = await _open_menu(_ctx(fresh_store, **kwargs))
+        assert NOTIFY_SUBS in [c for _, c in buttons]
+
+
+async def test_menu_says_there_is_nothing_to_set_when_everything_is_off(fresh_store):
+    await _link(fresh_store)
+    text, buttons = await _open_menu(_ctx(
+        fresh_store, digest=False, soon=False, subs_dm=False, pings=False))
+    assert "There is nothing to set right now." in text
+    assert buttons == [BACK_TO_ACCOUNT]
+
+
+async def test_menu_asks_an_unlinked_user_to_link_first(fresh_store):
+    text, buttons = await _open_menu(_ctx(fresh_store))
+    assert text == "Link your Plex account first."
+    assert buttons == [BACK_TO_ACCOUNT]
+
+
+# --- the Subscriptions page -----------------------------------------------
+
+async def _page(ctx, data=NOTIFY_SUBS, handler=subscriptions_hub):
+    upd = make_update(callback_data=data, user_id=USER)
+    await handler(upd, ctx)
+    edit = upd.callback_query.edits[-1]
+    return upd, edit["text"], _flat(edit["reply_markup"])
+
+
+async def test_subscriptions_page_lists_a_show_once_with_a_remove_button(fresh_store):
+    await _link(fresh_store)
+    await fresh_store.add_subscription(USER, "tv", 1396, "Breaking Bad (2008)")
+    await fresh_store.add_follow(USER, 1396, 0, "Breaking Bad (2008)")
+    await fresh_store.add_subscription(USER, "movie", 550, "Fight Club (1999)")
+    await fresh_store.add_follow(USER, 1399, 0, "Game of Thrones (2011)")
+    _, text, buttons = await _page(_ctx(fresh_store))
+    assert text.count("Breaking Bad") == 1
+    assert "Fight Club" in text and "Game of Thrones" in text
+    assert "Your Subscriptions (3)" in text
+    remove = [c for t, c in buttons if t.startswith("❌")]
+    assert len(remove) == 3
+    assert buttons[-1] == BACK_TO_MENU
+
+
+async def test_removing_a_show_row_clears_both_stores_and_keeps_the_page(fresh_store):
+    await _link(fresh_store)
+    await fresh_store.add_subscription(USER, "tv", 1396, "Breaking Bad (2008)")
+    await fresh_store.add_follow(USER, 1396, 0, "Breaking Bad (2008)")
+    await fresh_store.add_subscription(USER, "movie", 550, "Fight Club (1999)")
+    ctx = _ctx(fresh_store)
+    _, _, buttons = await _page(ctx)
+    follow_cb = next(c for _, c in buttons if c.startswith(FOLLOW_REMOVE))
+    upd = _from_menu(make_update(callback_data=follow_cb, user_id=USER))
+    await follow_remove(upd, ctx)
+    edit = upd.callback_query.edits[-1]
+    assert "Breaking Bad" not in edit["text"] and "Fight Club" in edit["text"]
+    assert await fresh_store.list_follows(USER) == []
+    assert [s[3] for s in await fresh_store.list_subscriptions(USER)] == [
+        "Fight Club (1999)"]
+    assert _flat(edit["reply_markup"])[-1] == BACK_TO_MENU
+
+
+async def test_removing_a_movie_row_keeps_the_page_with_its_switch(fresh_store):
+    await _link(fresh_store)
+    await fresh_store.add_subscription(USER, "movie", 550, "Fight Club (1999)")
+    await fresh_store.add_subscription(USER, "movie", 680, "Pulp Fiction (1994)")
+    ctx = _ctx(fresh_store)
+    _, _, buttons = await _page(ctx)
+    del_cb = next(c for _, c in buttons if c.startswith(SUBSCRIPTION_DEL))
+    upd = _from_menu(make_update(callback_data=del_cb, user_id=USER))
+    await subscription_del(upd, ctx)
+    shown = _flat(upd.callback_query.edits[-1]["reply_markup"])
+    assert (f"➕ Automatic subscriptions: on", f"{NOTICE_TOGGLE}:auto") in shown
+    assert shown[-1] == BACK_TO_MENU
+    assert len(await fresh_store.list_subscriptions(USER)) == 1
+
+
+async def test_subscriptions_page_has_the_automatic_switch_above_back(fresh_store):
+    await _link(fresh_store)
+    await fresh_store.add_subscription(USER, "movie", 550, "Fight Club (1999)")
+    _, _, buttons = await _page(_ctx(fresh_store))
+    assert buttons[-2:] == [
+        ("➕ Automatic subscriptions: on", f"{NOTICE_TOGGLE}:auto"),
+        BACK_TO_MENU]
+
+
+async def test_an_empty_subscriptions_page_still_has_the_switch_and_back(fresh_store):
+    await _link(fresh_store)
+    _, text, buttons = await _page(_ctx(fresh_store))
+    assert text.startswith("You have no Subscriptions.")
+    assert buttons == [
+        ("➕ Automatic subscriptions: on", f"{NOTICE_TOGGLE}:auto"),
+        BACK_TO_MENU]
+
+
+async def test_the_switch_is_hidden_without_a_watch_stats_connection(fresh_store):
+    await _link(fresh_store)
+    await fresh_store.add_subscription(USER, "movie", 550, "Fight Club (1999)")
+    ctx = _ctx(fresh_store, watch_stats=False)
+    _, text, buttons = await _page(ctx)
+    assert NOTICE_TOGGLE not in " ".join(c for _, c in buttons)
+    assert "Automatic" not in text and "off on this server" not in text
+    assert buttons[-1] == BACK_TO_MENU
+    upd = _from_menu(make_update(callback_data=f"{NOTICE_TOGGLE}:auto",
+                                 user_id=USER))
+    await notice_toggle(upd, ctx)
+    assert (await fresh_store.get_prefs(USER))["auto_follow"] is True
+
+
+async def test_the_switch_flips_and_the_page_shows_the_new_state(fresh_store):
+    await _link(fresh_store)
+    await fresh_store.add_subscription(USER, "movie", 550, "Fight Club (1999)")
+    ctx = _ctx(fresh_store)
+    assert (await fresh_store.get_prefs(USER))["auto_follow"] is True
+    upd = _from_menu(make_update(callback_data=f"{NOTICE_TOGGLE}:auto",
+                                 user_id=USER))
+    await notice_toggle(upd, ctx)
+    assert (await fresh_store.get_prefs(USER))["auto_follow"] is False
+    edit = upd.callback_query.edits[-1]
+    assert "Fight Club" in edit["text"]
+    assert ("➕ Automatic subscriptions: off",
+            f"{NOTICE_TOGGLE}:auto") in _flat(edit["reply_markup"])
+    upd = _from_menu(make_update(callback_data=f"{NOTICE_TOGGLE}:auto",
+                                 user_id=USER))
+    await notice_toggle(upd, ctx)
+    assert (await fresh_store.get_prefs(USER))["auto_follow"] is True
+
+
+async def test_an_unlinked_user_cannot_flip_the_switch(fresh_store):
+    ctx = _ctx(fresh_store)
+    upd = _from_menu(make_update(callback_data=f"{NOTICE_TOGGLE}:auto",
+                                 user_id=5))
+    await notice_toggle(upd, ctx)
+    assert (await fresh_store.get_prefs(5))["auto_follow"] is True
+    assert upd.callback_query.edits[-1]["text"] == "Link your Plex account first."
+
+
+async def test_an_old_digest_switch_tap_opens_the_menu(fresh_store):
+    await _link(fresh_store)
+    upd = make_update(callback_data=f"{NOTICE_TOGGLE}:digest", user_id=USER)
+    await notice_toggle(upd, _ctx(fresh_store))
+    assert upd.callback_query.edits[-1]["text"].startswith(
+        "🔔 <b>Notifications</b>")
+    assert (await fresh_store.get_prefs(USER))["digest"] is False
+
+
+async def test_the_page_without_the_set_up_service_says_so_with_back_to_menu(fresh_store):
+    await _link(fresh_store)
+    ctx = _ctx(fresh_store)
+    ctx.bot_data["seerr"] = None
+    upd = make_update(callback_data=NOTIFY_SUBS, user_id=USER)
+    await subscriptions_hub(upd, ctx)
+    reply = upd.callback_query.message.reply_calls[0]
+    assert "isn't set up yet" in reply["text"]
+    assert _flat(reply["reply_markup"]) == [BACK_TO_MENU]
+
+
+async def test_the_subscriptions_button_ends_other_flows(fresh_store):
+    await _link(fresh_store)
+    ctx = _ctx(fresh_store)
+    key = (100, USER)
+    updates = []
+    conv = SimpleNamespace(
+        _get_key=lambda update: key, _conversations={key: 1},
+        _update_state=lambda state, k: updates.append((state, k)),
+        timeout_jobs={}, updates=updates)
+    ctx.bot_data["flow_convs"] = [conv]
+    await subscriptions_hub(make_update(callback_data=NOTIFY_SUBS,
+                                        user_id=USER), ctx)
+    assert updates == [(ConversationHandler.END, key)]
+
+
+# --- typed commands and old buttons -------------------------------------------
+
+async def test_typed_subscriptions_lists_the_same_merged_list_without_a_back_row(
+        fresh_store):
+    await _link(fresh_store)
+    await fresh_store.add_subscription(USER, "tv", 1396, "Breaking Bad (2008)")
+    await fresh_store.add_follow(USER, 1396, 0, "Breaking Bad (2008)")
+    ctx = _ctx(fresh_store)
+    typed = make_update(text="/follows", user_id=USER)
+    await cmd_subscriptions(typed, ctx)
+    reply = typed.effective_message.reply_calls[-1]
+    assert reply["text"].count("Breaking Bad") == 1
+    assert hub.HUB_OPEN not in " ".join(c for _, c in _flat(reply["reply_markup"]))
+    _, page_text, _ = await _page(ctx)
+    assert reply["text"] == page_text
+
+
+def test_follows_typed_opens_the_same_handler_as_subscriptions():
+    src = Path("bot/app.py").read_text(encoding="utf-8")
+    for command in ("subscriptions", "follows"):
+        assert re.search(r'CommandHandler\("' + command
+                         + r'", cmd_subscriptions\)', src), command
+
+
+def test_every_route_to_the_subscriptions_page_is_registered():
+    src = Path("bot/app.py").read_text(encoding="utf-8")
+    for prefix in ("NOTIFY_SUBS", "REQUESTS_SUBSCRIPTIONS", "REQUESTS_FOLLOWS"):
+        assert re.search(
+            r'CallbackQueryHandler\(subscriptions_hub,\s*pattern=fr"\^\{'
+            + prefix + r'\}\$"\)', src), prefix
+    assert REQUESTS_SUBSCRIPTIONS and REQUESTS_FOLLOWS
+
+
+# --- the placeholder pages ------------------------------------------------
+
+@pytest.mark.parametrize("handler,data,word", [
+    (notify_digest, NOTIFY_DIGEST, "Digest"),
+    (notify_soon, NOTIFY_SOON, "Coming soon"),
+])
+async def test_placeholder_pages_open_with_back_to_the_menu(
+        fresh_store, handler, data, word):
+    await _link(fresh_store)
+    upd = make_update(callback_data=data, user_id=USER)
+    await handler(upd, _ctx(fresh_store))
+    edit = upd.callback_query.edits[-1]
+    assert f"<b>{word}</b>" in edit["text"]
+    assert "coming soon" in edit["text"].lower()
+    assert _flat(edit["reply_markup"]) == [BACK_TO_MENU]
+
+
+@pytest.mark.parametrize("handler,data,kwargs", [
+    (notify_digest, NOTIFY_DIGEST, {"digest": False}),
+    (notify_soon, NOTIFY_SOON, {"soon": False}),
+])
+async def test_a_placeholder_the_server_has_off_opens_the_menu_instead(
+        fresh_store, handler, data, kwargs):
+    await _link(fresh_store)
+    upd = make_update(callback_data=data, user_id=USER)
+    await handler(upd, _ctx(fresh_store, **kwargs))
+    assert upd.callback_query.edits[-1]["text"].startswith(
+        "🔔 <b>Notifications</b>")
+
+
+# --- settings -----------------------------------------------------------
+
+def test_coming_soon_setting_defaults_on_and_round_trips():
+    from settings import Settings
+    assert Settings.from_dict({}).coming_soon_enabled is True
+    assert Settings.from_dict(
+        {"coming_soon_enabled": False}).coming_soon_enabled is False

@@ -139,6 +139,9 @@ class Settings:
     # hour of the day (0 to 23, in the Admin's time zone) it is sent.
     digest_enabled: bool = False
     digest_hour: int = 18
+    # Coming soon (a later ticket builds the message): on from the start. The
+    # Notifications menu shows its entry only while this is on.
+    coming_soon_enabled: bool = True
     # The IANA zone name (such as America/Chicago) the Digest, the episode
     # days in Coming this week, the panel's tested times, Played and older
     # Request or Ticket dates, Share Expiry dates and the backup names use
@@ -266,6 +269,7 @@ class Settings:
             tg_notify_follows=bool(data.get("tg_notify_follows", True)),
             tg_notify_digest=bool(data.get("tg_notify_digest", True)),
             digest_enabled=bool(data.get("digest_enabled", False)),
+            coming_soon_enabled=bool(data.get("coming_soon_enabled", True)),
             digest_hour=(_threshold("digest_hour", 18)
                          if _threshold("digest_hour", 18) <= 23 else 18),
             time_zone=str(data.get("time_zone") or "").strip(),

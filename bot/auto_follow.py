@@ -66,7 +66,7 @@ async def _notify(app, chat_id: int, tmdb_id: int, title: str) -> None:
         chat_id=chat_id, parse_mode="HTML", disable_web_page_preview=True,
         text=(f"➕ You've been watching <b>{html.escape(title)}</b>, so I "
               "subscribed you to it. I'll ping you for each new episode. "
-              "You can switch this off under Account, 🔔 Notices."),
+              "You can switch this off under Account, 🔔 Notifications, Subscriptions."),
         reply_markup=InlineKeyboardMarkup([row]))
 
 
@@ -85,9 +85,9 @@ async def _notify_many(app, chat_id: int, added: list) -> None:
         rows[-1].append(follow_button(tmdb_id, True, str(n)))
     if len(added) > len(shown):
         lines.append(f"…and {len(added) - len(shown)} more, under "
-                     "Requests, 🔔 Subscriptions.")
+                     "Account, 🔔 Notifications, Subscriptions.")
     lines += ["", "🔕 = unsubscribe. You can switch automatic subscriptions off "
-              "under Account, 🔔 Notices."]
+              "under Account, 🔔 Notifications, Subscriptions."]
     await app.bot.send_message(
         chat_id=chat_id, parse_mode="HTML", disable_web_page_preview=True,
         text="\n".join(lines), reply_markup=InlineKeyboardMarkup(rows))

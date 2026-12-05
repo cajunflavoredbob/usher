@@ -599,7 +599,7 @@ async def render_account(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> HubV
             "anymore, so I can't act as you. Unlink, then Link again.",
             [InlineKeyboardButton("🔓 Unlink", callback_data=ACCOUNT_UNLINK)],
         )
-    buttons = [InlineKeyboardButton("🔔 Notices", callback_data=ACCOUNT_NOTICES)]
+    buttons = [InlineKeyboardButton("🔔 Notifications", callback_data=ACCOUNT_NOTICES)]
     if ctx.bot_data.get("bazarr") is not None:
         buttons.append(InlineKeyboardButton(
             "💬 Subtitles", callback_data=ACCOUNT_SUBTITLES))

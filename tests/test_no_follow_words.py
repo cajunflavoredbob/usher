@@ -24,6 +24,9 @@ OTHER_SENSE: dict[tuple[str, str], str] = {
      "⚠️ This fix can't be followed. No completion message will come, so "
      "check the subtitles later and ask the Admin if they don't turn up."):
         "a Fix that cannot be tracked to its end, nothing to do with Follows",
+    ("bot/app.py", "follows"):
+        "the typed /follows command name, kept so old habits work; no help "
+        "text or button shows it",
 }
 
 

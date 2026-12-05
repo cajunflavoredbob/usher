@@ -496,10 +496,11 @@ async def test_only_followers_of_that_show_are_pinged(fresh_store):
 
 # --- Requests Hub and the merged list -------------------------------------------
 
-async def test_requests_hub_has_no_follows_button_and_no_follow_wording():
+async def test_requests_hub_has_no_follows_or_subscriptions_button_and_no_follow_wording():
     view = await render_requests_hub(None, None)
     assert "rqhf" not in [b.callback_data for b in view.buttons]
-    assert "rqhs" in [b.callback_data for b in view.buttons]
+    assert "rqhs" not in [b.callback_data for b in view.buttons]
+    assert "ubscri" not in view.text
     assert "follow" not in view.text.lower()
 
 
