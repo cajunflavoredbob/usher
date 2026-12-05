@@ -18,9 +18,8 @@ _SESSION = webui._make_session_cookie(SECRET, "admin")
 CSRF = webui.generate_csrf_token(SECRET, _SESSION.rsplit(".", 1)[-1])
 EM_DASH = chr(0x2014)
 
-TOPIC_PAGES = ("seerr", "plex", "radarr", "sonarr", "bazarr", "tautulli",
-               "sabnzbd",
-               "telegram", "messages", "alarms", "retries", "autofix",
+TOPIC_PAGES = ("telegram", "seerr", "plex", "radarr", "sonarr", "bazarr",
+               "tautulli", "sabnzbd", "messages", "alarms", "retries", "autofix",
                "tickets", "password", "backup")
 # One save route per page that has a form to save (Password and Backup post
 # their own actions).
@@ -105,20 +104,20 @@ async def test_the_overview_rows_follow_their_lists(client):
     html = await (await _get(client, "/admin")).text()
     lists = re.findall(r'<div class="list">(.*?)</div></section>', html, re.S)
     hrefs = [re.findall(r'href="/admin/(\w+)"', chunk) for chunk in lists]
-    assert hrefs == [["seerr", "plex", "radarr", "sonarr", "bazarr", "tautulli",
-                      "sabnzbd"],
-                     ["telegram", "messages", "alarms", "retries", "autofix",
-                      "tickets"],
+    assert hrefs == [["telegram", "seerr", "plex", "radarr", "sonarr",
+                      "bazarr", "tautulli", "sabnzbd"],
+                     ["messages", "alarms", "retries", "autofix", "tickets"],
                      ["password", "backup"]]
 
 
-async def test_connection_rows_say_set_up_or_not_and_seerr_is_required(client):
+async def test_connection_rows_say_set_up_or_not_and_seerr_and_the_bot_are_required(client):
     s = client.store.settings
     s.plex_server_url, s.plex_server_token = "http://192.0.2.10:32400", "t"
     html = await (await _get(client, "/admin")).text()
     row = {k: re.search(rf'<a class="row" href="/admin/{k}">(.*?)</a>',
                         html, re.S).group(1) for k in TOPIC_PAGES}
     assert "Required" in row["seerr"] and "Not tested yet" in row["seerr"]
+    assert "Required" in row["telegram"] and "Not tested yet" in row["telegram"]
     assert "Required" not in row["plex"] and "Not tested yet" in row["plex"]
     assert "Not set up" in row["tautulli"]
     assert "Not set up" in row["sabnzbd"]

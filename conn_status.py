@@ -21,7 +21,9 @@ from datetime import datetime
 from typing import Optional
 from urllib.parse import quote, quote_plus
 
-CONNECTIONS = ("seerr", "plex", "radarr", "sonarr", "bazarr", "tautulli", "sabnzbd")
+# In the overview's order. The Telegram bot's URL is Telegram's fixed API
+# address and its key is the saved bot token.
+CONNECTIONS = ("telegram", "seerr", "plex", "radarr", "sonarr", "bazarr", "tautulli", "sabnzbd")
 SOURCES = ("admin", "daily")
 DETAIL_MAX = 200
 

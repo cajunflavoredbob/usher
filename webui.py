@@ -1016,6 +1016,10 @@ GROUPS = (
 )
 
 TOPICS = (
+    _Topic("telegram", "Telegram bot", "connections",
+           "Bot token, Admin Telegram user ID, admin page address",
+           "The bot's identity: who it is and who runs it.", required=True,
+           affects="The bot may not answer Users or send you messages."),
     _Topic("seerr", "Seerr", "connections",
            "Takes requests, sends Usher events",
            "Where Usher sends requests, and where Seerr sends events back to "
@@ -1053,9 +1057,6 @@ TOPICS = (
            "Moves downloads Usher starts up the queue",
            "Optional. Bumps downloads this bot triggers up SABnzbd's queue.",
            affects="Downloads Usher starts will not be moved up the queue."),
-    _Topic("telegram", "Telegram bot", "features",
-           "Bot token, Admin Telegram user ID, admin page address",
-           "The bot's identity: who it is and who runs it."),
     _Topic("messages", "Messages to Users", "features",
            "User notifications and the daily Digest",
            "What Usher sends to Users, and the daily Digest."),
@@ -1122,8 +1123,14 @@ _CONN_FIELDS = {
 }
 
 
+# The Telegram bot's "URL" is fixed; its key is the saved bot token.
+TELEGRAM_API_URL = "https://api.telegram.org"
+
+
 def _connection_pair(s: Settings, key: str) -> tuple[str, str]:
     """The saved URL and key of a connection."""
+    if key == "telegram":
+        return TELEGRAM_API_URL, s.telegram_bot_token
     url_field, key_field = _CONN_FIELDS[key]
     return getattr(s, url_field), getattr(s, key_field)
 
@@ -1185,7 +1192,7 @@ def _status_telegram(s: Settings) -> _Status:
         return _Status("Bot token needed", "warning")
     if not s.admin_telegram_id:
         return _Status("Admin Telegram User ID needed", "warning")
-    return _Status("Set up", "set")
+    return _connection_status(s, "telegram", required=True)
 
 
 def _count_on(s: Settings, flags) -> int:
@@ -2409,6 +2416,10 @@ async def _save_and_render(
                 success_msg = f"{success_msg} Test passed."
             else:
                 failure = f"Saved, but the Test failed: {detail}"
+                # The error replaces the success line, so what else the save
+                # did (a restart) is said here too.
+                if (rest := success_msg.removeprefix("Saved.").strip()):
+                    failure = f"{failure.rstrip('.')}. {rest}"
                 error = f"{error} {failure}" if error else failure
     if not await store.save_async():
         # A restore froze saves between the restart-pending check and now:
@@ -2497,6 +2508,9 @@ async def telegram_post(request: web.Request) -> web.Response:
         request, topic="telegram",
         success_msg=("Saved. Container restarting in ~2s to apply the new Telegram identity."
                      if restart_needed else "Saved."),
+        # Before the write, like every connection's save: the result goes
+        # into the same write, so a restart that follows already has it.
+        test_key="telegram",
     )
 
 
@@ -3195,24 +3209,37 @@ async def _test_csrf_guard(request: web.Request, form) -> Optional[web.Response]
 
 async def test_telegram(request: web.Request) -> web.Response:
     """Validate the posted bot token against Telegram's getMe. Tests the
-    typed (unsaved) value so you can verify before saving."""
+    typed (unsaved) value so you can verify before saving; a Test of the
+    saved token is remembered."""
     form = await request.post()
     guard = await _test_csrf_guard(request, form)
     if guard is not None:
         return guard
-    saved = request.app["settings_store"].settings
-    token = _form_secret(form, "telegram_bot_token", saved.telegram_bot_token)
+    store: SettingsStore = request.app["settings_store"]
+    token = _form_secret(form, "telegram_bot_token",
+                         store.settings.telegram_bot_token)
     if not token:
         return _test_json(False, "No bot token provided.")
+    ok, detail = await _ping_connection("telegram", TELEGRAM_API_URL, token)
+    await _record_test(store, "telegram", TELEGRAM_API_URL, token, ok, detail)
+    return _test_json(ok, detail)
+
+
+async def _ping_telegram(url: str, token: str) -> tuple[bool, str]:
+    """Telegram's getMe with this bot token. The detail never holds the
+    token, even when an error quotes the address it asked."""
     try:
         async with httpx.AsyncClient(timeout=10.0) as c:
-            r = await c.get(f"https://api.telegram.org/bot{token}/getMe")
+            r = await c.get(f"{url}/bot{token}/getMe")
         data = r.json()
         if r.status_code == 200 and data.get("ok"):
-            return _test_json(True, f"Connected as @{data['result'].get('username', '?')}")
-        return _test_json(False, data.get("description") or f"HTTP {r.status_code}")
+            ok = True
+            detail = f"Connected as @{data['result'].get('username', '?')}"
+        else:
+            ok, detail = False, data.get("description") or f"HTTP {r.status_code}"
     except Exception as exc:
-        return _test_json(False, user_friendly_message(exc, admin=True))
+        ok, detail = False, user_friendly_message(exc, admin=True)
+    return ok, conn_status.redact(detail, token, addresses=False)
 
 
 _PING_LABEL = {"seerr": "Seerr", "radarr": "Radarr", "sonarr": "Sonarr",
@@ -3249,6 +3276,11 @@ async def _ping_connection(key: str, url: str, secret: str) -> tuple[bool, str]:
                                     if key == "bazarr" else 0.0)
         return await asyncio.wait_for(_ping_once(key, url, secret), budget)
     except asyncio.TimeoutError:
+        if key == "telegram":
+            # Telegram's address is fixed: only the way out can be wrong.
+            return False, (f"Telegram did not answer within "
+                           f"{PING_DEADLINE_S:g} seconds. Check that Usher "
+                           "can reach the internet.")
         name = "The Plex server" if key == "plex" else _PING_LABEL[key]
         return False, (f"{name} did not answer within {PING_DEADLINE_S:g} "
                        "seconds. Check it is running and the address is right.")
@@ -3271,6 +3303,8 @@ async def _ping_once(key: str, url: str, secret: str) -> tuple[bool, str]:
     """The Test itself, with no deadline of its own (see _ping_connection)."""
     if key == "plex":
         return await _ping_plex(url, secret)
+    if key == "telegram":
+        return await _ping_telegram(url, secret)
     client = _make_client(key, url, secret)
     try:
         if key == "bazarr":

@@ -102,10 +102,12 @@ async def test_test_all_lists_every_connection_in_overview_order_and_skips_the_u
                               "sabnzbd": (True, "c")})
     _, body = await _test_all(client)
     assert [r["key"] for r in body["results"]] == list(conn_status.CONNECTIONS)
-    seerr = body["results"][0]
-    assert seerr["key"] == "seerr"
-    assert seerr["ok"] is None
-    assert seerr["detail"] == "Not set up."
+    # The Telegram bot heads the Connections list, as on the overview.
+    assert [r["key"] for r in body["results"]][:2] == ["telegram", "seerr"]
+    by_key = {r["key"]: r for r in body["results"]}
+    for key in ("telegram", "seerr"):
+        assert by_key[key]["ok"] is None
+        assert by_key[key]["detail"] == "Not set up."
 
 
 async def test_test_all_runs_the_tests_at_the_same_time(client, monkeypatch):
