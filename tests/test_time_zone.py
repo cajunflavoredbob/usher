@@ -73,10 +73,16 @@ def test_the_system_zone_keeps_daylight_saving_per_date(monkeypatch):
         time.tzset()
 
 
-def test_zone_for_reads_the_saved_name_and_None_means_the_system():
+def test_zone_for_reads_the_saved_name_and_empty_means_the_container_zone():
     s = Settings.from_dict({"time_zone": "Europe/Paris"})
     assert local_time.zone_for(s) == ZoneInfo("Europe/Paris")
     assert local_time.zone_for(Settings.from_dict({})) == local_time.container_zone()
+
+
+def test_a_saved_name_in_another_letter_case_is_used_not_just_shown():
+    assert local_time.local_zone("america/chicago") == ZoneInfo("America/Chicago")
+    assert local_time.zone_for(
+        Settings.from_dict({"time_zone": " ASIA/tokyo "})) == ZoneInfo("Asia/Tokyo")
 
 
 def test_a_name_matches_its_listed_spelling_without_regard_to_case():
@@ -156,48 +162,87 @@ async def test_the_digest_runs_in_the_saved_zone_end_to_end(fresh_store, monkeyp
     assert "Fight Club" in text and "Pulp Fiction" not in text
 
 
-async def _digest_at(store, zone, instant, title, added_at):
-    await store.add_new_content(f"r:{title}", "movie", ord(title), title,
-                                added_at=added_at)
-    ctx = _ctx(store)
+async def _rows(store, **titles):
+    """Add one movie per title (name=added_at) to new_content."""
+    for i, (title, added_at) in enumerate(titles.items()):
+        await store.add_new_content(f"r:{title}", "movie", 100 + i, title,
+                                    added_at=added_at)
+
+
+async def _run_at(store, zone, utc_instant, hour=18):
+    """Run the Digest job as it would at `utc_instant` with the Admin's zone
+    and hour; returns the text sent, or None when nothing went out."""
+    ctx = _ctx(store, hour=hour)
     ctx.bot_data["settings_store"].settings.time_zone = zone
-    return await digest.run_digest_if_due(
-        ctx.application, instant.astimezone(ZoneInfo(zone)))
+    sent = await digest.run_digest_if_due(
+        ctx.application, utc_instant.astimezone(ZoneInfo(zone)))
+    sends = _sends(ctx)
+    assert sent == len(sends)
+    return sends[0].kwargs["text"] if sends else None
 
 
-async def test_moving_the_zone_from_Auckland_to_Chicago_does_not_skip_a_day(fresh_store):
+def _utc(*args):
+    return datetime(*args, tzinfo=timezone.utc)
+
+
+async def test_moving_the_zone_from_Auckland_to_Chicago_covers_each_hour_once(fresh_store):
     await _link(fresh_store, 1)
     await fresh_store.set_pref(1, "digest", True)
-    # 18:05 on 11-15 in Auckland, then 18:05 on 11-15 in Chicago, 19 hours later.
-    assert await _digest_at(fresh_store, "Pacific/Auckland",
-                            datetime(2026, 11, 15, 5, 5, tzinfo=timezone.utc),
-                            "A", "2026-11-14 00:00:00") == 1
-    assert await _digest_at(fresh_store, "America/Chicago",
-                            datetime(2026, 11, 16, 0, 5, tzinfo=timezone.utc),
-                            "B", "2026-11-14 12:00:00") == 1
+    await _rows(fresh_store, Alpha="2026-11-14 00:00:00",
+                Echo="2026-11-14 10:59:59", Bravo="2026-11-14 11:00:00",
+                Foxtrot="2026-11-15 05:59:59", Late="2026-11-15 06:00:00")
+    # Auckland covers up to 11-14 11:00 UTC (its midnight), Chicago from there
+    # to 11-15 06:00 UTC (its midnight).
+    first = await _run_at(fresh_store, "Pacific/Auckland", _utc(2026, 11, 15, 5, 5))
+    assert "Alpha" in first and "Echo" in first
+    assert "Bravo" not in first and "Foxtrot" not in first
+    second = await _run_at(fresh_store, "America/Chicago", _utc(2026, 11, 16, 0, 5))
+    assert "Bravo" in second and "Foxtrot" in second
+    assert "Alpha" not in second and "Echo" not in second and "Late" not in second
 
 
-async def test_moving_the_zone_from_Chicago_to_Auckland_does_not_send_twice(fresh_store):
+async def test_moving_the_zone_Chicago_to_Auckland_and_back_sends_each_hour_once(fresh_store):
     await _link(fresh_store, 1)
     await fresh_store.set_pref(1, "digest", True)
-    assert await _digest_at(fresh_store, "America/Chicago",
-                            datetime(2026, 11, 15, 0, 5, tzinfo=timezone.utc),
-                            "A", "2026-11-13 12:00:00") == 1
-    # 18:05 on 11-15 in Auckland is only 5 hours after the last Digest.
-    assert await _digest_at(fresh_store, "Pacific/Auckland",
-                            datetime(2026, 11, 15, 5, 5, tzinfo=timezone.utc),
-                            "B", "2026-11-14 00:00:00") == 0
+    await _rows(fresh_store, Zero="2026-11-14 05:00:00",
+                One="2026-11-13 20:00:00", Two="2026-11-14 08:00:00",
+                Three="2026-11-14 12:00:00")
+    run1 = await _run_at(fresh_store, "America/Chicago", _utc(2026, 11, 15, 0, 5))
+    assert "Zero" in run1 and "One" in run1 and "Two" not in run1
+    # Auckland's day ends 5 hours later than Chicago's covered day did.
+    run2 = await _run_at(fresh_store, "Pacific/Auckland", _utc(2026, 11, 15, 5, 5))
+    assert "Two" in run2 and "Zero" not in run2 and "One" not in run2
+    run3 = await _run_at(fresh_store, "America/Chicago", _utc(2026, 11, 16, 0, 5))
+    assert "Three" in run3 and "Two" not in run3
+
+
+async def test_moving_the_hour_later_the_same_day_sends_nothing_new(fresh_store):
+    await _link(fresh_store, 1)
+    await fresh_store.set_pref(1, "digest", True)
+    await _rows(fresh_store, Alpha="2026-11-13 12:00:00")
+    assert await _run_at(fresh_store, "UTC", _utc(2026, 11, 14, 6, 5), hour=6)
+    assert await _run_at(fresh_store, "UTC", _utc(2026, 11, 14, 18, 5), hour=18) is None
+
+
+async def test_moving_the_hour_earlier_still_sends_the_next_day(fresh_store):
+    await _link(fresh_store, 1)
+    await fresh_store.set_pref(1, "digest", True)
+    await _rows(fresh_store, Alpha="2026-11-13 12:00:00",
+                Bravo="2026-11-14 09:00:00")
+    assert await _run_at(fresh_store, "UTC", _utc(2026, 11, 14, 18, 5), hour=18)
+    text = await _run_at(fresh_store, "UTC", _utc(2026, 11, 15, 5, 5), hour=5)
+    assert "Bravo" in text and "Alpha" not in text
 
 
 async def test_a_date_mark_from_an_earlier_version_still_blocks_that_day(fresh_store):
     await _link(fresh_store, 1)
     await fresh_store.set_pref(1, "digest", True)
-    await fresh_store.add_new_content("r:1", "movie", 550, "Fight Club",
-                                      added_at="2026-11-13 12:00:00")
+    await _rows(fresh_store, Alpha="2026-11-13 12:00:00",
+                Bravo="2026-11-14 12:00:00")
     await fresh_store.set_poller_mark(digest.DIGEST_SENT_MARK, "2026-11-14")
-    ctx = _ctx(fresh_store)
-    now = datetime(2026, 11, 14, 18, 5, tzinfo=timezone.utc)
-    assert await digest.run_digest_if_due(ctx.application, now) == 0
+    assert await _run_at(fresh_store, "UTC", _utc(2026, 11, 14, 18, 5)) is None
+    text = await _run_at(fresh_store, "UTC", _utc(2026, 11, 15, 18, 5))
+    assert "Bravo" in text and "Alpha" not in text
 
 
 # --- Coming this week -----------------------------------------------------------

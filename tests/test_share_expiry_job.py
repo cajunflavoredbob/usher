@@ -12,6 +12,7 @@ from bot.callback_prefixes import (SHARE_EXTEND, SHARE_KEEP, SHARE_LET_END,
                                    SHARE_REMOVE_NOW, SHARE_REMOVE_RETRY,
                                    SHARE_REMOVE_YES, SHARE_RETRY)
 from bot import share_expiry_job
+from settings import Settings
 from bot.share_expiry_job import run_share_expiries, share_expiry_action
 from bot.shared import BTN_HISTORY_MAX, global_btn_gate, record_btn
 from http_util import NotFoundAPIError, TransientAPIError
@@ -22,6 +23,13 @@ from tests._handler_harness import make_ctx, make_message, make_update
 
 ADMIN_ID = 999
 HOLDER_ID = 555
+
+
+@pytest.fixture(autouse=True)
+def _container_in_utc(monkeypatch):
+    # A date is shown in the Admin's zone, else the container's: pin the
+    # container's so a test box in another zone does not move the dates.
+    monkeypatch.setenv("TZ", "UTC")
 NOW = datetime(2030, 6, 10, 12, 0, tzinfo=timezone.utc)
 
 
@@ -168,6 +176,8 @@ def _tap(ctx_app, data, user_id=ADMIN_ID):
     ctx = make_ctx(admin_id=ADMIN_ID)
     ctx.bot_data["store"] = ctx_app.bot_data["store"]
     ctx.bot_data["plex"] = ctx_app.bot_data["plex"]
+    if "settings_store" in ctx_app.bot_data:
+        ctx.bot_data["settings_store"] = ctx_app.bot_data["settings_store"]
     return ctx, make_update(callback_data=data, user_id=user_id)
 
 
@@ -1121,3 +1131,44 @@ async def test_a_confirmed_remove_during_the_jobs_removal_says_so(fresh_store):
     # The job's mark is not the tap's to clear.
     assert ctx.bot_data[share_expiry_job.REMOVING_KEY] == {
         1: share_expiry_job.BY_DATE}
+
+
+# --- dates follow the Admin's time zone ----------------------------------------
+
+def _chicago(app):
+    app.bot_data["settings_store"] = SimpleNamespace(
+        settings=Settings.from_dict({"time_zone": "America/Chicago"}))
+
+
+async def test_reminders_show_the_date_in_the_chosen_zone(fresh_store):
+    app, _ = await _setup(fresh_store, [_share(1)])
+    _chicago(app)
+    await _holder(fresh_store)
+    # 03:00 UTC on 06-13 is still 06-12 in Chicago.
+    await fresh_store.set_share_expiry(1, "a@example.com", "alice",
+                                       "2030-06-13 03:00:00")
+    await run_share_expiries(app, NOW)
+    assert "ends on Jun 12, 2030" in _sent_to(app, ADMIN_ID)[0]["text"]
+    assert "ends on Jun 12, 2030" in _sent_to(app, HOLDER_ID)[0]["text"]
+
+
+async def test_the_removal_note_shows_the_date_in_the_chosen_zone(fresh_store):
+    app, _ = await _setup(fresh_store, [_share(1)])
+    _chicago(app)
+    await fresh_store.set_share_expiry(1, "a@example.com", "alice",
+                                       "2030-06-10 03:00:00")
+    await run_share_expiries(app, NOW)
+    assert "(Jun 9, 2030)" in _sent_to(app, ADMIN_ID)[0]["text"]
+
+
+async def test_button_replies_show_the_date_in_the_chosen_zone(fresh_store):
+    app, _ = await _setup(fresh_store, [_share(1)])
+    _chicago(app)
+    await fresh_store.set_share_expiry(1, "a@example.com", "alice",
+                                       "2031-01-01 03:00:00")
+    upd = await _gated_tap(app, f"{SHARE_LET_END}:1")
+    assert "ends on Dec 31, 2030" in upd.callback_query.edits[-1]["text"]
+    upd = await _gated_tap(app, f"{SHARE_KEEP}:1")
+    assert "ends on Dec 31, 2030" in upd.callback_query.edits[-1]["text"]
+    upd = await _gated_tap(app, f"{SHARE_EXTEND}:1")
+    assert "now ends on Jan 30, 2031" in upd.callback_query.edits[-1]["text"]

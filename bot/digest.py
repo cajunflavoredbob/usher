@@ -7,7 +7,9 @@ bot.new_content), grouped as movies, then shows with their new episode
 count. A day with nothing new sends nothing, and the feature switch off sends
 nothing. The day is marked sent before the DMs go out, so a restart inside
 the hour never sends it twice (a crash mid-way can drop the rest of that
-day's DMs rather than repeat them).
+day's DMs rather than repeat them). What is marked is the end of the window
+the Digest covered, so a change of the hour or the zone never sends the same
+hours twice or skips any.
 
 The Notices card holds the two per-user switches: the Digest opt-in and
 automatic follows."""
@@ -16,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -36,10 +38,9 @@ logger = logging.getLogger("usher")
 DIGEST_INTERVAL_S = 10 * 60
 DIGEST_FIRST_DELAY_S = 120
 DIGEST_SENT_MARK = "digest_sent"
-# The least time between two Digests, so a change of zone cannot send one
-# twice in a day (a zone's day shifts by up to a day) while a real new day
-# always clears it.
-DIGEST_MIN_GAP = timedelta(hours=12)
+# The mark is COVERED_PREFIX plus the UTC end of the window the last Digest
+# covered. An older mark is a bare date (or a bare UTC time) of a send.
+COVERED_PREFIX = "covered "
 # Entries listed (and given a button) in one Digest; the rest are counted.
 DIGEST_ENTRIES_MAX = 30
 
@@ -105,12 +106,16 @@ async def _build(seerr, rows: list[tuple]
     return "\n".join(lines), InlineKeyboardMarkup(keyboard)
 
 
-async def send_digest(app, now: Optional[datetime] = None) -> int:
-    """Send the previous day's Digest to every opted-in Linked user. Returns
-    how many DMs went out; an empty day sends nothing."""
+async def send_digest(app, now: Optional[datetime] = None,
+                      covered_until: Optional[datetime] = None) -> int:
+    """Send the previous day's Digest to every opted-in Linked user, from
+    `covered_until` (an aware time) when that is later than the day's start.
+    Returns how many DMs went out; an empty day sends nothing."""
     now = now or now_local(zone_of(app.bot_data))
     store = app.bot_data["store"]
     start, end = _day_window(now)
+    if covered_until is not None:
+        start = max(start, db_time(covered_until))
     rows = await store.list_new_content_between(start, end)
     if not rows:
         return 0
@@ -134,23 +139,35 @@ async def send_digest(app, now: Optional[datetime] = None) -> int:
     return sent
 
 
-def _sent_recently(mark: Optional[str], now: datetime) -> bool:
-    """Whether the mark (the UTC time of the last send, or a date written by
-    an earlier version, taken as that day in `now`'s zone) rules out sending
-    at `now`."""
+def _covered_end(mark: Optional[str], now: datetime) -> Optional[datetime]:
+    """The UTC end of what the mark says was covered, or None when there is no
+    usable mark. An older mark (a date, or the UTC time of a send) says the
+    Digest went out that day in `now`'s zone, so that day's start is the end."""
     if not mark:
-        return False
+        return None
+    if mark.startswith(COVERED_PREFIX):
+        try:
+            return parse_db_time(mark[len(COVERED_PREFIX):])
+        except ValueError:
+            return None
     try:
-        last = parse_db_time(mark)
+        day = parse_db_time(mark).astimezone(now.tzinfo).date()
     except ValueError:
-        return mark == now.date().isoformat()
-    return abs(now.astimezone(timezone.utc) - last) < DIGEST_MIN_GAP
+        try:
+            day = date.fromisoformat(mark)
+        except ValueError:
+            return None
+    midnight = now.replace(year=day.year, month=day.month, day=day.day,
+                           hour=0, minute=0, second=0, microsecond=0)
+    return midnight.astimezone(timezone.utc)
 
 
 async def run_digest_if_due(app, now: Optional[datetime] = None) -> int:
-    """Send the Digest when the feature is on and `now` is inside the
-    Admin's hour and none went out in the last 12 hours (so a change of zone
-    neither repeats a day nor skips one)."""
+    """Send the Digest when the feature is on, `now` is inside the Admin's
+    hour and the day just ended reaches past what the last Digest covered. It
+    covers from the later of that day's start and the end of the last
+    Digest's window, so changing the hour or the zone never sends the same
+    hours twice or skips any."""
     now = now or now_local(zone_of(app.bot_data))
     cfg = app.bot_data["settings_store"].settings
     if not (cfg.digest_enabled and cfg.tg_notify_digest):
@@ -158,10 +175,12 @@ async def run_digest_if_due(app, now: Optional[datetime] = None) -> int:
     if now.hour != cfg.digest_hour:
         return 0
     store = app.bot_data["store"]
-    if _sent_recently(await store.get_poller_mark(DIGEST_SENT_MARK), now):
+    _start, end = _day_window(now)
+    covered = _covered_end(await store.get_poller_mark(DIGEST_SENT_MARK), now)
+    if covered is not None and end <= db_time(covered):
         return 0
-    await store.set_poller_mark(DIGEST_SENT_MARK, db_time(now))
-    return await send_digest(app, now)
+    await store.set_poller_mark(DIGEST_SENT_MARK, COVERED_PREFIX + end)
+    return await send_digest(app, now, covered)
 
 
 async def digest_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:

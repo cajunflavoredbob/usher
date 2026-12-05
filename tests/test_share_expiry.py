@@ -8,6 +8,7 @@ import sqlite3
 import zipfile
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
 
 import pytest
 from aiohttp import web
@@ -27,6 +28,13 @@ from store import UserStore
 from tests._handler_harness import make_ctx, make_link, make_update
 
 ADMIN_ID = 999
+
+
+@pytest.fixture(autouse=True)
+def _container_in_utc(monkeypatch):
+    # A date is shown in the Admin's zone, else the container's: pin the
+    # container's so a test box in another zone does not move the dates.
+    monkeypatch.setenv("TZ", "UTC")
 
 
 def _share(id, email, username="", accepted=True):
@@ -106,6 +114,13 @@ def test_expiry_text_helpers():
     now = datetime(2026, 11, 14, 9, 30, tzinfo=timezone.utc)
     assert expires_at_text(30, now) == "2026-12-14 09:30:00"
     assert expiry_date_text("2026-12-14 09:30:00") == "Dec 14, 2026"
+
+
+def test_expiry_date_is_the_date_in_the_given_zone():
+    chicago, tokyo = ZoneInfo("America/Chicago"), ZoneInfo("Asia/Tokyo")
+    assert expiry_date_text("2026-12-14 03:30:00", chicago) == "Dec 13, 2026"
+    assert expiry_date_text("2026-12-14 23:30:00", tokyo) == "Dec 15, 2026"
+    assert expiry_date_text("2026-12-14 23:30:00") == "Dec 14, 2026"  # container
 
 
 # --- the Invite flow ---------------------------------------------------------
@@ -288,3 +303,57 @@ async def test_backup_carries_the_expiry_rows(tmp_path, fresh_token_crypto):
     row = await back.get_share_expiry(71)
     assert (row.email, row.username, row.expires_at) == (
         "a@example.com", "a", "2030-03-04 05:06:07")
+
+
+# --- dates follow the Admin's time zone ----------------------------------------
+
+def _in_chicago(ctx):
+    ctx.bot_data["settings_store"].settings.time_zone = "America/Chicago"
+
+
+async def test_share_view_shows_the_date_in_the_chosen_zone(fresh_store: UserStore):
+    ctx = _ctx(fresh_store, [_share(71, "friend@example.com")])
+    _in_chicago(ctx)
+    await fresh_store.set_share_expiry(71, "friend@example.com", "",
+                                       "2030-03-04 05:06:07")
+    view = make_update(callback_data=f"{SHARE_VIEW}:71", user_id=ADMIN_ID)
+    await share_view(view, ctx)
+    assert "⏳ Ends on Mar 3, 2030." in view.callback_query.edits[0]["text"]
+
+
+async def test_expiry_picker_shows_the_current_date_in_the_chosen_zone(
+        fresh_store: UserStore):
+    ctx = _ctx(fresh_store, [_share(71, "friend@example.com")])
+    _in_chicago(ctx)
+    await fresh_store.set_share_expiry(71, "friend@example.com", "",
+                                       "2030-03-04 05:06:07")
+    picker = make_update(callback_data=f"{SHARE_EXPIRY}:71", user_id=ADMIN_ID)
+    await share_expiry(picker, ctx)
+    assert "Now ends on Mar 3, 2030." in picker.callback_query.edits[0]["text"]
+
+
+async def test_shares_list_marks_show_the_date_in_the_chosen_zone(
+        fresh_store: UserStore):
+    from bot.invite_flow import _expiry_labels
+    await fresh_store.set_share_expiry(71, "friend@example.com", "",
+                                       "2030-03-04 05:06:07")
+    labels = _expiry_labels([_share(71, "friend@example.com")],
+                            await fresh_store.list_share_expiries(),
+                            ZoneInfo("America/Chicago"))
+    assert labels[71].endswith("⏳ Mar 3, 2030")
+
+
+async def test_invite_confirm_and_sent_lines_show_the_date_in_the_chosen_zone(
+        fresh_store: UserStore):
+    from bot.invite_flow import _invite_confirm_text
+    # Kiritimati and Pago Pago are 25 hours apart, so their dates always differ.
+    for name in ("Pacific/Kiritimati", "Pacific/Pago_Pago"):
+        ctx = _draft(fresh_store, shares=[_share(42, "friend@example.com")])
+        ctx.user_data["inv_expiry_days"] = 30
+        ctx.bot_data["settings_store"].settings.time_zone = name
+        want = expiry_date_text(expires_at_text(30), ZoneInfo(name))
+        assert f"Ends on {want}." in _invite_confirm_text(ctx)
+        go = make_update(callback_data="invgo:1", user_id=ADMIN_ID)
+        await invite_send(go, ctx)
+        assert f"Ends on {want}." in go.callback_query.edits[-1]["text"]
+        await fresh_store.clear_share_expiry(42)

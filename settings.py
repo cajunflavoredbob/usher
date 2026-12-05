@@ -139,9 +139,11 @@ class Settings:
     # hour of the day (0 to 23, in the Admin's time zone) it is sent.
     digest_enabled: bool = False
     digest_hour: int = 18
-    # The IANA zone name (such as America/Chicago) the Digest, Coming this
-    # week and the dates Usher shows use. Empty means the container's own
-    # zone. See local_time.py.
+    # The IANA zone name (such as America/Chicago) the Digest, the episode
+    # days in Coming this week, the panel's tested times, Played and older
+    # Request or Ticket dates, Share Expiry dates and the backup names use
+    # (log times, Tautulli query dates and movie release days do not). Empty
+    # means the container's own zone. See local_time.py.
     time_zone: str = ""
     # Failed Requests are retried in Seerr by themselves: on by default, at
     # most auto_retry_tries times (1 to 5).

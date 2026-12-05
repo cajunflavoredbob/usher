@@ -1,7 +1,8 @@
 """The time zone Usher uses for the local times it shows or schedules: the
-Digest hour and day, the days in Coming this week, the "tested" times on the
-panel, the "Played" date on a Ticket and an old age's fallback date, and the
-backup file names.
+Digest hour and day, the episode days in Coming this week, the "tested" times
+on the panel, the "Played" date on a Ticket, the date on an older Request or
+Ticket, Share Expiry dates, the backup download name and the pre-restore
+folder name.
 
 The Admin picks one in the panel (settings `time_zone`). When none is saved,
 or the saved name is unknown, the container's own zone is used. A zone here is
@@ -10,8 +11,9 @@ a `tzinfo`, or None for "the system's own rules, date by date" (what the
 the saved name at the moment they need it, so a change applies without a
 restart.
 
-Not on the chosen zone, on purpose: log timestamps and the dates Usher sends
-to Tautulli, which stay in the container's own zone and UTC.
+Not on the chosen zone, on purpose: log times, the dates Usher sends to
+Tautulli in its queries, and the movie release days in Coming this week, which
+are taken as written.
 """
 from __future__ import annotations
 
@@ -57,7 +59,8 @@ def container_zone_label() -> str:
 def local_zone(name: str = "") -> Optional[tzinfo]:
     """The Admin's chosen zone, or the container's when `name` is empty or
     unknown."""
-    named = _named((name or "").strip())
+    listed = canonical_zone(name)
+    named = _named(listed) if listed is not None else None
     return named if named is not None else container_zone()
 
 

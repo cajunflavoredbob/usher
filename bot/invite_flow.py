@@ -26,6 +26,7 @@ from __future__ import annotations
 import html
 import logging
 import time
+from datetime import tzinfo
 from typing import Awaitable, Callable, Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -77,6 +78,7 @@ from bot.shared import (
     end_submit,
     flow_step_is_stale,
     claim_draft,
+    zone_of,
     force_end_flow_conversations,
     owns_draft,
     record_btn,
@@ -458,7 +460,7 @@ def _invite_confirm_text(ctx: ContextTypes.DEFAULT_TYPE) -> str:
     titles = [s.title for s in sections if s.id in selected]
     email = ctx.user_data.get("inv_email", "?")
     days = ctx.user_data.get("inv_expiry_days") or 0
-    expiry = (f"Ends on {expiry_date_text(expires_at_text(days))}.\n"
+    expiry = (f"Ends on {expiry_date_text(expires_at_text(days), zone_of(ctx.bot_data))}.\n"
               if days else "")
     return (
         f"Invite <b>{html.escape(email)}</b> to "
@@ -640,7 +642,7 @@ async def _store_new_expiry(ctx: ContextTypes.DEFAULT_TYPE, token: str,
         logger.exception("storing the new Share's expiry failed")
         return ("\n⚠️ I couldn't set the expiry: open the Share in Shares "
                 "and tap Set expiry.")
-    return f"\n⏳ Ends on {expiry_date_text(expires_at)}."
+    return f"\n⏳ Ends on {expiry_date_text(expires_at, zone_of(ctx.bot_data))}."
 
 
 def _is_already_sharing(exc: Exception) -> bool:
@@ -719,15 +721,17 @@ def _share_label(share: PlexShare) -> str:
     return who if share.accepted else f"⏳ {who} (pending)"
 
 
-def _expiry_labels(shares, expiries) -> dict:
+def _expiry_labels(shares, expiries, zone: Optional[tzinfo] = None) -> dict:
     """Share id -> button text for the Shares that have an Expiry."""
     by_id = {e.share_id: e for e in expiries}
-    return {s.id: f"{_share_label(s)} ⏳ {expiry_date_text(by_id[s.id].expires_at)}"
+    return {s.id: (f"{_share_label(s)} ⏳ "
+                   f"{expiry_date_text(by_id[s.id].expires_at, zone)}")
             for s in shares if s.id in by_id}
 
 
 def _share_view(share: PlexShare,
-                expires_at: Optional[str] = None
+                expires_at: Optional[str] = None,
+                zone: Optional[tzinfo] = None
                 ) -> tuple[str, InlineKeyboardMarkup]:
     lines = [f"👤 <b>{html.escape(_who(share))}</b>"]
     if share.email and share.username:
@@ -739,7 +743,7 @@ def _share_view(share: PlexShare,
     elif share.all_libraries:
         lines.append("Libraries: all")
     if expires_at:
-        lines.append(f"⏳ Ends on {expiry_date_text(expires_at)}.")
+        lines.append(f"⏳ Ends on {expiry_date_text(expires_at, zone)}.")
     return "\n".join(lines), InlineKeyboardMarkup([
         [InlineKeyboardButton("⏳ Set expiry",
                               callback_data=f"{SHARE_EXPIRY}:{share.id}")],
@@ -888,7 +892,8 @@ async def admin_shares(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                        ADMIN_HUB, parse_mode="HTML")
         return
     store: UserStore = ctx.bot_data["store"]
-    labels = _expiry_labels(shares, await store.list_share_expiries())
+    labels = _expiry_labels(shares, await store.list_share_expiries(),
+                            zone_of(ctx.bot_data))
     lead = ([[InlineKeyboardButton("💤 Inactive",
                                    callback_data=f"{ADMIN_INACTIVE}:0")]]
             if ctx.bot_data.get("tautulli") else [])
@@ -990,7 +995,8 @@ async def share_matches(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await _edit_recorded(update, ctx, *_share_page(
         matches, _page_of(q.data), SHARE_MATCHES,
         _matches_header(len(matches), query),
-        labels=_expiry_labels(matches, await store.list_share_expiries())))
+        labels=_expiry_labels(matches, await store.list_share_expiries(),
+                              zone_of(ctx.bot_data))))
 
 
 async def _tapped_share(update: Update,
@@ -1031,7 +1037,8 @@ async def _share_view_for(ctx: ContextTypes.DEFAULT_TYPE, share: PlexShare
                           ) -> tuple[str, InlineKeyboardMarkup]:
     store: UserStore = ctx.bot_data["store"]
     row = await store.get_share_expiry(share.id)
-    return _share_view(share, row.expires_at if row else None)
+    return _share_view(share, row.expires_at if row else None,
+                       zone_of(ctx.bot_data))
 
 
 async def share_expiry(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1045,7 +1052,8 @@ async def share_expiry(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     parts = update.callback_query.data.split(":")
     if len(parts) < 3:
         await _edit_recorded(update, ctx,
-                             *await _expiry_picker(store, share))
+                             *await _expiry_picker(store, share,
+                                                  zone_of(ctx.bot_data)))
         return
     try:
         days = int(parts[2])
@@ -1061,10 +1069,11 @@ async def share_expiry(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await _edit_recorded(update, ctx, *await _share_view_for(ctx, share))
 
 
-async def _expiry_picker(store: UserStore, share: PlexShare
+async def _expiry_picker(store: UserStore, share: PlexShare,
+                         zone: Optional[tzinfo] = None
                          ) -> tuple[str, InlineKeyboardMarkup]:
     row = await store.get_share_expiry(share.id)
-    now = (f"Now ends on {expiry_date_text(row.expires_at)}." if row
+    now = (f"Now ends on {expiry_date_text(row.expires_at, zone)}." if row
            else "No expiry set.")
     sid = share.id
     rows = [[InlineKeyboardButton(f"{d} days",
@@ -1122,7 +1131,8 @@ async def cmd_uninvite(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     store: UserStore = ctx.bot_data["store"]
     await _reply_recorded(update, ctx, *_share_page(
         matches, 0, SHARE_MATCHES, _matches_header(len(matches), query),
-        labels=_expiry_labels(matches, await store.list_share_expiries())))
+        labels=_expiry_labels(matches, await store.list_share_expiries(),
+                              zone_of(ctx.bot_data))))
 
 
 async def _read_shares(plex: PlexClient, token: str

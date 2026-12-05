@@ -130,11 +130,11 @@ A Linked user's or the Admin's ask to be told about a title. For a movie, once w
 _Avoid_: Follow and Unfollow in anything a User sees, watch, availability watch, track
 
 **Digest**:
-A message listing the new movies and new shows added to the server since the last Digest of its frequency. New episodes or seasons of shows already on the server are left out, because Subscriptions cover them. An empty period sends nothing. It covers the previous day in the Time zone and goes out in the Admin's chosen hour of it.
+A message listing the new movies and new shows added to the server since the last Digest of its frequency. New episodes or seasons of shows already on the server are left out, because Subscriptions cover them. An empty period sends nothing.
 _Avoid_: newsletter, summary
 
 **Time zone**:
-The Admin's chosen zone, picked on the panel's Messages to Users page, for the Digest hour and day, Coming this week, and the dates Usher shows. When none is chosen, the container's own zone is used.
+The Admin's chosen zone, picked on the panel's Messages to Users page, for the Digest hour, the episode days in Coming this week, the panel's tested times, the Played date and older Request or Ticket dates, Share Expiry dates and the backup names. Log times, Tautulli query dates and movie release days are not in it. When none is chosen, the container's own zone is used.
 
 **Coming soon**:
 A message listing the titles Requested on this server that have not arrived yet, so a User can Subscribe to the ones they want. It never says who Requested a title.

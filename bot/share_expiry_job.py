@@ -19,7 +19,7 @@ from __future__ import annotations
 import dataclasses
 import html
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -36,7 +36,7 @@ from bot.callback_prefixes import (SHARE_EXTEND, SHARE_KEEP, SHARE_LET_END,
 from bot.invite_flow import (forget_gone_share, remove_share_and_forget,
                              removal_prompt)
 from bot.share_expiry import expires_at_text, expiry_date_text
-from bot.shared import edit_or_send
+from bot.shared import edit_or_send, zone_of
 
 logger = logging.getLogger("usher")
 
@@ -112,9 +112,11 @@ def _ends_in(expires_at: str, now: datetime) -> str:
     return f", in about {days} day{'s' if days != 1 else ''}"
 
 
-def _reminder_card(row: ShareExpiry, now: Optional[datetime] = None
+def _reminder_card(row: ShareExpiry, now: Optional[datetime] = None,
+                   zone: Optional[tzinfo] = None
                    ) -> tuple[str, InlineKeyboardMarkup]:
-    """The Admin's reminder: text and Extend / Let it end / Remove now."""
+    """The Admin's reminder: text and Extend / Let it end / Remove now, the
+    date in `zone` (the system's when left out)."""
     now = now or datetime.now(timezone.utc)
     sid = row.share_id
     markup = InlineKeyboardMarkup([[
@@ -126,16 +128,17 @@ def _reminder_card(row: ShareExpiry, now: Optional[datetime] = None
         InlineKeyboardButton("🗑 Remove now",
                              callback_data=f"{SHARE_REMOVE_NOW}:{sid}"),
     ]])
-    date = expiry_date_text(row.expires_at)
+    date = expiry_date_text(row.expires_at, zone)
     return (f"⏳ <b>{html.escape(_who(row))}</b>'s access ends on "
             f"{date}{_ends_in(row.expires_at, now)}.", markup)
 
 
 async def _remind(app, store: UserStore, row: ShareExpiry,
                   admin_id: int, now: datetime) -> None:
-    date = expiry_date_text(row.expires_at)
+    zone = zone_of(app.bot_data)
+    date = expiry_date_text(row.expires_at, zone)
     if not row.admin_reminded:
-        text, markup = _reminder_card(row, now)
+        text, markup = _reminder_card(row, now, zone)
         if await _dm(app, admin_id, text, markup):
             await store.mark_share_expiry_reminded(row.share_id, admin=True)
     if not row.holder_reminded and row.username:
@@ -274,7 +277,8 @@ async def _remove_due(app, store: UserStore, plex, token: str,
         return False
     await _dm(app, admin_id,
               f"⏳ Removed <b>{html.escape(_who(row))}</b>: their expiry "
-              f"date ({expiry_date_text(row.expires_at)}) passed.")
+              f"date ({expiry_date_text(row.expires_at, zone_of(app.bot_data))}) "
+              "passed.")
     return True
 
 
@@ -313,9 +317,10 @@ async def share_expiry_action(update: Update,
         await edit_or_send(q, OUT_OF_DATE)
         return
     who = html.escape(_who(row))
+    zone = zone_of(ctx.bot_data)
     if action == SHARE_LET_END:
         await edit_or_send(
-            q, f"👍 <b>{who}</b> ends on {expiry_date_text(row.expires_at)} "
+            q, f"👍 <b>{who}</b> ends on {expiry_date_text(row.expires_at, zone)} "
                "as planned.", parse_mode="HTML")
     elif (action == SHARE_EXTEND
           and share_id in ctx.bot_data.get(REMOVING_KEY, ())):
@@ -336,23 +341,23 @@ async def share_expiry_action(update: Update,
             row = await store.get_share_expiry(share_id)
             text = (OUT_OF_DATE if row is None
                     else f"👍 <b>{who}</b> was already extended: now ends "
-                         f"on {expiry_date_text(row.expires_at)}.")
+                         f"on {expiry_date_text(row.expires_at, zone)}.")
             await edit_or_send(q, text, parse_mode="HTML")
             return
         await edit_or_send(
-            q, f"➕ <b>{who}</b> now ends on {expiry_date_text(new_at)}.",
+            q, f"➕ <b>{who}</b> now ends on {expiry_date_text(new_at, zone)}.",
             parse_mode="HTML")
     elif action == SHARE_REMOVE_NOW:
         await _confirm_removal(q, ctx, store, row)
     elif action == SHARE_KEEP:
-        text, markup = _reminder_card(row)
+        text, markup = _reminder_card(row, zone=zone)
         await edit_or_send(q, text, reply_markup=markup, parse_mode="HTML")
     elif (action == SHARE_RETRY
           and _parse(row.expires_at) > datetime.now(timezone.utc)):
         # Extended since the failed removal: the Admin chose to keep it.
         await edit_or_send(
             q, f"👍 <b>{who}</b> now ends on "
-               f"{expiry_date_text(row.expires_at)}: left as it is.",
+               f"{expiry_date_text(row.expires_at, zone)}: left as it is.",
             parse_mode="HTML")
     else:
         # The confirmed Remove, a Retry after a failed Remove now (shnor),
@@ -371,7 +376,7 @@ async def _confirm_removal(q, ctx, store: UserStore, row: ShareExpiry) -> None:
     sid = row.share_id
     link = await store.get(ctx.bot_data["admin_id"])
     if link is None or not link.plex_token:
-        text, markup = _reminder_card(row)
+        text, markup = _reminder_card(row, zone=zone_of(ctx.bot_data))
         await edit_or_send(
             q, "Your /link is no longer usable; /link first.\n\n" + text,
             reply_markup=markup, parse_mode="HTML")
@@ -467,7 +472,8 @@ async def _remove_from_button(q, ctx, store: UserStore, row: ShareExpiry,
         else:
             await edit_or_send(
                 q, f"👍 <b>{who}</b> now ends on "
-                   f"{expiry_date_text(fresh.expires_at)}: left as it is.",
+                   f"{expiry_date_text(fresh.expires_at, zone_of(ctx.bot_data))}: "
+                   "left as it is.",
                 parse_mode="HTML")
         return
     await edit_or_send(
