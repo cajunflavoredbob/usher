@@ -236,6 +236,7 @@ def test_a_typed_passphrase_skips_the_pop_up_and_hides_the_plain_text_note(tmp_p
     out = _run_confirm_script(tmp_path, "a-long-passphrase", "no")
     assert out["asked"] == 0 and not out["prevented"]
     assert out["warningHidden"] is True
-    # Emptying the field again is covered by the first case: shown when empty.
+    # A case that starts with an empty field shows the note visible, then
+    # hides it after typing.
     empty = _run_confirm_script(tmp_path, "", "yes")
     assert empty["warningHidden"] is False and empty["warningAfterTyping"] is True
