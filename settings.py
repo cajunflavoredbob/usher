@@ -136,9 +136,12 @@ class Settings:
     tg_notify_follows: bool = True         # Follow pings (new episodes)
     tg_notify_digest: bool = True          # the daily Digest DM class
     # The Digest feature: off until the Admin turns it on. digest_hour is the
-    # hour of the day (0 to 23, the server's local time) it is sent.
+    # hour of the day (0 to 23, in the Admin's time zone) it is sent.
     digest_enabled: bool = False
     digest_hour: int = 18
+    # The IANA zone name (such as America/Chicago) every local time uses.
+    # Empty means the container's own zone. See local_time.py.
+    time_zone: str = ""
     # Failed Requests are retried in Seerr by themselves: on by default, at
     # most auto_retry_tries times (1 to 5).
     auto_retry_failed: bool = True
@@ -262,6 +265,7 @@ class Settings:
             digest_enabled=bool(data.get("digest_enabled", False)),
             digest_hour=(_threshold("digest_hour", 18)
                          if _threshold("digest_hour", 18) <= 23 else 18),
+            time_zone=str(data.get("time_zone") or "").strip(),
             auto_retry_failed=bool(data.get("auto_retry_failed", True)),
             auto_retry_tries=(_threshold("auto_retry_tries", 3)
                               if 1 <= _threshold("auto_retry_tries", 3) <= 5

@@ -340,7 +340,8 @@ async def test_saving_one_page_never_changes_another_pages_fields(client, page):
         "sabnzbd": {"sabnzbd_url", "sabnzbd_api_key", "sabnzbd_boost"},
         "telegram": {
             "telegram_bot_token", "admin_telegram_id", "usher_public_url"},
-        "messages": {"digest_hour", "digest_enabled", *webui._NOTIFY_FLAGS},
+        "messages": {"digest_hour", "digest_enabled", "time_zone",
+                     *webui._NOTIFY_FLAGS},
         "alarms": {"low_disk_percent", "low_disk_gb", *webui._ALARM_FLAGS},
         "retries": {"auto_retry_tries", "auto_retry_failed"},
         "radarr": {"radarr_url", "radarr_api_key"},

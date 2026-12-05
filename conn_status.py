@@ -17,7 +17,7 @@ from __future__ import annotations
 import hashlib
 import re
 import time
-from datetime import datetime
+from datetime import datetime, tzinfo
 from typing import Optional
 from urllib.parse import quote, quote_plus
 
@@ -144,12 +144,14 @@ def current(results: dict, key: str, url: str, secret: str) -> Optional[dict]:
     return item
 
 
-def when_text(item: dict, now: Optional[float] = None) -> str:
+def when_text(item: dict, now: Optional[float] = None,
+              zone: Optional[tzinfo] = None) -> str:
     """"tested today 08:12", "tested yesterday" or "tested 3 days ago", worded
-    as "tested by Usher ..." when Usher's daily check ran it."""
+    as "tested by Usher ..." when Usher's daily check ran it. Days and clock
+    times are in `zone` (the container's when left out)."""
     now = time.time() if now is None else now
-    then = datetime.fromtimestamp(item["at"])
-    today = datetime.fromtimestamp(now).date()
+    then = datetime.fromtimestamp(item["at"], zone)
+    today = datetime.fromtimestamp(now, zone).date()
     days = (today - then.date()).days
     if days <= 0:
         stamp = f"today {then:%H:%M}"

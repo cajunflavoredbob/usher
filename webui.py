@@ -85,6 +85,8 @@ from former_name import LEGACY_BACKUP_EXT
 from fsutil import atomic_write_bytes
 from procutil import restart_pending, schedule_clean_exit
 from backup_crypto import is_wrapped, unwrap, wrap
+from local_time import (container_zone_label, is_known_zone, local_zone,
+                        zone_names)
 from settings import (
     DEFAULT_AUTOCLOSE_DAYS,
     DEFAULT_BAZARR_SEARCHES_PER_PASS,
@@ -1255,7 +1257,7 @@ def _connection_status(s: Settings, key: str, *,
         if key in s.test_results:
             return _Status("Not tested since the change", "warning")
         return _Status("Not tested yet", "set")
-    when = conn_status.when_text(item)
+    when = conn_status.when_text(item, zone=local_zone(s.time_zone))
     if item["ok"]:
         return _Status("OK", "ok", when)
     return _Status("Failed", "failed", when)
@@ -1555,6 +1557,26 @@ def _form_telegram(c: _Ctx) -> str:
 """
 
 
+def _zone_note(saved: str) -> str:
+    """Which zone is in effect, and where it came from."""
+    if is_known_zone(saved.strip()):
+        return f"In use: {saved.strip()}"
+    return (f"In use: {container_zone_label()}, the container's own zone, "
+            "because none is chosen")
+
+
+def _zone_options(selected: str) -> str:
+    """Dropdown options: the container's zone first (saved as empty), then
+    every named zone."""
+    selected = selected.strip()
+    rows = [f'<option value=""{"" if selected else " selected"}>'
+            f"Same as the container ({_esc(container_zone_label())})</option>"]
+    for name in zone_names():
+        mark = " selected" if name == selected else ""
+        rows.append(f'<option value="{_esc(name)}"{mark}>{_esc(name)}</option>')
+    return "".join(rows)
+
+
 def _form_messages(c: _Ctx) -> str:
     v = c.v
     return f"""
@@ -1570,10 +1592,15 @@ def _form_messages(c: _Ctx) -> str:
   <label class="inline-check"><input type="checkbox" name="tg_notify_follows"{v.checked("tg_notify_follows")}> Follow pings (new episodes)</label>
   <label class="inline-check"><input type="checkbox" name="tg_notify_digest"{v.checked("tg_notify_digest")}> Digest DMs</label>
 
+  <h2>Time zone</h2>
+  <label>Time zone <span class="note">{_esc(_zone_note(v.s.time_zone))}</span></label>
+  <select name="time_zone">{_zone_options(v.text("time_zone"))}</select>
+  <div class="note">Every time Usher shows or schedules, such as the Digest hour and the days in Coming this week, uses this zone. A change applies right away.</div>
+
   <h2>Digest</h2>
   <div class="note">A daily DM to each user who opted in (Account, Notices) listing what was added to the server the day before. A day with nothing new sends nothing.</div>
   <label class="inline-check"><input type="checkbox" name="digest_enabled"{v.checked("digest_enabled")}> Send the daily Digest</label>
-  <label>Digest hour <span class="note">0 to 23, the server's local time</span></label>
+  <label>Digest hour <span class="note">0 to 23, in the time zone above</span></label>
   <input type="text" name="digest_hour" value="{_esc(v.text("digest_hour"))}" inputmode="numeric" pattern="[0-9]+" required>
 
   <div class="btn-row divided">
@@ -2781,7 +2808,12 @@ async def messages_post(request: web.Request) -> web.Response:
     hour, err = _whole_number(form, s, "digest_hour", "Digest hour", 0, 23)
     if err:
         return _topic_error(request, "messages", err, form)
+    zone = str(form.get("time_zone") or "").strip()
+    if zone and not is_known_zone(zone):
+        return _topic_error(request, "messages",
+                            "Pick a time zone from the list.", form)
     s.digest_hour = hour
+    s.time_zone = zone
     s.digest_enabled = form.get("digest_enabled") is not None
     for flag in _NOTIFY_FLAGS:
         setattr(s, flag, form.get(flag) is not None)

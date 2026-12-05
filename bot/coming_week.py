@@ -23,6 +23,7 @@ from bot.follows import follow_state
 from bot.hub import back_button
 from bot.requests_hub import REQUESTS_HUB
 from bot.shared import edit_or_send, force_end_flow_conversations, record_btn
+from local_time import local_zone
 
 logger = logging.getLogger("usher")
 
@@ -33,8 +34,9 @@ _MOVIE_DATES = (("inCinemas", "in cinemas"), ("digitalRelease", "digital"),
                 ("physicalRelease", "on disc"))
 
 
-def _day_of_episode(raw) -> Optional[date]:
-    """Local calendar day of an `airDateUtc` timestamp."""
+def _day_of_episode(raw, zone=None) -> Optional[date]:
+    """Calendar day of an `airDateUtc` timestamp in the Admin's time zone
+    (`zone`, or the container's when left out)."""
     if not raw:
         return None
     try:
@@ -42,7 +44,7 @@ def _day_of_episode(raw) -> Optional[date]:
     except ValueError:
         return None
     if dt.tzinfo is not None:
-        dt = dt.astimezone()
+        dt = dt.astimezone(zone or local_zone())
     return dt.date()
 
 
@@ -55,13 +57,14 @@ def _day_of_release(raw) -> Optional[date]:
 
 
 def collect_entries(episodes: list[dict], movies: list[dict],
-                    start: date, end: date) -> list[dict]:
+                    start: date, end: date, zone=None) -> list[dict]:
     """Calendar rows inside [start, end], sorted by day then title:
     {day, kind, title, detail, tmdb_id}. A movie with several release
-    dates in the window appears once per date."""
+    dates in the window appears once per date. Episode days are in `zone`
+    (the container's when left out)."""
     out: list[dict] = []
     for ep in episodes:
-        day = _day_of_episode(ep.get("airDateUtc")) or \
+        day = _day_of_episode(ep.get("airDateUtc"), zone) or \
             _day_of_release(ep.get("airDate"))
         if day is None or not start <= day <= end:
             continue
@@ -166,7 +169,8 @@ async def coming_week_hub(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         record_btn(ctx.application, user_id, sent)
         return
 
-    start = date.today()
+    zone = local_zone(bot_data["settings_store"].settings.time_zone)
+    start = datetime.now(zone).date()
     # Today and the six days after it. The services read `end` as midnight
     # at the start of that date, so ask for the day after the last one.
     end = start + timedelta(days=WEEK_DAYS - 1)
@@ -195,7 +199,7 @@ async def coming_week_hub(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
 
     can_filter = (await follow_state(bot_data, user_id, 0)) is not None
     only = only and can_filter
-    entries = collect_entries(episodes, movies, start, end)
+    entries = collect_entries(episodes, movies, start, end, zone)
     if only:
         try:
             ids = await bot_data["store"].list_follow_ids(user_id)

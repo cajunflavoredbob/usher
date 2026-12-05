@@ -1,7 +1,7 @@
 """The daily Digest ("New on the server") and the Account Hub's Notices card.
 
-A job wakes every few minutes; in the hour the Admin chose (the server's
-local time) it sends each opted-in Linked user the previous local day's rows
+A job wakes every few minutes; in the hour the Admin chose (in the Admin's
+time zone) it sends each opted-in Linked user the previous day's rows
 from the new_content table (the same table the Follow pings read, filled by
 bot.new_content), grouped as movies, then shows with their new episode
 count. A day with nothing new sends nothing, and the feature switch off sends
@@ -26,6 +26,7 @@ from bot.callback_prefixes import DIGEST_INFO, NOTICE_TOGGLE
 from bot.hub import back_button
 from bot.media_card import send_detail_card
 from const import db_time
+from local_time import now_local
 from bot.shared import (
     FOLLOW_PINGS_OFF, NOT_LINKED_MSG, edit_or_send, follow_pings_off,
     record_btn, watch_now_button)
@@ -37,6 +38,11 @@ DIGEST_FIRST_DELAY_S = 120
 DIGEST_SENT_MARK = "digest_sent"
 # Entries listed (and given a button) in one Digest; the rest are counted.
 DIGEST_ENTRIES_MAX = 30
+
+
+def _zone_name(app) -> str:
+    """The Admin's saved time zone, read now so a change needs no restart."""
+    return app.bot_data["settings_store"].settings.time_zone
 
 
 def _day_window(now: datetime) -> tuple[str, str]:
@@ -102,7 +108,7 @@ async def _build(seerr, rows: list[tuple]
 async def send_digest(app, now: Optional[datetime] = None) -> int:
     """Send the previous day's Digest to every opted-in Linked user. Returns
     how many DMs went out; an empty day sends nothing."""
-    now = now or datetime.now().astimezone()
+    now = now or now_local(_zone_name(app))
     store = app.bot_data["store"]
     start, end = _day_window(now)
     rows = await store.list_new_content_between(start, end)
@@ -131,7 +137,7 @@ async def send_digest(app, now: Optional[datetime] = None) -> int:
 async def run_digest_if_due(app, now: Optional[datetime] = None) -> int:
     """Send the Digest when the feature is on and `now` is inside the
     Admin's hour and today's has not gone out yet."""
-    now = now or datetime.now().astimezone()
+    now = now or now_local(_zone_name(app))
     cfg = app.bot_data["settings_store"].settings
     if not (cfg.digest_enabled and cfg.tg_notify_digest):
         return 0
