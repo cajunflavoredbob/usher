@@ -36,6 +36,18 @@ PBKDF2_ITERATIONS = 600_000
 SALT_BYTES = 16
 
 
+def _code_list(values) -> list[str]:
+    """The strings of a hand-edited list of language codes, once each, in
+    order; anything that is not a list of strings gives []."""
+    if not isinstance(values, list):
+        return []
+    out: list[str] = []
+    for v in values:
+        if isinstance(v, str) and v and v not in out:
+            out.append(v)
+    return out
+
+
 def parse_id_list(values) -> list[int]:
     """Coerce an iterable of Telegram-id-ish values to ints, dropping junk.
     One parser for all three allowlist writers (settings.json load, env seed,
@@ -94,6 +106,11 @@ class Settings:
     bazarr_api_key: str = ""
     bazarr_fetch_subtitles: bool = True
     bazarr_searches_per_pass: int = DEFAULT_BAZARR_SEARCHES_PER_PASS
+    # Subtitle languages (Bazarr code2s) Usher adds to every title's language
+    # profile whoever asked, and the one language every User has until they
+    # change their own picks ("" for none).
+    bazarr_always_get: list[str] = field(default_factory=list)
+    bazarr_default_language: str = ""
     sabnzbd_url: str = ""
     sabnzbd_api_key: str = ""
     # Queue-priority boost for downloads that originate from this bot
@@ -256,6 +273,11 @@ class Settings:
             bazarr_fetch_subtitles=bool(data.get("bazarr_fetch_subtitles", True)),
             bazarr_searches_per_pass=_pos_int(
                 "bazarr_searches_per_pass", DEFAULT_BAZARR_SEARCHES_PER_PASS),
+            bazarr_always_get=_code_list(data.get("bazarr_always_get")),
+            bazarr_default_language=(
+                data.get("bazarr_default_language")
+                if isinstance(data.get("bazarr_default_language"), str)
+                else ""),
             # Coerce to int and drop junk: hand-edited string ids used to
             # pass through untouched and silently never match the int compare.
             allowed_autofix_telegram_ids=parse_id_list(

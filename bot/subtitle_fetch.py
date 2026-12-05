@@ -2,8 +2,9 @@
 languages Linked users chose, on every Tracked title.
 
 One job, every 6 hours (plus a pass shortly after start), scheduled only while
-Bazarr is set up and "Fetch subtitles for tracked titles" is on (see
-sync_subtitle_fetch_job; a settings change adds or removes it).
+Bazarr is set up (see sync_subtitle_fetch_job; a settings change adds or
+removes it). With "Fetch subtitles for tracked titles" off the job still runs
+the language pass of bot.title_languages but starts no search.
 
 A pass:
 1. Reads each Linked user's Subtitle languages. With none, it makes no call.
@@ -14,7 +15,7 @@ A pass:
 3. Visits titles with a recent new-content record first, then the rest. A
    title is resolved to its Radarr movie or Sonarr series; one that is not
    there, or that Bazarr does not know, is skipped. A title with no Bazarr
-   language profile is skipped and counted. Usher never writes profiles.
+   language profile is skipped and counted. A title gets a profile only through bot.title_languages.
 4. For each movie, and each episode with a file, a wanted language is missing
    when it is neither a separate (not forced) subtitle nor a built-in one
    (Bazarr lists both) and is not covered by the title's profile (Bazarr's
@@ -497,6 +498,13 @@ async def run_subtitle_fetch(app, now: Optional[float] = None) -> PassResult:
 
 
 async def subtitle_fetch_job(ctx) -> None:
+    # The language pass runs first, so titles have their profiles before the
+    # fetch looks at them. It runs whether or not the fetch switch is on.
+    from bot.title_languages import run_title_language_pass
+    try:
+        await run_title_language_pass(ctx.application)
+    except Exception:
+        logger.exception("Subtitle languages pass failed")
     try:
         await run_subtitle_fetch(ctx.application)
     except Exception:
@@ -504,15 +512,14 @@ async def subtitle_fetch_job(ctx) -> None:
 
 
 def sync_subtitle_fetch_job(app) -> None:
-    """Make the job exist exactly while Bazarr is set up and the fetch switch
-    is on: schedule it when it should run and is absent, remove it when it
-    should not run and is there. An existing job is left alone."""
+    """Make the job exist exactly while Bazarr is set up: schedule it when it
+    should run and is absent, remove it when it should not run and is there.
+    An existing job is left alone. The fetch switch only gates the fetch pass
+    inside the job; the language pass (bot.title_languages) runs either way."""
     queue = getattr(app, "job_queue", None)
     if queue is None:
         return
-    s = app.bot_data["settings_store"].settings
-    wanted = app.bot_data.get("bazarr") is not None \
-        and bool(s.bazarr_fetch_subtitles)
+    wanted = app.bot_data.get("bazarr") is not None
     existing = queue.get_jobs_by_name(JOB_NAME)
     if wanted and not existing:
         queue.run_repeating(subtitle_fetch_job,

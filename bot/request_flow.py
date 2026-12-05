@@ -142,6 +142,8 @@ from const import (
     SEASON_BUTTONS_PER_ROW,
 )
 
+from bot.title_languages import schedule_title_languages
+
 logger = logging.getLogger("usher")
 
 
@@ -1416,6 +1418,12 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             hub, REQUESTS_NEW)
         return ConversationHandler.END
 
+    # The requester's subtitle languages go onto the title in the background;
+    # a Request for someone else adds the Always get languages only.
+    schedule_title_languages(
+        ctx.bot_data, media["type"], media["tmdb_id"],
+        (target or {}).get("telegram_id") if target
+        else update.effective_user.id)
     # Word the outcome from what Seerr GRANTED: it silently drops seasons
     # that got covered between picker render and submit, and the
     # confirmation must not claim them (the /requests list would contradict
@@ -1655,6 +1663,8 @@ async def _remaining_seasons_submit(update: Update,
         await edit_or_send(
             q, f"Couldn't submit the request. {user_friendly_message(exc)}")
         return
+    schedule_title_languages(ctx.bot_data, "tv", tmdb_id,
+                             update.effective_user.id)
     if created.seasons:
         label += f" - {_summarize_seasons(created.seasons)}"
     settings_store = ctx.bot_data.get("settings_store")
@@ -1739,6 +1749,8 @@ async def _resume_submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         await update.effective_message.reply_text(
             f"Couldn't submit the request. {user_friendly_message(exc)}")
         return
+    schedule_title_languages(ctx.bot_data, media["type"], media["tmdb_id"],
+                             update.effective_user.id)
     if media["type"] == "tv" and (created.seasons or seasons):
         label += f" - {_summarize_seasons(sorted(created.seasons or seasons))}"
     if created.status == REQUEST_STATUS_APPROVED:

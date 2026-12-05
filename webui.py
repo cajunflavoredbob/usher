@@ -16,6 +16,8 @@ Routes (auth middleware covers everything except setup/login):
                                 saves with Seerr)
   POST     /admin/bazarr/languages
                              -- enable or disable one Bazarr subtitle language
+  POST     /admin/bazarr/defaults
+                             -- Always get languages and Default for users
   POST     /admin/test/{telegram|seerr|radarr|sonarr|bazarr|sabnzbd|tautulli|plex
            |webhook}
                              -- connection tests (JSON)
@@ -100,7 +102,8 @@ from settings import (
 )
 from bot.callback_prefixes import SUBTITLE_CODE_PATTERN
 from http_util import TransientAPIError, user_friendly_message
-from bazarr import BazarrClient, collect_warnings as bazarr_warnings, failure_text as bazarr_failure
+from bazarr import (BazarrClient, collect_warnings as bazarr_warnings,
+                    failure_text as bazarr_failure, settings_write_lock)
 from radarr import RadarrClient
 from seerr import SeerrClient
 from sonarr import SonarrClient
@@ -1623,6 +1626,7 @@ def _form_sonarr(c: _Ctx) -> str:
 
 # The marker and the error target of the Subtitle languages section.
 _LANGUAGES_TARGET = "bazarr-languages"
+_DEFAULTS_TARGET = "bazarr-defaults"
 
 
 @dataclass
@@ -1636,6 +1640,9 @@ class _LanguagesView:
     enabled: list[tuple[str, str]] = field(default_factory=list)
     available: list[tuple[str, str]] = field(default_factory=list)
     chosen: Optional[frozenset[str]] = frozenset()
+    # The saved Always get languages and Default for users ("" for none).
+    always: tuple[str, ...] = ()
+    default: str = ""
 
 
 def _languages_section(c: _Ctx) -> str:
@@ -1689,6 +1696,51 @@ def _languages_section(c: _Ctx) -> str:
             f'disabled.</div>{listing}{add}')
 
 
+def _defaults_section(c: _Ctx) -> str:
+    """Always get and Default for users, on the Bazarr page under the
+    languages: one form of its own, posted to /admin/bazarr/defaults. Shown
+    only while the languages can be listed (the section above says why when
+    they cannot). A saved code that is no longer enabled is still listed, so
+    the Admin can see and clear it."""
+    view = c.languages
+    if view is None or view.problem:
+        return ""
+    names = dict(view.enabled)
+    saved = [*view.always, *([view.default] if view.default else [])]
+    other_names = dict(view.available)
+    for code in saved:
+        names.setdefault(code, other_names.get(code, code))
+    enabled = {code for code, _ in view.enabled}
+    ordered = sorted(names.items(), key=lambda item: item[1].lower())
+
+    def label(code: str, name: str) -> str:
+        return name if code in enabled else f"{name} (not enabled in Bazarr)"
+
+    boxes = "".join(
+        f'<label class="inline-check"><input type="checkbox" name="always" '
+        f'value="{_esc(code)}"{" checked" if code in view.always else ""}> '
+        f'{_esc(label(code, name))}</label>' for code, name in ordered)
+    options = "".join(
+        f'<option value="{_esc(code)}"'
+        f'{" selected" if code == view.default else ""}>'
+        f'{_esc(label(code, name))}</option>' for code, name in ordered)
+    return f"""
+<h2>Languages for every title</h2>
+<form id="bazarr-defaults-form" method="POST" action="{_u('/admin/bazarr/defaults')}">
+  {c.csrf}
+  <div class="note">When a User Requests or Subscribes to a title, Usher adds their subtitle languages to the title's language profile in Bazarr, and never removes one. It reuses a profile with exactly those languages or creates one named like "Usher: English + Spanish". Changing a User's languages later does not change titles they already Requested or Subscribed to.</div>
+  <label>Always get</label>
+  <div class="note">Added to every title, whoever asked. Usher also gives titles that have no language profile these languages, about every 6 hours. With none ticked, it changes nothing.</div>
+  {boxes or '<div class="note">Bazarr has no language enabled.</div>'}
+  <label for="bazarr-default-language">Default for users</label>
+  <select id="bazarr-default-language" name="default"><option value="">None</option>{options}</select>
+  <div class="note">The subtitle language every User has until they change it on their Subtitles card. A User who picks None keeps None.</div>
+  <div class="btn-row divided">
+    <button type="submit">Save</button>{c.marker(_DEFAULTS_TARGET)}
+  </div>
+</form>"""
+
+
 def _form_bazarr(c: _Ctx) -> str:
     s, v = c.s, c.v
     return f"""
@@ -1716,7 +1768,7 @@ def _form_bazarr(c: _Ctx) -> str:
     <span class="test-detail" data-detail="bazarr"></span>
   </div>
 </form>
-{_languages_section(c)}
+{_languages_section(c)}{_defaults_section(c)}
 """
 
 
@@ -2570,6 +2622,7 @@ async def _save_and_render(
     skip_hot_reload: bool = False,
     test_key: str = "",
     restart_note: str = "",
+    marker_target: str = "",
 ) -> web.Response:
     """Common epilogue: persist, trigger hot reload, render the topic page.
     test_key names a connection to Test with what was just set and remember
@@ -2610,7 +2663,7 @@ async def _save_and_render(
                 err = f"{err} {reload_err}" if err else reload_err
     csrf = csrf_for_request(request)
     resp = _topic_response(request, topic, message=msg, error=err,
-                           csrf_token=csrf,
+                           csrf_token=csrf, marker_target=marker_target,
                            languages=await _languages_for(request, topic))
     attach_csrf_cookie(resp, csrf, secure=request_is_secure(request))
     return resp
@@ -2903,7 +2956,8 @@ async def _languages_for(request: web.Request,
     return _LanguagesView(
         enabled=_language_pairs(rows, True),
         available=_language_pairs(rows, False),
-        chosen=None if chosen is None else frozenset(chosen))
+        chosen=None if chosen is None else frozenset(chosen),
+        always=tuple(s.bazarr_always_get), default=s.bazarr_default_language)
 
 
 class _LanguageChange(NamedTuple):
@@ -2982,7 +3036,7 @@ async def bazarr_languages_post(request: web.Request) -> web.Response:
     if client is None:
         return await refuse("Connect Bazarr first.")
     try:
-        async with request.app["bazarr_languages_lock"]:
+        async with settings_write_lock():
             try:
                 rows = await _read_languages(client)
             except Exception as exc:
@@ -3020,6 +3074,78 @@ async def bazarr_languages_post(request: web.Request) -> web.Response:
         languages=await _languages_for(request, "bazarr"))
     attach_csrf_cookie(resp, csrf, secure=request_is_secure(request))
     return resp
+
+
+class _DefaultsChange(NamedTuple):
+    """The outcome of deciding the Always get and Default for users save:
+    the codes to store, or a `refusal` text."""
+    always: list[str]
+    default: str
+    refusal: str = ""
+
+
+def _decide_defaults(rows: list, always: list, default: object,
+                     saved_always: list[str],
+                     saved_default: str) -> _DefaultsChange:
+    """Decide the save of Always get (`always`, the submitted codes) and
+    Default for users (`default`, "" for none) from Bazarr's language `rows`.
+    A code must be enabled in Bazarr or already saved (so a language Bazarr
+    has since switched off can still be kept or cleared); anything else is
+    refused. Always get keeps Bazarr's name order and holds each code once."""
+    enabled = dict(_language_pairs(rows, True))
+    allowed = set(enabled) | set(saved_always) | (
+        {saved_default} if saved_default else set())
+    if not isinstance(default, str):
+        return _DefaultsChange([], "", "Unknown default language.")
+    for code in [*always, *([default] if default else [])]:
+        if not _usable_code(code) or code not in allowed:
+            return _DefaultsChange([], "", "Bazarr has no such language "
+                                           "enabled.")
+    ordered = [c for c in [*enabled, *saved_always] if c in always]
+    return _DefaultsChange(list(dict.fromkeys(ordered)), default)
+
+
+async def bazarr_defaults_post(request: web.Request) -> web.Response:
+    """Save Always get and Default for users. Needs Bazarr to answer, to check
+    the codes against the languages it has enabled; with it unreachable the
+    save is refused and the rest of the page is untouched."""
+    form = await request.post()
+    csrf_resp = _csrf_check_or_403(request, form)
+    if csrf_resp is not None:
+        return csrf_resp
+
+    async def refuse(text: str, status: int = 400) -> web.Response:
+        return await _topic_error_async(request, "bazarr", text,
+                                        status=status,
+                                        marker_target=_DEFAULTS_TARGET)
+
+    store: SettingsStore = request.app["settings_store"]
+    s = store.settings
+    client = _bazarr_client(s)
+    if client is None:
+        return await refuse("Connect Bazarr first.")
+    try:
+        rows = await _read_languages(client)
+    except Exception as exc:
+        logger.warning("Bazarr defaults: could not read the languages (%s)",
+                       type(exc).__name__)
+        return await refuse("Could not read Bazarr's languages: "
+                            + user_friendly_message(exc, admin=True), 502)
+    finally:
+        await client.close()
+    change = _decide_defaults(
+        rows, [str(v) for v in form.getall("always", [])],
+        form.get("default") or "", s.bazarr_always_get,
+        s.bazarr_default_language)
+    if change.refusal:
+        return await refuse(change.refusal)
+    s.bazarr_always_get = change.always
+    s.bazarr_default_language = change.default
+    audit("bazarr_defaults", user=_current_user(request) or "-",
+          ip=client_ip(request), always=",".join(change.always),
+          default=change.default)
+    return await _save_and_render(request, topic="bazarr",
+                                  marker_target=_DEFAULTS_TARGET)
 
 
 async def autofix_post(request: web.Request) -> web.Response:
@@ -4224,7 +4350,6 @@ def attach_webui(
     # the DB-file swap against in-flight store writes, and the Bazarr page
     # reads the languages Users chose from it.
     app["user_store"] = user_store
-    app["bazarr_languages_lock"] = asyncio.Lock()
     global _warning_user_store
     _warning_user_store = user_store
     app["on_settings_changed"] = on_settings_changed
@@ -4254,6 +4379,7 @@ def attach_webui(
     app.router.add_post("/admin/sonarr", sonarr_post)
     app.router.add_post("/admin/bazarr", bazarr_post)
     app.router.add_post("/admin/bazarr/languages", bazarr_languages_post)
+    app.router.add_post("/admin/bazarr/defaults", bazarr_defaults_post)
     app.router.add_post("/admin/autofix", autofix_post)
     app.router.add_post("/admin/tickets", tickets_post)
     app.router.add_post("/admin/sabnzbd", sabnzbd_post)

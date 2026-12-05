@@ -16,16 +16,25 @@ missing languages before it answers; the subtitle delete (`delete_*_subtitle`);
 and the sync start (`start_subtitle_sync`), which queues a job and answers 204
 at once.
 
-The one write to Bazarr's settings is `set_enabled_languages`, called only from
+Two writes to Bazarr's settings. `set_enabled_languages` is called only from
 the Admin panel, never from a User's tap. Bazarr's save replaces its whole list
 of enabled languages with the one sent (read from `post` in
 bazarr/api/system/settings.py, commit bfe4593), so the client sends the full
-list and no other settings field. It never writes Bazarr's language profiles.
+list and no other settings field. `set_language_profiles` writes Bazarr's
+language profiles, and the same `post` makes that a replace of the whole
+profile table: a profile missing from the list sent is deleted, one present is
+updated from the fields sent. A caller therefore reads the profiles fresh and
+sends every one back unchanged plus the new one (see bot/title_languages.py).
+Both settings writes run under `settings_write_lock()`. `set_series_profile`
+and `set_movie_profile` give one title a profile (POST /series and /movies,
+whose form fields are `seriesid`, `radarrid` and `profileid`).
 """
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import weakref
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -36,6 +45,21 @@ from http_util import PermanentAPIError, execute, json_or_raise
 logger = logging.getLogger("usher." + __name__)
 
 _SERVICE = "Bazarr"
+
+_WRITE_LOCKS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+def settings_write_lock() -> asyncio.Lock:
+    """The lock every write to Bazarr's settings route runs under (the Admin
+    panel's language changes and Usher's profile changes), one for each event
+    loop. A write that replaces a whole list reads it fresh inside the lock,
+    so two of them cannot each send a list the other has made stale."""
+    loop = asyncio.get_running_loop()
+    lock = _WRITE_LOCKS.get(loop)
+    if lock is None:
+        lock = _WRITE_LOCKS[loop] = asyncio.Lock()
+    return lock
+
 
 # Series and movie lists are read a page at a time, capped so a pathological
 # answer cannot spin forever (200 x 500 = 100,000 titles).
@@ -169,6 +193,44 @@ class BazarrClient:
                       service=_SERVICE, idempotent=True,
                       data={"languages-enabled": list(codes)})
 
+    async def set_language_profiles(self, profiles: list[dict]) -> None:
+        """POST /system/settings with only the `languages-profiles` form field:
+        the JSON list of every profile that should exist afterwards. Bazarr
+        replaces its whole profile table with it (a profile left out is
+        deleted), so `profiles` must be every profile as just read from
+        get_language_profiles, with any new one added. An empty list is refused
+        here: Bazarr would delete every profile. No other settings field is
+        sent. The list is absolute, so a retry after a failed attempt is
+        safe."""
+        if not profiles:
+            raise ValueError("at least one language profile must be sent")
+        await execute(self._client, "POST", "/system/settings",
+                      service=_SERVICE, idempotent=True,
+                      data={"languages-profiles": json.dumps(profiles)})
+
+    async def set_series_profile(self, series_ids: list[int],
+                                 profile_ids: list[int]) -> None:
+        """POST /series: give each Sonarr series id the language profile id at
+        the same position (Bazarr pairs the two lists by position)."""
+        await self._set_title_profiles("/series", "seriesid", series_ids,
+                                       profile_ids)
+
+    async def set_movie_profile(self, radarr_ids: list[int],
+                                profile_ids: list[int]) -> None:
+        """POST /movies: the movie form of set_series_profile (`radarrid`)."""
+        await self._set_title_profiles("/movies", "radarrid", radarr_ids,
+                                       profile_ids)
+
+    async def _set_title_profiles(self, path: str, id_field: str,
+                                  ids: list[int],
+                                  profile_ids: list[int]) -> None:
+        if not ids or len(ids) != len(profile_ids):
+            raise ValueError("one profile id for each title is required")
+        await execute(self._client, "POST", path, service=_SERVICE,
+                      idempotent=True,
+                      data={id_field: [int(i) for i in ids],
+                            "profileid": [int(i) for i in profile_ids]})
+
     async def get_providers(self) -> list[dict]:
         """GET /providers: one row for each provider switched on in Bazarr,
         with `status` ("Good" unless throttled, then the reason) and `retry`
@@ -199,6 +261,30 @@ class BazarrClient:
             if len(rows) < _PAGE_SIZE:
                 break
         return without, total
+
+    async def list_titles_without_profile(self, kind: str) -> list[int]:
+        """The ids (Sonarr series ids for "series", Radarr movie ids for
+        "movies") of the titles Bazarr holds with no language profile, paged
+        the way count_titles_without_profile pages."""
+        if kind not in ("series", "movies"):
+            raise ValueError(kind)
+        id_key = "sonarrSeriesId" if kind == "series" else "radarrId"
+        out: list[int] = []
+        previous = None
+        for page in range(_MAX_PAGES):
+            body = await self._get(
+                f"/{kind}", f"{kind} list",
+                params={"start": page * _PAGE_SIZE, "length": _PAGE_SIZE})
+            rows = _rows(body, f"{kind} list")
+            if rows and rows == previous:
+                break
+            previous = rows
+            out += [row[id_key] for row in rows
+                    if isinstance(row, dict) and row.get("profileId") is None
+                    and isinstance(row.get(id_key), int)]
+            if len(rows) < _PAGE_SIZE:
+                break
+        return out
 
     async def get_plex_refresh(self) -> dict:
         """Bazarr's Plex refresh switches, read only from GET /system/settings:

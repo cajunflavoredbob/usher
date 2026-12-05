@@ -536,7 +536,7 @@ async def test_a_pass_with_the_setting_off_or_no_bazarr_does_nothing(rig):
     assert rig.bazarr.calls == 0
 
 
-async def test_the_job_is_scheduled_only_with_bazarr_and_the_switch_on(
+async def test_the_job_is_scheduled_only_while_bazarr_is_set_up(
         monkeypatch):
     from tests.test_flows_across_chats import _Rig
     rig = _Rig(monkeypatch)
@@ -553,14 +553,11 @@ async def test_the_job_is_scheduled_only_with_bazarr_and_the_switch_on(
     app.bot_data["bazarr"] = object()
     settings.bazarr_fetch_subtitles = False
     sf.sync_subtitle_fetch_job(app)
-    assert jobs() == ()
-    settings.bazarr_fetch_subtitles = True
-    sf.sync_subtitle_fetch_job(app)
     sf.sync_subtitle_fetch_job(app)
     assert len(jobs()) == 1
     assert jobs()[0].trigger.interval.total_seconds() == 6 * 3600
     assert 0 < sf.SUBTITLE_FETCH_FIRST_DELAY_S <= 300
-    settings.bazarr_fetch_subtitles = False
+    app.bot_data["bazarr"] = None
     sf.sync_subtitle_fetch_job(app)
     assert jobs() == ()
 

@@ -22,6 +22,7 @@ from seerr import (MEDIA_STATUS_AVAILABLE, MEDIA_STATUS_BLOCKLISTED,
 
 from bot.callback_prefixes import (FOLLOW_ADD, FOLLOW_DEL, FOLLOW_REMOVE,
                                    SUBSCRIPTION_ADD, SUBSCRIPTION_UNDO)
+from bot.title_languages import schedule_title_languages
 from bot.remaining import remaining_button, requestable_seasons
 from bot.shared import (
     DECRYPT_FAILED_MSG,
@@ -198,6 +199,7 @@ async def subscribe_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     await swap_button(q, "tv", tmdb_id, True)
     if not added:
         return
+    schedule_title_languages(ctx.bot_data, "tv", tmdb_id, user_id)
     seerr = ctx.bot_data["seerr"]
     label = f"TMDb {tmdb_id}"
     tvdb_id = 0

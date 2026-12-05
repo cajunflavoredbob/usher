@@ -87,12 +87,21 @@ def _label(name: str, chosen: bool, offered: bool) -> str:
     return text
 
 
-async def _card(store, bazarr, telegram_id: int, page: int
-                ) -> tuple[str, InlineKeyboardMarkup]:
+def _default_code(bot_data) -> str:
+    """The Admin's Default for users ("" for none or when the settings are
+    out of reach)."""
+    try:
+        return bot_data["settings_store"].settings.bazarr_default_language
+    except Exception:
+        return ""
+
+
+async def _card(store, bazarr, telegram_id: int, page: int,
+                default: str = "") -> tuple[str, InlineKeyboardMarkup]:
     if bazarr is None:
         return ("💬 <b>Subtitles</b>\n\nSubtitles aren't available on this "
                 "server.", InlineKeyboardMarkup([[back_button("account")]]))
-    picks = await store.list_subtitle_languages(telegram_id)
+    picks = await store.effective_subtitle_languages(telegram_id, default)
     enabled = await _enabled_languages(bazarr)
     lines = ["💬 <b>Subtitles</b>", "", _EXPLAIN]
     if enabled is None:
@@ -139,7 +148,7 @@ async def _show(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         record_btn(ctx.application, uid, sent)
         return
     text, markup = await _card(ctx.bot_data["store"], ctx.bot_data.get("bazarr"),
-                               uid, page)
+                               uid, page, _default_code(ctx.bot_data))
     sent = await edit_or_send(q, text, reply_markup=markup, parse_mode="HTML")
     record_btn(ctx.application, uid, sent)
 
@@ -176,7 +185,11 @@ async def subtitle_toggle(update: Update,
     note = ""
     if await is_linked(ctx, uid):
         store = ctx.bot_data["store"]
-        picks = await store.list_subtitle_languages(uid)
+        default = _default_code(ctx.bot_data)
+        # Touching the card ends the Admin's default for this user: the
+        # default becomes their own pick first, so a tap changes it.
+        await store.begin_subtitle_choice(uid, default)
+        picks = await store.effective_subtitle_languages(uid, default)
         bazarr = ctx.bot_data.get("bazarr")
         if code in picks:
             await store.remove_subtitle_language(uid, code)
