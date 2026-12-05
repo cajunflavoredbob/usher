@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Stuck downloads that stay on "downloading"**: a finished download that needs manual help is now caught even when Sonarr or Radarr leaves it in the downloading state with a warning, which happens when the download folder cannot be matched or the download was not grabbed by the app. It becomes a Stuck download after 15 minutes like the others, so the Admin gets the DM and the Progress card shows its line. A warning on a download that is still in progress is not flagged.
+- **Stuck downloads that stay on "downloading"**: a finished download that needs manual help is now caught even when Sonarr or Radarr leaves it in the downloading state with a warning, which Sonarr or Radarr can do when it cannot finish importing the download. It becomes a Stuck download after 15 minutes like the others, so the Admin gets the DM and the Progress card shows its line. A warning on a download that is still in progress is not flagged.
 
 ## [0.23.1] - 2026-12-04
 

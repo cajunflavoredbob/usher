@@ -6,17 +6,17 @@ The 5 minute alarm job calls `check_stuck`. It reads the queue (with status
 fields) for the series and movies of the active Fix rows and the grabbing
 Request Progress cards only, keeps the records that belong to one of them (a
 Fix's movie, or its series and one of its expected episodes; a Request's
-movie, or its series within the requested seasons), and flags those whose tracked download status is warning
-or error and whose state is importPending or importBlocked, or is downloading
-while the download itself is finished (the record's status is completed): the
-apps leave some finished downloads that need manual help in that state. Only
-these structured fields are used, never message text, and failedPending and
-failed are left to the failed-download handling. A flagged download is Stuck once it
-has been seen flagged for 15 minutes; the first-seen time is stored so a
-restart keeps the clock. One DM per (app, downloadId) however many queue
-records a season pack spreads across, and a "cleared" DM when it goes away.
-A queue read that fails changes nothing for what it would have covered, so
-an outage never reads as "cleared".
+movie, or its series within the requested seasons), and flags those whose
+tracked download status is warning or error and whose state is importPending
+or importBlocked, or is downloading while the download itself is finished
+(the record's status is completed): the apps can leave a finished download in
+that state. Only these structured fields are used, never message text, and
+failedPending and failed are left to the failed-download handling. A flagged
+download is Stuck once it has been seen flagged for 15 minutes; the
+first-seen time is stored so a restart keeps the clock. One DM per (app,
+downloadId) however many queue records a season pack spreads across, and a
+"cleared" DM when it goes away. A queue read that fails changes nothing for
+what it would have covered, so an outage never reads as "cleared".
 
 The DM names Sonarr or Radarr: it goes to the Admin only.
 
@@ -61,6 +61,8 @@ STUCK_AFTER_S = 15 * 60
 TS_FORMAT = "%Y-%m-%d %H:%M:%S"
 FLAGGED_STATUSES = ("warning", "error")
 FLAGGED_STATES = ("importpending", "importblocked")
+DOWNLOADING_STATE = "downloading"
+FINISHED_STATUS = "completed"
 APP_LABELS = {"radarr": "Radarr", "sonarr": "Sonarr"}
 MAX_STATUS_LINES = 8
 PING_WINDOW = timedelta(hours=24)
@@ -98,8 +100,8 @@ def is_flagged(rec) -> bool:
         return False
     if state in FLAGGED_STATES:
         return True
-    return (state == "downloading"
-            and str(rec.get("status") or "").lower() == "completed")
+    return (state == DOWNLOADING_STATE
+            and str(rec.get("status") or "").lower() == FINISHED_STATUS)
 
 
 def belongs_to_fix(app: str, rec, fix) -> bool:
