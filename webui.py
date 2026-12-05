@@ -564,14 +564,20 @@ code { background: var(--code-bg); padding: 2px 6px; border-radius: 3px; font-si
 .req { margin-left: 8px; padding: 1px 7px; border: 1px solid var(--warning);
        border-radius: 10px; color: var(--warning); font-size: 11px;
        font-weight: 600; vertical-align: middle; }
-.row-status { display: flex; align-items: center; gap: 7px; font-size: 14px;
-              text-align: right; color: var(--muted); overflow-wrap: anywhere;
-              min-width: 0; }
-.row-st-text { display: flex; flex-direction: column; align-items: flex-end; }
-.row-when { color: var(--muted); font-size: 12px; }
+/* Row status: a fixed column just before the chevron, so every row's status
+   starts at the same x. Line 1 is the dot then the word (the dot centred on
+   that line); the when line sits under the word, not under the dot. */
+.row-status { flex: none; width: 216px; display: flex; flex-direction: column;
+              font-size: 14px; line-height: 20px; text-align: left;
+              color: var(--muted); overflow-wrap: anywhere; }
+.row-st-line { display: flex; align-items: flex-start; gap: 7px; }
+.row-st-word { min-width: 0; }
+.row-when { color: var(--muted); font-size: 12px; line-height: 17px;
+            padding-left: 16px; }
 .row-status .dot { width: 9px; height: 9px; border-radius: 50%; flex: none;
-                   box-sizing: border-box; background: currentColor; }
-.st-plain .dot { display: none; }
+                   box-sizing: border-box; background: currentColor;
+                   margin-top: 5.5px; }
+.st-plain .dot { visibility: hidden; }
 .st-set { color: var(--fg); }
 .st-notset .dot { background: none; border: 2px solid currentColor; }
 .st-warning { color: var(--warning); }
@@ -642,6 +648,9 @@ button.secondary:hover { background: var(--btn-2-hover); }
 .test-all-results { list-style: none; padding: 0; margin: 0 0 20px;
                     font-size: 14px; }
 .test-all-results li { padding: 4px 0; overflow-wrap: anywhere; }
+.test-all-results b::before { content: ""; display: inline-block; width: 9px;
+  height: 9px; border-radius: 50%; background: currentColor;
+  margin-right: 7px; vertical-align: 1px; }
 .test-all-pass { color: var(--green); }
 .test-all-fail { color: var(--red); }
 .test-all-skip { color: var(--muted); }
@@ -688,8 +697,10 @@ input.locked { opacity: 0.5; background: var(--input-locked-bg); cursor: not-all
   .topbar { gap: 10px; }
   .row { gap: 10px; padding: 10px 12px; }
   .row-desc { display: none; }
-  .row-status { font-size: 13px; }
+  .row-status { flex: 0 1 auto; width: auto; max-width: 60%; min-width: 0;
+                font-size: 13px; }
   .row-when { display: none; }
+  .st-plain .dot { display: none; }
   .btn-bad { width: 100%; box-sizing: border-box; }
   input[type="text"], input[type="password"], input[type="file"], textarea {
     font-size: 16px; }
@@ -1726,12 +1737,14 @@ def _topbar(csrf: str) -> str:
 
 
 def _status_html(st: _Status) -> str:
-    """A status as a dot (or ring) plus a word, and the muted "when" line
-    (hidden on phones). Never colour alone."""
+    """A status as a dot (or ring) plus a word on one line, and the muted
+    "when" line under the word (hidden on phones). Never colour alone. Test
+    all swaps a row's status for this same markup."""
     when = f'<span class="row-when">{_esc(st.when)}</span>' if st.when else ""
-    return (f'<span class="row-status st-{st.level}"><span class="dot" '
-            f'aria-hidden="true"></span><span class="row-st-text">'
-            f'{_esc(st.text)}{when}</span></span>')
+    return (f'<span class="row-status st-{st.level}"><span class="row-st-line">'
+            f'<span class="dot" aria-hidden="true"></span>'
+            f'<span class="row-st-word">{_esc(st.text)}</span></span>'
+            f'{when}</span>')
 
 
 def _failure_banners(s: Settings) -> str:

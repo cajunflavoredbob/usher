@@ -10,6 +10,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
+import conn_status
 import procutil
 import webui
 
@@ -123,6 +124,37 @@ async def test_connection_rows_say_set_up_or_not_and_seerr_and_the_bot_are_requi
     assert "Not set up" in row["sabnzbd"]
     # Status is a word as well as a colour.
     assert 'class="dot"' in row["plex"]
+
+
+def _row_status(html, key):
+    """The status block of one overview row."""
+    row = re.search(rf'<a class="row" href="/admin/{key}">(.*?)</a>', html, re.S)
+    return re.search(r'<span class="row-status [^"]*">.*</span>(?=<span class="chev")',
+                     row.group(1), re.S).group(0)
+
+
+async def test_a_rows_dot_shares_a_line_with_its_word_and_the_when_line_sits_below(
+        client):
+    s = client.store.settings
+    url, key = webui._connection_pair(s, "seerr")
+    conn_status.record(s.test_results, "seerr", url=url, secret=key, ok=True,
+                       detail="Connected", source="daily")
+    html = await (await _get(client, "/admin")).text()
+    status = _row_status(html, "seerr")
+    line = re.fullmatch(
+        r'<span class="row-status st-ok">'
+        r'<span class="row-st-line"><span class="dot" aria-hidden="true"></span>'
+        r'<span class="row-st-word">OK</span></span>'
+        r'<span class="row-when">(tested by Usher [^<]+)</span></span>', status)
+    assert line, status
+
+
+async def test_a_row_with_no_when_line_still_keeps_its_dot_beside_the_word(client):
+    html = await (await _get(client, "/admin")).text()
+    assert _row_status(html, "sabnzbd") == (
+        '<span class="row-status st-notset"><span class="row-st-line">'
+        '<span class="dot" aria-hidden="true"></span>'
+        '<span class="row-st-word">Not set up</span></span></span>')
 
 
 async def test_a_seerr_row_without_a_key_reads_not_set_up(client):

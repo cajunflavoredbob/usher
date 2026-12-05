@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 
 import pytest
@@ -200,6 +201,20 @@ async def test_each_result_carries_the_rows_new_status(client, monkeypatch):
     assert "st-ok" in by_key["radarr"]["status_html"]
     assert "st-failed" in by_key["sonarr"]["status_html"]
     assert "Not set up" in by_key["seerr"]["status_html"]
+
+
+async def test_a_row_refreshed_by_test_all_reads_as_the_overview_draws_it(
+        client, monkeypatch):
+    _fake_pings(monkeypatch, {"radarr": (True, "a"), "sonarr": (False, "b"),
+                              "sabnzbd": (True, "c")})
+    _, body = await _test_all(client)
+    html = await (await client.get("/admin", cookies=COOKIES)).text()
+    for r in body["results"]:
+        row = re.search(rf'<a class="row" href="/admin/{r["key"]}">(.*?)</a>',
+                        html, re.S).group(1)
+        assert r["status_html"] + '<span class="chev"' in row
+    radarr = next(r for r in body["results"] if r["key"] == "radarr")
+    assert '<span class="row-st-line"><span class="dot"' in radarr["status_html"]
 
 
 async def test_the_overview_has_a_test_all_button(client):
