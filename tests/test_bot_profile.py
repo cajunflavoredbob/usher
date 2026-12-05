@@ -117,7 +117,7 @@ async def test_post_init_registers_profile():
     assert "_register_profile(app)" in inspect.getsource(app_mod._post_init)
 
 
-def test_welcome_text_says_subscribe_in_its_second_line():
+def test_welcome_text_says_subscribe_in_its_first_bullet():
     from bot.app import _BOT_DESCRIPTION, _BOT_SHORT_DESCRIPTION
     assert _BOT_DESCRIPTION.split("\n")[2] == (
         "• Ask for a movie or show and Subscribe to it from request to "

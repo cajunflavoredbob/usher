@@ -1,6 +1,8 @@
 """The Requests Hub's "Coming this week": episodes airing (Sonarr) and
 movies releasing (Radarr) in the next 7 days, sorted by day, 10 to a page,
-with an "Only my subscriptions" filter for users who can Subscribe.
+with an "Only my subscriptions" filter, offered to anyone who may Subscribe
+(the Admin included), that keeps only the shows they are subscribed to and
+leaves movies out.
 
 The callback is `rqhw` from the Hub, then `rqhw:<only>:<page>` for the
 filter toggle and Prev/Next. A service that is not set up is left out; with

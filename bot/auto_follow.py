@@ -1,13 +1,15 @@
-"""Automatic subscriptions (the Follow job): a daily job, Tautulli only.
+"""Automatic subscriptions (internally the auto-follow job): a daily job,
+Tautulli only.
 
 For each Linked user who is also a Tautulli user (matched by Plex username),
 shows with 2 or more distinct episodes watched in the last 30 days get a
 Follow with `auto` set, unless the user already has a row for that show
-(active, or removed by them) or switched automatic follows off. A pass that
-adds one Follow for a user sends one message with Unfollow; a pass that adds
-several (the first run after a user is Linked or switches this on) sends one
-summary with a numbered Unfollow button per title. A re-run finds the rows
-and does nothing."""
+(active, or removed by them) or switched Automatic subscriptions off. A pass
+that adds one Follow for a user sends one message with an Unsubscribe button;
+a pass that adds several (the first run after a user is Linked or switches
+this on) sends one summary with a numbered Unsubscribe button per title.
+Both messages go out only while the Admin's new-episode pings switch is on.
+A re-run finds the rows and does nothing."""
 from __future__ import annotations
 
 import html
@@ -70,7 +72,7 @@ async def _notify(app, chat_id: int, tmdb_id: int, title: str) -> None:
 
 async def _notify_many(app, chat_id: int, added: list) -> None:
     """One summary for several new Follows: a numbered list with a numbered
-    Unfollow button for each title shown."""
+    Unsubscribe button for each title shown."""
     shown = added[:SUMMARY_TITLES_MAX]
     lines = [f"➕ You've been watching these {len(added)} shows, so I "
              "subscribed you to them. I'll ping you for each new episode.",

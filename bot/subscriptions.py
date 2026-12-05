@@ -73,13 +73,15 @@ async def subscription_add(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
                                          f"TMDb {tmdb_id}")
     if not added:
         await q.answer("Already subscribed. See /subscriptions.")
-        await swap_button(q, media_type, tmdb_id, True)
+        await swap_button(q, media_type, tmdb_id, True,
+                          subscription_dms_off(ctx.bot_data))
         return
     toast = "🔔 Subscribed. I'll DM you when it's available."
     if subscription_dms_off(ctx.bot_data):
         toast = f"🔔 Subscribed. {SUBSCRIPTION_DMS_OFF}"
     await q.answer(toast)
-    await swap_button(q, media_type, tmdb_id, True)
+    await swap_button(q, media_type, tmdb_id, True,
+                      subscription_dms_off(ctx.bot_data))
     seerr: SeerrClient = ctx.bot_data["seerr"]
     try:
         title, year = await seerr.get_media_title(media_type, tmdb_id)
@@ -102,7 +104,8 @@ async def subscription_undo(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
     removed = await store.remove_subscription_for_title(
         update.effective_user.id, media_type, tmdb_id)
     await q.answer("🔕 Unsubscribed." if removed else "You weren't subscribed.")
-    await swap_button(q, media_type, tmdb_id, False)
+    await swap_button(q, media_type, tmdb_id, False,
+                      subscription_dms_off(ctx.bot_data))
 
 
 async def cmd_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -210,6 +213,8 @@ async def render_subscriptions_again(update: Update,
 
 
 async def subscription_del(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """❌ n on the Subscriptions list for a title that has only an
+    availability row (a movie): remove that row, then re-render."""
     q = update.callback_query
     await q.answer()
     try:
@@ -218,9 +223,9 @@ async def subscription_del(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
         return
     user_id = update.effective_user.id
     store: UserStore = ctx.bot_data["store"]
-    # Owner-scoped: a forged id belonging to someone else is a no-op. A show
-    # with no Follow row here has none to clear (the merged list sends a
-    # show with both rows through the Follow callback).
+    # Owner-scoped: a forged id belonging to someone else is a no-op. This
+    # removes only the availability row. A show that also has a Follow is
+    # listed under the Follow's button instead, which removes both.
     await store.remove_subscription(subscription_id, user_id)
     await render_subscriptions_again(update, ctx)
 

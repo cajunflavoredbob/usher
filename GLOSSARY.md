@@ -117,7 +117,7 @@ _Avoid_: Redownload, which deletes the video
 A Linked user's ask for a movie or show, made in Seerr as that user.
 
 **Subscription**:
-A Linked user's ask to be told about a title. For a movie, once when it arrives. For a show, when it arrives and about each new episode after, until they Unsubscribe. The button is Subscribe, and Users see no other word for it. New episodes of a show arrive as one ping with a Watch now button.
+A Linked user's (or the Admin's) ask to be told about a title. For a movie, once when it arrives. For a show, when it arrives and about each new episode after, until they Unsubscribe. The button is Subscribe, and Users see no other word for it. Episodes that land together arrive as one ping with a Watch now button.
 _Avoid_: Follow and Unfollow (in anything a User sees), watch, availability watch, track
 
 **Digest**:

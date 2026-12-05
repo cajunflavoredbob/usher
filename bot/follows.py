@@ -2,9 +2,9 @@
 two stores (ADR 0010).
 
 A Subscribe on a show writes a Follow (a standing ask for each new episode)
-and, when the show is not on the server yet, an availability Subscription
-too (see bot.subscriptions). A Subscribe on a movie writes only the
-availability Subscription. Unsubscribe removes every row Subscribe wrote.
+and, when the show is not on the server yet, an availability row too (see
+bot.subscriptions). A Subscribe on a movie writes only the availability row.
+Unsubscribe removes every row Subscribe wrote.
 
 Holds the Subscribe / Unsubscribe buttons, their tap handlers for shows, and
 the helper that builds the keyboard of an availability notice (Watch now plus
@@ -33,27 +33,33 @@ from bot.shared import (
 logger = logging.getLogger("usher")
 
 # A show on the server, wholly or partly, gets a Follow only: the availability
-# Subscription would never fire.
+# row would never fire.
 _ON_SERVER = (MEDIA_STATUS_AVAILABLE, MEDIA_STATUS_PARTIALLY_AVAILABLE,
               MEDIA_STATUS_BLOCKLISTED)
+
+
+def _callbacks(media_type: str, tmdb_id: int) -> tuple[str, str]:
+    """The (Subscribe, Unsubscribe) callback data of a title's button: a
+    show's are the Follow callbacks, a movie's the availability ones."""
+    if media_type == "tv":
+        return f"{FOLLOW_ADD}:{tmdb_id}", f"{FOLLOW_DEL}:{tmdb_id}"
+    return (f"{SUBSCRIPTION_ADD}:{media_type}:{tmdb_id}",
+            f"{SUBSCRIPTION_UNDO}:{media_type}:{tmdb_id}")
 
 
 def subscribe_button(media_type: str, tmdb_id: int, subscribed: bool,
                      name: Optional[str] = None,
                      label_note: str = "") -> InlineKeyboardButton:
     """Subscribe or Unsubscribe for a title. A show's button carries the
-    Follow callbacks, a movie's the availability Subscription ones. `name`
+    Follow callbacks, a movie's the availability-row ones. `name`
     replaces the word, as in the numbered buttons of an automatic-subscription
     summary ("🔕 3"). `label_note` is appended to the Subscribe word."""
+    add, delete = _callbacks(media_type, tmdb_id)
     if subscribed:
-        data = (f"{FOLLOW_DEL}:{tmdb_id}" if media_type == "tv"
-                else f"{SUBSCRIPTION_UNDO}:{media_type}:{tmdb_id}")
         return InlineKeyboardButton(f"🔕 {name or 'Unsubscribe'}",
-                                    callback_data=data)
-    data = (f"{FOLLOW_ADD}:{tmdb_id}" if media_type == "tv"
-            else f"{SUBSCRIPTION_ADD}:{media_type}:{tmdb_id}")
+                                    callback_data=delete)
     return InlineKeyboardButton(f"🔔 {name or 'Subscribe'}{label_note}",
-                                callback_data=data)
+                                callback_data=add)
 
 
 def follow_button(tmdb_id: int, following: bool,
@@ -79,10 +85,11 @@ async def _may_subscribe(bot_data: dict, telegram_id: int) -> bool:
 async def subscribe_state(bot_data: dict, telegram_id: int, media_type: str,
                           tmdb_id: int) -> Optional[bool]:
     """Whether `telegram_id` is subscribed to the title: None when they may
-    not subscribe (not Linked and not the Admin), so no button is offered.
-    A show counts as subscribed with a Follow or an availability
-    Subscription, so a show Followed before Subscribe existed reads as
-    subscribed."""
+    not subscribe (not Linked and not the Admin) or the lookup failed.
+    notice_markup shows no button for None; card_keyboard still offers
+    Subscribe on a title whose availability can change (the tap asks them to
+    /link). A show counts as subscribed with a Follow or an availability
+    row, so a show Followed before Subscribe existed reads as subscribed."""
     try:
         if not await _may_subscribe(bot_data, telegram_id):
             return None
@@ -105,8 +112,8 @@ async def follow_state(bot_data: dict, telegram_id: int,
 async def notice_markup(bot_data: dict, media_type: str, tmdb_id: int,
                         chat_id: int, watch_button) -> Optional[InlineKeyboardMarkup]:
     """Keyboard of an availability notice: Watch now when `watch_button` is
-    given, and Follow or Unfollow beside it for a show, with Request remaining
-    seasons on its own row when a season is left to request."""
+    given, and Subscribe or Unsubscribe beside it for a show, with Request
+    remaining seasons on its own row when a season is left to request."""
     row = [watch_button] if watch_button else []
     rows = [row] if row else []
     if media_type == "tv" and tmdb_id:
@@ -121,23 +128,25 @@ async def notice_markup(bot_data: dict, media_type: str, tmdb_id: int,
 
 
 async def swap_button(q, media_type: str, tmdb_id: int,
-                      subscribed: bool) -> None:
+                      subscribed: bool, dms_off: bool = False) -> None:
     """Replace the tapped message's Subscribe or Unsubscribe button for this
-    title with the opposite one, leaving every other button alone."""
+    title with the opposite one, leaving every other button alone. With
+    `dms_off` a movie's Subscribe gets its "(DMs off on this server)" note,
+    as on the detail card."""
     markup = getattr(q.message, "reply_markup", None)
     if markup is None:
         return
-    ours = ((f"{FOLLOW_ADD}:{tmdb_id}", f"{FOLLOW_DEL}:{tmdb_id}")
-            if media_type == "tv"
-            else (f"{SUBSCRIPTION_ADD}:{media_type}:{tmdb_id}",
-                  f"{SUBSCRIPTION_UNDO}:{media_type}:{tmdb_id}"))
+    ours = _callbacks(media_type, tmdb_id)
+    note = (" (DMs off on this server)"
+            if dms_off and media_type == "movie" else "")
     rows = []
     for row in markup.inline_keyboard:
         new_row = []
         for btn in row:
             if getattr(btn, "callback_data", None) in ours:
                 btn = subscribe_button(media_type, tmdb_id, subscribed,
-                                       _button_name(btn.text or ""))
+                                       _button_name(btn.text or ""),
+                                       label_note=note)
             new_row.append(btn)
         rows.append(new_row)
     try:
@@ -165,8 +174,8 @@ async def follow_add(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def subscribe_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                          tmdb_id: int) -> None:
-    """Subscribe to a show: a Follow, plus an availability Subscription when
-    the show is not on the server yet."""
+    """Subscribe to a show: a Follow, plus an availability row when the show
+    is not on the server yet."""
     q = update.callback_query
     user_id = update.effective_user.id
     is_admin, token, decrypt_failed = await token_for(ctx, user_id)
@@ -190,23 +199,32 @@ async def subscribe_show(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     if not added:
         return
     seerr = ctx.bot_data["seerr"]
+    label = f"TMDb {tmdb_id}"
+    tvdb_id = 0
     try:
         title, year = await seerr.get_media_title("tv", tmdb_id)
-        _seasons, tvdb_id = await seerr.get_tv_seasons(tmdb_id)
+        label = f"{title} ({year})" if year else title
     except Exception:
         logger.warning("Subscribe title lookup failed (tmdb=%s)", tmdb_id,
                        exc_info=True)
-        return
-    label = f"{title} ({year})" if year else title
-    await store.set_follow_info(user_id, tmdb_id, tvdb_id or 0, label)
+    try:
+        _seasons, tvdb = await seerr.get_tv_seasons(tmdb_id)
+        tvdb_id = tvdb or 0
+    except Exception:
+        logger.warning("Subscribe seasons lookup failed (tmdb=%s)", tmdb_id,
+                       exc_info=True)
+    if label != f"TMDb {tmdb_id}" or tvdb_id:
+        await store.set_follow_info(user_id, tmdb_id, tvdb_id, label)
+    # Only a known on-server status skips the availability row. A failed
+    # lookup is unknown, so the row is written: the Subscribe must still send
+    # the arrival ping. No answer at all (None) leaves the Follow alone.
     try:
         result = await seerr.get_media_result("tv", tmdb_id)
     except Exception:
         logger.warning("Subscribe status lookup failed (tmdb=%s)", tmdb_id,
                        exc_info=True)
+        await store.add_subscription(user_id, "tv", tmdb_id, label)
         return
-    # No answer means no availability Subscription: the Follow alone still
-    # pings for each episode once the show arrives.
     if result is not None and (result.status or 0) not in _ON_SERVER:
         await store.add_subscription(user_id, "tv", tmdb_id, label)
 
@@ -217,7 +235,7 @@ def _pings_off(ctx) -> bool:
 
 async def follow_del(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Unsubscribe tap on a show's detail card, notice or new-episode ping:
-    removes the Follow and any availability Subscription."""
+    removes the Follow and any availability row."""
     q = update.callback_query
     tmdb_id = _tmdb_from(q)
     if tmdb_id is None:
@@ -235,7 +253,7 @@ async def follow_del(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def follow_remove(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """❌ n on the Subscriptions list for a show: Unsubscribe from it (the
-    Follow and any availability Subscription), then re-render."""
+    Follow and any availability row), then re-render."""
     from bot.subscriptions import render_subscriptions_again
     q = update.callback_query
     await q.answer()
@@ -249,5 +267,6 @@ async def follow_remove(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     for fid, tmdb_id, _title in await store.list_follows(user_id):
         if fid == follow_id:
             await store.remove_subscription_for_title(user_id, "tv", tmdb_id)
+            break
     await store.remove_follow_by_id(follow_id, user_id)
     await render_subscriptions_again(update, ctx)

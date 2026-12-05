@@ -118,22 +118,30 @@ def test_card_keyboard_show_button_follows_the_viewers_state():
     assert f"folad:{SHOW}" in _cbs(card_keyboard(show, None))
     here = MediaResult("tv", SHOW, "T", "2008", None, status=5)
     assert not any(c.startswith("fol") for c in _cbs(card_keyboard(here, None)))
-    assert not any(c.startswith("fol") for c in _cbs(card_keyboard(movie, False)))
+    # A movie card uses the availability callbacks, never the show's.
+    assert "subadd:movie:5" in _cbs(card_keyboard(movie, False))
+    assert "subun:movie:5" in _cbs(card_keyboard(movie, True))
 
 
-async def test_detail_card_offers_subscribe_to_a_linked_user():
+async def test_detail_card_subscribe_depends_on_the_link_and_the_status():
     show = MediaResult("tv", SHOW, "T", "2008", None)
     linked = make_ctx(admin_id=ADMIN_ID, link=make_link(telegram_id=USER_ID))
     await send_detail_card(linked, USER_ID, show)
     kb = linked.bot.send_message.call_args.kwargs["reply_markup"]
     assert f"folad:{SHOW}" in _cbs(kb)
-    # No Link, no Request remaining seasons, and an available show offers
-    # nothing to subscribe to.
+    # An unlinked viewer of a requestable show still sees Subscribe (the tap
+    # asks them to /link) but no Request remaining seasons button.
     stranger = make_ctx(admin_id=ADMIN_ID, link=None)
+    await send_detail_card(stranger, USER_ID, show)
+    kb = stranger.bot.send_message.call_args.kwargs["reply_markup"]
+    assert f"folad:{SHOW}" in _cbs(kb)
+    assert not any(c.startswith("rqrem") for c in _cbs(kb))
+    # An available show offers nothing to subscribe to.
     here = MediaResult("tv", SHOW, "T", "2008", None, status=5)
     await send_detail_card(stranger, USER_ID, here)
     kb = stranger.bot.send_message.call_args.kwargs["reply_markup"]
     assert not any(c.startswith("fol") for c in _cbs(kb))
+    assert not any(c.startswith("rqrem") for c in _cbs(kb))
 
 
 async def test_group_detail_card_offers_subscribe_and_remaining_to_the_owner():

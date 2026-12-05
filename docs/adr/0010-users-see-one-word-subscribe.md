@@ -2,7 +2,7 @@
 
 Users used to meet two words for one idea: a Subscription told you once when a title arrived, and a Follow told you about each new episode of a show. Two buttons on one card made people ask which to tap. Users now see only Subscribe, Unsubscribe and Subscriptions. Subscribing to a movie means "tell me when it arrives". Subscribing to a show means "tell me when it arrives and about each new episode after". No button or message a User sees says Follow, Unfollow, follows or following, and "Automatic follows" is now "Automatic subscriptions". A test scans the bot's text for the old words.
 
-Inside, the two stores stay separate. Subscribe on a show writes a Follow, and an availability Subscription too when the show is not on the server yet. Subscribe on a movie writes an availability Subscription. Unsubscribe removes every row Subscribe wrote, and the Subscriptions list shows a show once however many rows it has. A show a User Followed before this change reads as Subscribed, with no data migration. Table names, store methods and callback data keep their old names, so buttons already sitting in chats keep working.
+Inside, the two stores stay separate. Subscribe on a show writes a Follow, and an availability row too when the show is not on the server yet. Subscribe on a movie writes an availability row. Unsubscribe removes every row Subscribe wrote, and the Subscriptions list shows a show once however many rows it has. A show a User Followed before this change reads as Subscribed, with no data migration. Table names, store methods and callback data keep their old names, so buttons already sitting in chats keep working.
 
 ## Considered Options
 

@@ -3,10 +3,12 @@ a movie and for a show, what Unsubscribe removes, how a show Followed before
 this change reads, and the merged Subscriptions list."""
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from seerr import (MEDIA_STATUS_AVAILABLE, MEDIA_STATUS_PARTIALLY_AVAILABLE,
-                   MEDIA_STATUS_PENDING, MediaResult)
+from seerr import (MEDIA_STATUS_AVAILABLE, MEDIA_STATUS_BLOCKLISTED,
+                   MEDIA_STATUS_PARTIALLY_AVAILABLE, MEDIA_STATUS_PENDING,
+                   MediaResult)
 from bot.follows import follow_add, follow_del
 from bot.media_card import card_keyboard, send_detail_card
 from bot.subscriptions import (_render_subscriptions, subscription_add,
@@ -61,13 +63,30 @@ async def test_subscribe_on_a_show_with_no_status_answer_writes_the_follow_only(
 
 
 async def test_subscribe_on_a_show_already_here_writes_a_follow_only(fresh_store):
-    for status in (MEDIA_STATUS_AVAILABLE, MEDIA_STATUS_PARTIALLY_AVAILABLE):
+    for status in (MEDIA_STATUS_AVAILABLE, MEDIA_STATUS_PARTIALLY_AVAILABLE,
+                   MEDIA_STATUS_BLOCKLISTED):
         ctx = _store_ctx(fresh_store)
         _show_status(ctx, status)
         await follow_add(make_update(callback_data=f"folad:{SHOW}",
                                      user_id=USER_ID), ctx)
         assert await fresh_store.is_following(USER_ID, SHOW)
         assert not await fresh_store.has_subscription(USER_ID, "tv", SHOW)
+        await follow_del(make_update(callback_data=f"foldl:{SHOW}",
+                                     user_id=USER_ID), ctx)
+
+
+async def test_subscribe_on_a_show_keeps_the_availability_row_when_a_lookup_fails(
+        fresh_store):
+    """Each of the three lookups failing alone still leaves a Follow and the
+    availability row for a show that is not on the server."""
+    for failing in ("get_media_title", "get_tv_seasons", "get_media_result"):
+        ctx = _store_ctx(fresh_store)
+        _show_status(ctx, MEDIA_STATUS_PENDING)
+        getattr(ctx.bot_data["seerr"], failing).side_effect = RuntimeError("x")
+        await follow_add(make_update(callback_data=f"folad:{SHOW}",
+                                     user_id=USER_ID), ctx)
+        assert await fresh_store.is_following(USER_ID, SHOW), failing
+        assert await fresh_store.has_subscription(USER_ID, "tv", SHOW), failing
         await follow_del(make_update(callback_data=f"foldl:{SHOW}",
                                      user_id=USER_ID), ctx)
 
@@ -125,7 +144,7 @@ async def test_unsubscribe_on_a_movie_removes_the_subscription_and_swaps_back(
         f"subadd:movie:{MOVIE}"]
 
 
-async def test_a_unsubscribe_cannot_touch_another_users_rows(fresh_store):
+async def test_an_unsubscribe_cannot_touch_another_users_rows(fresh_store):
     await fresh_store.add_subscription(7, "movie", MOVIE, "Fight Club")
     ctx = _store_ctx(fresh_store)
     await subscription_undo(make_update(callback_data=f"subun:movie:{MOVIE}",
@@ -176,7 +195,7 @@ def test_the_movie_button_says_when_subscription_dms_are_off():
         card_keyboard(r, False, dms_off=True))
 
 
-async def test_the_list_shows_a_subscribed_show_once_and_removes_both_rows(
+async def test_the_list_shows_a_subscribed_show_once_and_unsubscribing_it_removes_both_rows(
         fresh_store):
     ctx = _store_ctx(fresh_store)
     _show_status(ctx, MEDIA_STATUS_PENDING)
@@ -216,3 +235,20 @@ async def test_a_show_followed_before_this_change_is_listed(fresh_store):
     await _render_subscriptions(upd, ctx, upd.callback_query.message.reply_text,
                                 user_id=USER_ID)
     assert "Breaking Bad" in upd.callback_query.message.reply_calls[0]["text"]
+
+
+async def test_unsubscribing_a_movie_keeps_the_dms_off_note_on_the_swapped_button(
+        fresh_store):
+    from telegram import InlineKeyboardMarkup
+    from bot.follows import subscribe_button
+    await fresh_store.add_subscription(USER_ID, "movie", MOVIE, "Fight Club")
+    ctx = _store_ctx(fresh_store)
+    ctx.bot_data["settings_store"] = SimpleNamespace(
+        settings=SimpleNamespace(tg_notify_subscriptions=False,
+                                 tg_notify_follows=True))
+    upd = make_update(callback_data=f"subun:movie:{MOVIE}", user_id=USER_ID)
+    upd.callback_query.message.reply_markup = InlineKeyboardMarkup(
+        [[subscribe_button("movie", MOVIE, True)]])
+    await subscription_undo(upd, ctx)
+    assert _texts(upd.callback_query.markup_edits[0]) == [
+        "🔔 Subscribe (DMs off on this server)"]

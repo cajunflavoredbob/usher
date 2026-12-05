@@ -2,17 +2,19 @@
 
 Text a regular User can see says Subscribe, Unsubscribe and Subscriptions,
 never Follow, Unfollow, follows or following. Same source scan as the
-service-name guard: every string literal in the bot package and the modules
-whose text reaches Users directly, docstrings and logger arguments skipped.
-A string that uses the word in another sense ("follow the prompt") is listed
-in OTHER_SENSE with the reason.
+service-name guard: every string literal in bot/*.py, radarr.py, sonarr.py
+and fix_result.py (text only the Admin sees included), docstrings and logger
+arguments skipped. The web admin panel is not scanned. A string that uses the
+word in another sense ("follow the prompt") is listed in OTHER_SENSE with the
+reason.
 """
 import re
 
 from tests.test_no_service_names import ROOT, SCANNED, _strings
 
-# The old word as a word, with its endings. "follow-up" is a different word
-# (a Ticket's follow-up), so a hyphen right after it is let through.
+# The old word as a word, with its endings. "follow-up" and "follow up" are a
+# different word (a Ticket's follow-up), so a hyphen or a space plus "up"
+# right after it is let through.
 FOLLOW_WORD = re.compile(r"\b(un)?follow(s|ed|ing|ers?)?\b(?![- ]up)",
                          re.IGNORECASE)
 
