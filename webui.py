@@ -38,13 +38,14 @@ import io
 import json
 import logging
 import os
+import re
 import shutil
 import sqlite3
 import tempfile
 import time
 import uuid
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 from typing import Awaitable, Callable, Optional
@@ -671,6 +672,18 @@ code { background: var(--code-bg); padding: 2px 6px; border-radius: 3px; font-si
 .btn-row button { margin-top: 0; }
 .btn-row.divided { border-top: 1px solid var(--border);
                    margin-top: 20px; padding-top: 20px; }
+.lang-list { list-style: none; margin: 8px 0 0 0; padding: 0;
+             border: 1px solid var(--border); border-radius: 4px; }
+.lang-list li { display: flex; align-items: center; gap: 10px;
+                padding: 6px 12px; border-top: 1px solid var(--border); }
+.lang-list li:first-child { border-top: 0; }
+.lang-list .lang-name { flex: 1; min-width: 0; }
+.lang-list form { margin: 0; }
+.lang-list button { margin-top: 0; padding: 4px 12px; }
+.lang-add { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+            margin: 12px 0 0 0; }
+.lang-add select { flex: 1; min-width: 12em; width: auto; }
+.lang-add button { margin-top: 0; }
 button.secondary { background: var(--btn-2); color: var(--btn-2-fg); }
 button.secondary:hover { background: var(--btn-2-hover); }
 .test-btn { position: relative; overflow: hidden;
@@ -1358,6 +1371,8 @@ class _Ctx:
     csrf: str
     marker: Callable[[str], str]
     webhook_url: str
+    # Bazarr page only: what the Subtitle languages section shows.
+    languages: Optional["_LanguagesView"] = None
 
 
 def _form_seerr(c: _Ctx) -> str:
@@ -1602,6 +1617,64 @@ def _form_sonarr(c: _Ctx) -> str:
     return _form_arr(c, "Sonarr", "sonarr", "8989")
 
 
+@dataclass
+class _LanguagesView:
+    """What the Bazarr page's Subtitle languages section shows. `problem`
+    says why the list is not shown (Bazarr not connected, or not answering);
+    otherwise `enabled` and `available` hold (code2, name) pairs and `chosen`
+    the codes at least one User picked."""
+    problem: str = ""
+    enabled: list = field(default_factory=list)
+    available: list = field(default_factory=list)
+    chosen: frozenset = frozenset()
+
+
+def _languages_section(c: _Ctx) -> str:
+    """The Subtitle languages section of the Bazarr page: the languages Bazarr
+    has enabled (each one a Disable button unless a User chose it) and a
+    select of the others with an Add button. Its two actions post to
+    /admin/bazarr/languages, apart from the connection form above."""
+    view = c.languages
+    if view is None:
+        return ""
+    head = '<h2>Subtitle languages</h2>'
+    marker = c.marker("bazarr-languages")
+    if view.problem:
+        return f'{head}<div class="note">{_esc(view.problem)}</div>{marker}'
+    action = _u("/admin/bazarr/languages")
+    rows = []
+    for code, name in view.enabled:
+        if code in view.chosen:
+            control = '<span class="note">In use by a User</span>'
+        else:
+            control = (
+                f'<form method="POST" action="{action}">{c.csrf}'
+                f'<input type="hidden" name="action" value="disable">'
+                f'<input type="hidden" name="code" value="{_esc(code)}">'
+                f'<button type="submit" class="secondary" '
+                f'aria-label="Disable {_esc(name)}">Disable</button></form>')
+        rows.append(f'<li><span class="lang-name">{_esc(name)} '
+                    f'<span class="note">{_esc(code)}</span></span>'
+                    f'{control}</li>')
+    listing = (f'<ul class="lang-list">{"".join(rows)}</ul>' if rows else
+               '<div class="note">Bazarr has no language enabled.</div>')
+    options = "".join(f'<option value="{_esc(code)}">{_esc(name)}</option>'
+                      for code, name in view.available)
+    if options:
+        add = (f'<form class="lang-add" method="POST" action="{action}">'
+               f'{c.csrf}<input type="hidden" name="action" value="add">'
+               f'<select name="code" aria-label="Language to enable">'
+               f'{options}</select><button type="submit">Add</button>'
+               f'{marker}</form>')
+    else:
+        add = (f'<div class="note">Every language Bazarr knows is enabled.'
+               f'</div>{marker}')
+    return (f'{head}<div class="note">The languages Users can pick on their '
+            f"Subtitles card. A language added here shows on every User's "
+            f'card on their next tap. A language a User chose cannot be '
+            f'disabled.</div>{listing}{add}')
+
+
 def _form_bazarr(c: _Ctx) -> str:
     s, v = c.s, c.v
     return f"""
@@ -1629,6 +1702,7 @@ def _form_bazarr(c: _Ctx) -> str:
     <span class="test-detail" data-detail="bazarr"></span>
   </div>
 </form>
+{_languages_section(c)}
 """
 
 
@@ -1859,6 +1933,7 @@ def _topic_page(
     marker_target: str = "",
     csrf_token: str = "",
     form=None,
+    languages: Optional["_LanguagesView"] = None,
 ) -> str:
     """One topic's page: a Back link, the heading, a lede and the form card.
     The saved or error marker sits beside the Save button of marker_target
@@ -1876,7 +1951,8 @@ def _topic_page(
             return f'<span class="saved-marker ok">✓ {_esc(message)}</span>'
         return ""
 
-    card = _FORMS[topic](_Ctx(s, _Vals(s, form), csrf, marker, webhook_url))
+    card = _FORMS[topic](_Ctx(s, _Vals(s, form), csrf, marker, webhook_url,
+                                  languages))
     return _page(t.title, f"""
 <a class="back" href="{_u('/admin')}">&larr; Back to Settings</a>
 <h1>{_esc(t.title)}</h1>
@@ -2402,6 +2478,7 @@ def _topic_response(
     marker_target: str = "",
     csrf_token: Optional[str] = None,
     headers: Optional[dict] = None,
+    languages: Optional["_LanguagesView"] = None,
 ) -> web.Response:
     """Render one topic page. form is the posted form after a failed save, so
     the page keeps what the Admin typed."""
@@ -2410,9 +2487,19 @@ def _topic_response(
         text=_topic_page(
             topic, s, message=message, error=error,
             webhook_url=_webhook_url_from_request(request),
-            marker_target=marker_target, form=form,
+            marker_target=marker_target, form=form, languages=languages,
             csrf_token=csrf_token or csrf_for_request(request)),
         content_type="text/html", status=status, headers=headers)
+
+
+async def _topic_error_async(request: web.Request, topic: str, error: str,
+                             form=None, status: int = 400,
+                             marker_target: str = "") -> web.Response:
+    """_topic_error for a page whose render reads something first."""
+    return _topic_response(
+        request, topic, error=error, form=form, status=status,
+        marker_target=marker_target,
+        languages=await _languages_for(request, topic))
 
 
 def _topic_error(request: web.Request, topic: str, error: str, form=None,
@@ -2438,7 +2525,8 @@ async def admin_get(request: web.Request) -> web.Response:
 def _make_topic_get(topic: str):
     async def topic_get(request: web.Request) -> web.Response:
         csrf = csrf_for_request(request)
-        resp = _topic_response(request, topic, csrf_token=csrf)
+        resp = _topic_response(request, topic, csrf_token=csrf,
+                               languages=await _languages_for(request, topic))
         attach_csrf_cookie(resp, csrf, secure=request_is_secure(request))
         return resp
     return topic_get
@@ -2508,7 +2596,8 @@ async def _save_and_render(
                 err = f"{err} {reload_err}" if err else reload_err
     csrf = csrf_for_request(request)
     resp = _topic_response(request, topic, message=msg, error=err,
-                           csrf_token=csrf)
+                           csrf_token=csrf,
+                           languages=await _languages_for(request, topic))
     attach_csrf_cookie(resp, csrf, secure=request_is_secure(request))
     return resp
 
@@ -2708,17 +2797,147 @@ async def bazarr_post(request: web.Request) -> web.Response:
     url = (form.get("bazarr_url") or "").strip()
     url_err = validate_public_url(url) if url else None
     if url_err:
-        return _topic_error(request, "bazarr", f"Bazarr URL: {url_err}", form)
+        return await _topic_error_async(
+            request, "bazarr", f"Bazarr URL: {url_err}", form)
     searches, err = _whole_number(form, s, "bazarr_searches_per_pass",
                                   "Searches per pass", 1, BAZARR_SEARCHES_MAX)
     if err:
-        return _topic_error(request, "bazarr", err, form)
+        return await _topic_error_async(request, "bazarr", err, form)
     s.bazarr_url = url
     s.bazarr_api_key = _form_secret(
         form, "bazarr_api_key", s.bazarr_api_key, clearable=True)
     s.bazarr_fetch_subtitles = form.get("bazarr_fetch_subtitles") is not None
     s.bazarr_searches_per_pass = searches
     return await _save_and_render(request, topic="bazarr", test_key="bazarr")
+
+
+# The longest the Bazarr page waits on one read or write of Bazarr's languages.
+BAZARR_LANGUAGES_DEADLINE_S = 8.0
+
+
+def _bazarr_client(s: Settings):
+    """A client for the saved Bazarr connection, or None when it is not set
+    up."""
+    return (BazarrClient(s.bazarr_url, s.bazarr_api_key)
+            if s.bazarr_url and s.bazarr_api_key else None)
+
+
+def _language_pairs(rows, enabled: bool) -> list:
+    """[(code2, name)] of the rows with this `enabled` state and a valid
+    two-letter code2, sorted by name."""
+    out = []
+    for row in rows:
+        if not isinstance(row, dict) or bool(row.get("enabled")) != enabled:
+            continue
+        code = row.get("code2")
+        if isinstance(code, str) and re.fullmatch("[a-z]{2}", code):
+            out.append((code, str(row.get("name") or code)))
+    return sorted(out, key=lambda item: item[1].lower())
+
+
+async def _read_languages(client) -> list:
+    return await asyncio.wait_for(
+        client.get_languages(), BAZARR_LANGUAGES_DEADLINE_S)
+
+
+async def _languages_for(request: web.Request, topic: str):
+    """What the Bazarr page's Subtitle languages section shows (None for any
+    other page). A Bazarr that is not set up or does not answer gives a
+    `problem` line, never an error: the rest of the page still works."""
+    if topic != "bazarr":
+        return None
+    s = request.app["settings_store"].settings
+    client = _bazarr_client(s)
+    if client is None:
+        return _LanguagesView(problem="Connect Bazarr above to manage its "
+                                      "subtitle languages here.")
+    try:
+        rows = await _read_languages(client)
+    except Exception as exc:
+        logger.info("Bazarr languages: could not read (%s)",
+                    type(exc).__name__)
+        return _LanguagesView(
+            problem="Could not read Bazarr's languages: "
+                    + ("it did not answer in time."
+                       if isinstance(exc, asyncio.TimeoutError)
+                       else user_friendly_message(exc, admin=True)))
+    finally:
+        await client.close()
+    return _LanguagesView(enabled=_language_pairs(rows, True),
+                          available=_language_pairs(rows, False),
+                          chosen=frozenset(await _chosen_languages()))
+
+
+async def bazarr_languages_post(request: web.Request) -> web.Response:
+    """Enable a language Bazarr knows, or disable one no User chose. Bazarr's
+    save replaces its whole enabled list, so the list is read fresh, changed
+    by this one code and sent whole; no other Bazarr setting is sent."""
+    form = await request.post()
+    csrf_resp = _csrf_check_or_403(request, form)
+    if csrf_resp is not None:
+        return csrf_resp
+    target = "bazarr-languages"
+
+    async def refuse(text: str, status: int = 400) -> web.Response:
+        return await _topic_error_async(request, "bazarr", text,
+                                        status=status, marker_target=target)
+
+    s = request.app["settings_store"].settings
+    client = _bazarr_client(s)
+    if client is None:
+        return await refuse("Connect Bazarr first.")
+    action, code = form.get("action"), form.get("code")
+    try:
+        try:
+            rows = await _read_languages(client)
+        except Exception as exc:
+            return await refuse("Could not read Bazarr's languages: "
+                                + user_friendly_message(exc, admin=True), 502)
+        enabled = dict(_language_pairs(rows, True))
+        available = dict(_language_pairs(rows, False))
+        if action == "add":
+            if code not in available:
+                return await refuse("Bazarr has no such language to enable.")
+            wanted, name, verb = [*enabled, code], available[code], "Enabled"
+        elif action == "disable":
+            if code not in enabled:
+                return await refuse("That language is not enabled.")
+            try:
+                store = _warning_user_store
+                chosen = (await store.list_chosen_subtitle_languages()
+                          if store else [])
+            except Exception:
+                return await refuse("Could not check which languages Users "
+                                    "chose, so nothing was disabled.", 503)
+            if code in chosen:
+                return await refuse(f"{enabled[code]} is chosen by a User, "
+                                    "so it stays enabled.")
+            wanted = [c for c in enabled if c != code]
+            if not wanted:
+                return await refuse("Bazarr needs at least one enabled "
+                                    "language.")
+            name, verb = enabled[code], "Disabled"
+        else:
+            return await refuse("Unknown action.")
+        try:
+            await asyncio.wait_for(client.set_enabled_languages(wanted),
+                                   BAZARR_LANGUAGES_DEADLINE_S)
+        except Exception as exc:
+            return await refuse(
+                "Bazarr did not accept the change: "
+                + ("it did not answer in time; check before trying again."
+                   if isinstance(exc, asyncio.TimeoutError)
+                   else user_friendly_message(exc, admin=True)), 502)
+    finally:
+        await client.close()
+    audit("bazarr_language_" + action, user=_current_user(request) or "-",
+          ip=client_ip(request), code=code)
+    csrf = csrf_for_request(request)
+    resp = _topic_response(
+        request, "bazarr", message=f"{verb} {name}.", marker_target=target,
+        csrf_token=csrf, languages=await _languages_for(request, "bazarr"))
+    attach_csrf_cookie(resp, csrf, secure=request_is_secure(request))
+    return resp
 
 
 async def autofix_post(request: web.Request) -> web.Response:
@@ -3947,6 +4166,7 @@ def attach_webui(
     app.router.add_post("/admin/radarr", radarr_post)
     app.router.add_post("/admin/sonarr", sonarr_post)
     app.router.add_post("/admin/bazarr", bazarr_post)
+    app.router.add_post("/admin/bazarr/languages", bazarr_languages_post)
     app.router.add_post("/admin/autofix", autofix_post)
     app.router.add_post("/admin/tickets", tickets_post)
     app.router.add_post("/admin/sabnzbd", sabnzbd_post)

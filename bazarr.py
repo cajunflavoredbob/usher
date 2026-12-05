@@ -14,7 +14,13 @@ subtitle blacklist (`blacklist_*_subtitle`), which deletes the subtitle file,
 records it as blacklisted and then runs Bazarr's own search for the title's
 missing languages before it answers; the subtitle delete (`delete_*_subtitle`);
 and the sync start (`start_subtitle_sync`), which queues a job and answers 204
-at once. It never writes Bazarr's settings or language profiles.
+at once.
+
+The one write to Bazarr's settings is `set_enabled_languages`, called only from
+the Admin panel, never from a User's tap. Bazarr's save replaces its whole list
+of enabled languages with the one sent (read from `post` in
+bazarr/api/system/settings.py, commit bfe4593), so the client sends the full
+list and no other settings field. It never writes Bazarr's language profiles.
 """
 from __future__ import annotations
 
@@ -146,6 +152,22 @@ class BazarrClient:
         """GET /system/languages (a bare list): name, code2, code3 and
         `enabled` for every language Bazarr knows."""
         return await self._get("/system/languages", "languages", expect=list)
+
+    async def set_enabled_languages(self, codes: list[str]) -> None:
+        """POST /system/settings with only the `languages-enabled` form field,
+        one value for each code2 in `codes`. Bazarr's save switches off every
+        language and then switches on the ones sent, so `codes` is the whole
+        list that should end up enabled, and an empty list is refused here
+        because Bazarr ignores it. No other settings field is sent, so Bazarr
+        leaves its other settings and its language profiles as they are. The
+        list is absolute, so a retry after a failed attempt is safe."""
+        if not codes:
+            raise ValueError("at least one language must stay enabled")
+        for code in codes:
+            _check_language(code)
+        await execute(self._client, "POST", "/system/settings",
+                      service=_SERVICE, idempotent=True,
+                      data={"languages-enabled": list(codes)})
 
     async def get_providers(self) -> list[dict]:
         """GET /providers: one row for each provider switched on in Bazarr,

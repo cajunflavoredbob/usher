@@ -487,3 +487,32 @@ async def test_a_subtitles_read_carries_each_ones_size_and_row_id():
     info = row.subtitles[0]
     assert (info.path, info.file_size, info.sub_id) == ("/m/a.srt", 123, 9)
     await client.close()
+
+
+async def test_enabling_languages_posts_only_the_enabled_languages_field():
+    seen = []
+    client = _client({"/api/system/settings": _capture(seen, 204)})
+    await client.set_enabled_languages(["en", "fr"])
+    assert [(r.method, r.url.path) for r in seen] == [
+        ("POST", "/api/system/settings")]
+    body = seen[0].content.decode()
+    assert body == "languages-enabled=en&languages-enabled=fr"
+    assert dict(seen[0].url.params) == {}
+    await client.close()
+
+
+async def test_an_empty_enabled_list_is_refused_before_any_call():
+    seen = []
+    client = _client({"/api/system/settings": _capture(seen, 204)})
+    with pytest.raises(ValueError):
+        await client.set_enabled_languages([])
+    assert seen == []
+    await client.close()
+
+
+async def test_a_refused_settings_write_raises_with_the_status():
+    client = _client({"/api/system/settings":
+                      lambda request: httpx.Response(406, text="bad")})
+    with pytest.raises(PermanentAPIError):
+        await client.set_enabled_languages(["en"])
+    await client.close()
