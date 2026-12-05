@@ -213,8 +213,9 @@ async def render_subscriptions_again(update: Update,
 
 
 async def subscription_del(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """❌ n on the Subscriptions list for a title that has only an
-    availability row (a movie): remove that row, then re-render."""
+    """❌ n on the Subscriptions list for a title with an availability row
+    and no Follow (a movie, or an old show row): remove that row, then
+    re-render."""
     q = update.callback_query
     await q.answer()
     try:
