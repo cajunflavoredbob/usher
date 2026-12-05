@@ -1,6 +1,6 @@
 """Tests for Account, Notifications: the menu, the one Subscriptions list with
-its Automatic subscriptions switch, and the Digest and Coming soon
-placeholders (#130)."""
+its Automatic subscriptions switch, and the Digest page with its per-user
+switch (#130)."""
 from __future__ import annotations
 
 import re
@@ -14,11 +14,11 @@ from telegram.ext import ConversationHandler
 from bot import hub
 from bot import link_flow  # registers the Account Hub
 from bot.callback_prefixes import (FOLLOW_REMOVE, NOTICE_TOGGLE, NOTIFY_DIGEST,
-                                   NOTIFY_SOON, NOTIFY_SUBS,
+                                   NOTIFY_SUBS,
                                    REQUESTS_FOLLOWS, REQUESTS_SUBSCRIPTIONS,
                                    SUBSCRIPTION_DEL)
 from bot.notifications import (NOTIFICATIONS_HUB, account_notices, notice_toggle,
-                               notify_digest, notify_soon)
+                               notify_digest)
 from bot.subscriptions import (cmd_subscriptions, subscription_del,
                                subscriptions_hub)
 from bot.follows import follow_remove
@@ -43,13 +43,12 @@ async def _link(store, telegram_id=USER):
         plex_username=f"p{telegram_id}")
 
 
-def _ctx(store, *, digest=True, soon=True, subs_dm=True, pings=True,
-         watch_stats=True):
+def _ctx(store, *, digest=True, subs_dm=True, pings=True, watch_stats=True):
     ctx = make_ctx(admin_id=ADMIN_ID)
     ctx.args = []
     ctx.bot_data["store"] = store
     cfg = ctx.bot_data["settings_store"].settings
-    cfg.digest_enabled, cfg.coming_soon_enabled = digest, soon
+    cfg.digest_enabled = digest
     cfg.tg_notify_subscriptions, cfg.tg_notify_follows = subs_dm, pings
     ctx.bot_data["tautulli"] = AsyncMock() if watch_stats else None
     return ctx
@@ -75,18 +74,18 @@ async def _open_menu(ctx):
 
 # --- the menu --------------------------------------------------------------
 
-async def test_menu_shows_subscriptions_digest_and_coming_soon(fresh_store):
+async def test_menu_shows_subscriptions_and_digest_and_no_coming_soon(fresh_store):
     await _link(fresh_store)
     text, buttons = await _open_menu(_ctx(fresh_store))
     assert text.startswith("🔔 <b>Notifications</b>")
     assert buttons == [
         ("🔔 Subscriptions", NOTIFY_SUBS), ("📰 Digest", NOTIFY_DIGEST),
-        ("⏳ Coming soon", NOTIFY_SOON), BACK_TO_ACCOUNT]
+        BACK_TO_ACCOUNT]
+    assert "Coming soon" not in text
 
 
 @pytest.mark.parametrize("kwargs,gone", [
     ({"digest": False}, NOTIFY_DIGEST),
-    ({"soon": False}, NOTIFY_SOON),
     ({"subs_dm": False, "pings": False}, NOTIFY_SUBS),
 ])
 async def test_menu_hides_what_the_server_has_off(fresh_store, kwargs, gone):
@@ -94,7 +93,7 @@ async def test_menu_hides_what_the_server_has_off(fresh_store, kwargs, gone):
     text, buttons = await _open_menu(_ctx(fresh_store, **kwargs))
     callbacks = [c for _, c in buttons]
     assert gone not in callbacks
-    assert len(callbacks) == 3  # two entries and the back button
+    assert len(callbacks) == 2  # one entry and the back button
     assert "off on this server" not in text
 
 
@@ -116,7 +115,7 @@ async def test_menu_keeps_subscriptions_while_either_message_class_is_on(fresh_s
 async def test_menu_says_there_is_nothing_to_set_when_everything_is_off(fresh_store):
     await _link(fresh_store)
     text, buttons = await _open_menu(_ctx(
-        fresh_store, digest=False, soon=False, subs_dm=False, pings=False))
+        fresh_store, digest=False, subs_dm=False, pings=False))
     assert "There is nothing to set right now." in text
     assert buttons == [BACK_TO_ACCOUNT]
 
@@ -179,7 +178,7 @@ async def test_removing_a_movie_row_keeps_the_page_with_its_switch(fresh_store):
     upd = _from_menu(make_update(callback_data=del_cb, user_id=USER))
     await subscription_del(upd, ctx)
     shown = _flat(upd.callback_query.edits[-1]["reply_markup"])
-    assert (f"➕ Automatic subscriptions: on", f"{NOTICE_TOGGLE}:auto") in shown
+    assert ("➕ Automatic subscriptions: on", f"{NOTICE_TOGGLE}:auto") in shown
     assert shown[-1] == BACK_TO_MENU
     assert len(await fresh_store.list_subscriptions(USER)) == 1
 
@@ -198,6 +197,37 @@ async def test_an_empty_subscriptions_page_still_has_the_switch_and_back(fresh_s
     _, text, buttons = await _page(_ctx(fresh_store))
     assert text.startswith("You have no Subscriptions.")
     assert buttons == [
+        ("➕ Automatic subscriptions: on", f"{NOTICE_TOGGLE}:auto"),
+        BACK_TO_MENU]
+
+
+async def test_removing_the_last_row_keeps_the_switch_and_back_buttons(fresh_store):
+    await _link(fresh_store)
+    await fresh_store.add_subscription(USER, "movie", 550, "Fight Club (1999)")
+    ctx = _ctx(fresh_store)
+    _, _, buttons = await _page(ctx)
+    del_cb = next(c for _, c in buttons if c.startswith(SUBSCRIPTION_DEL))
+    upd = _from_menu(make_update(callback_data=del_cb, user_id=USER))
+    await subscription_del(upd, ctx)
+    edit = upd.callback_query.edits[-1]
+    assert edit["text"].startswith("You have no Subscriptions.")
+    assert _flat(edit["reply_markup"]) == [
+        ("➕ Automatic subscriptions: on", f"{NOTICE_TOGGLE}:auto"),
+        BACK_TO_MENU]
+
+
+async def test_removal_from_a_card_without_the_back_button_still_shows_the_page(
+        fresh_store):
+    await _link(fresh_store)
+    await fresh_store.add_subscription(USER, "movie", 550, "Fight Club (1999)")
+    await fresh_store.add_subscription(USER, "movie", 680, "Pulp Fiction (1994)")
+    ctx = _ctx(fresh_store)
+    _, _, buttons = await _page(ctx)
+    del_cb = next(c for _, c in buttons if c.startswith(SUBSCRIPTION_DEL))
+    upd = make_update(callback_data=del_cb, user_id=USER)  # an old typed list
+    await subscription_del(upd, ctx)
+    shown = _flat(upd.callback_query.edits[-1]["reply_markup"])
+    assert shown[-2:] == [
         ("➕ Automatic subscriptions: on", f"{NOTICE_TOGGLE}:auto"),
         BACK_TO_MENU]
 
@@ -244,15 +274,6 @@ async def test_an_unlinked_user_cannot_flip_the_switch(fresh_store):
     assert upd.callback_query.edits[-1]["text"] == "Link your Plex account first."
 
 
-async def test_an_old_digest_switch_tap_opens_the_menu(fresh_store):
-    await _link(fresh_store)
-    upd = make_update(callback_data=f"{NOTICE_TOGGLE}:digest", user_id=USER)
-    await notice_toggle(upd, _ctx(fresh_store))
-    assert upd.callback_query.edits[-1]["text"].startswith(
-        "🔔 <b>Notifications</b>")
-    assert (await fresh_store.get_prefs(USER))["digest"] is False
-
-
 async def test_the_page_without_the_set_up_service_says_so_with_back_to_menu(fresh_store):
     await _link(fresh_store)
     ctx = _ctx(fresh_store)
@@ -281,7 +302,7 @@ async def test_the_subscriptions_button_ends_other_flows(fresh_store):
 
 # --- typed commands and old buttons -------------------------------------------
 
-async def test_typed_subscriptions_lists_the_same_merged_list_without_a_back_row(
+async def test_typed_subscriptions_shows_the_same_page_with_switch_and_back(
         fresh_store):
     await _link(fresh_store)
     await fresh_store.add_subscription(USER, "tv", 1396, "Breaking Bad (2008)")
@@ -291,9 +312,36 @@ async def test_typed_subscriptions_lists_the_same_merged_list_without_a_back_row
     await cmd_subscriptions(typed, ctx)
     reply = typed.effective_message.reply_calls[-1]
     assert reply["text"].count("Breaking Bad") == 1
-    assert hub.HUB_OPEN not in " ".join(c for _, c in _flat(reply["reply_markup"]))
-    _, page_text, _ = await _page(ctx)
+    _, page_text, page_buttons = await _page(ctx)
     assert reply["text"] == page_text
+    assert _flat(reply["reply_markup"]) == page_buttons
+    assert page_buttons[-2:] == [
+        ("➕ Automatic subscriptions: on", f"{NOTICE_TOGGLE}:auto"),
+        BACK_TO_MENU]
+
+
+async def test_typed_empty_subscriptions_keeps_the_switch_and_back(fresh_store):
+    await _link(fresh_store)
+    typed = make_update(text="/subscriptions", user_id=USER)
+    await cmd_subscriptions(typed, _ctx(fresh_store))
+    reply = typed.effective_message.reply_calls[-1]
+    assert reply["text"].startswith("You have no Subscriptions.")
+    assert _flat(reply["reply_markup"]) == [
+        ("➕ Automatic subscriptions: on", f"{NOTICE_TOGGLE}:auto"),
+        BACK_TO_MENU]
+
+
+@pytest.mark.parametrize("data", [REQUESTS_SUBSCRIPTIONS, REQUESTS_FOLLOWS])
+async def test_old_requests_hub_buttons_open_the_full_page(fresh_store, data):
+    await _link(fresh_store)
+    await fresh_store.add_subscription(USER, "movie", 550, "Fight Club (1999)")
+    ctx = _ctx(fresh_store)
+    _, text, buttons = await _page(ctx, data=data)
+    _, page_text, page_buttons = await _page(ctx)
+    assert (text, buttons) == (page_text, page_buttons)
+    assert buttons[-2:] == [
+        ("➕ Automatic subscriptions: on", f"{NOTICE_TOGGLE}:auto"),
+        BACK_TO_MENU]
 
 
 def test_follows_typed_opens_the_same_handler_as_subscriptions():
@@ -303,49 +351,67 @@ def test_follows_typed_opens_the_same_handler_as_subscriptions():
                          + r'", cmd_subscriptions\)', src), command
 
 
-def test_every_route_to_the_subscriptions_page_is_registered():
+def test_every_route_to_the_subscriptions_page_is_one_registration():
     src = Path("bot/app.py").read_text(encoding="utf-8")
-    for prefix in ("NOTIFY_SUBS", "REQUESTS_SUBSCRIPTIONS", "REQUESTS_FOLLOWS"):
-        assert re.search(
-            r'CallbackQueryHandler\(subscriptions_hub,\s*pattern=fr"\^\{'
-            + prefix + r'\}\$"\)', src), prefix
+    assert len(re.findall(r"CallbackQueryHandler\(\s*subscriptions_hub", src)) == 1
+    assert re.search(
+        r'CallbackQueryHandler\(\s*subscriptions_hub,\s*pattern=fr"\^\('
+        r'\{NOTIFY_SUBS\}\|\{REQUESTS_SUBSCRIPTIONS\}\|\{REQUESTS_FOLLOWS\}'
+        r'\)\$"\)', src)
     assert REQUESTS_SUBSCRIPTIONS and REQUESTS_FOLLOWS
 
 
-# --- the placeholder pages ------------------------------------------------
+# --- the Digest page ---------------------------------------------------------
 
-@pytest.mark.parametrize("handler,data,word", [
-    (notify_digest, NOTIFY_DIGEST, "Digest"),
-    (notify_soon, NOTIFY_SOON, "Coming soon"),
-])
-async def test_placeholder_pages_open_with_back_to_the_menu(
-        fresh_store, handler, data, word):
+DIGEST_ON = ("📰 Daily digest: on", f"{NOTICE_TOGGLE}:digest")
+DIGEST_OFF = ("📰 Daily digest: off", f"{NOTICE_TOGGLE}:digest")
+
+
+async def test_digest_page_shows_the_switch_off_by_default_with_back_to_menu(
+        fresh_store):
     await _link(fresh_store)
-    upd = make_update(callback_data=data, user_id=USER)
-    await handler(upd, _ctx(fresh_store))
+    upd = make_update(callback_data=NOTIFY_DIGEST, user_id=USER)
+    await notify_digest(upd, _ctx(fresh_store))
     edit = upd.callback_query.edits[-1]
-    assert f"<b>{word}</b>" in edit["text"]
-    assert "coming soon" in edit["text"].lower()
-    assert _flat(edit["reply_markup"]) == [BACK_TO_MENU]
+    assert "<b>Digest</b>" in edit["text"]
+    assert "coming soon" not in edit["text"].lower()
+    assert _flat(edit["reply_markup"]) == [DIGEST_OFF, BACK_TO_MENU]
 
 
-@pytest.mark.parametrize("handler,data,kwargs", [
-    (notify_digest, NOTIFY_DIGEST, {"digest": False}),
-    (notify_soon, NOTIFY_SOON, {"soon": False}),
-])
-async def test_a_placeholder_the_server_has_off_opens_the_menu_instead(
-        fresh_store, handler, data, kwargs):
+async def test_the_digest_switch_flips_and_the_page_shows_the_new_state(fresh_store):
     await _link(fresh_store)
-    upd = make_update(callback_data=data, user_id=USER)
-    await handler(upd, _ctx(fresh_store, **kwargs))
-    assert upd.callback_query.edits[-1]["text"].startswith(
-        "🔔 <b>Notifications</b>")
+    ctx = _ctx(fresh_store)
+    for want, shown in ((True, DIGEST_ON), (False, DIGEST_OFF)):
+        upd = make_update(callback_data=f"{NOTICE_TOGGLE}:digest", user_id=USER)
+        await notice_toggle(upd, ctx)
+        assert (await fresh_store.get_prefs(USER))["digest"] is want
+        edit = upd.callback_query.edits[-1]
+        assert "<b>Digest</b>" in edit["text"]
+        assert _flat(edit["reply_markup"]) == [shown, BACK_TO_MENU]
 
 
-# --- settings -----------------------------------------------------------
+async def test_the_digest_switch_works_without_a_watch_stats_connection(fresh_store):
+    await _link(fresh_store)
+    upd = make_update(callback_data=f"{NOTICE_TOGGLE}:digest", user_id=USER)
+    await notice_toggle(upd, _ctx(fresh_store, watch_stats=False))
+    assert (await fresh_store.get_prefs(USER))["digest"] is True
 
-def test_coming_soon_setting_defaults_on_and_round_trips():
-    from settings import Settings
-    assert Settings.from_dict({}).coming_soon_enabled is True
-    assert Settings.from_dict(
-        {"coming_soon_enabled": False}).coming_soon_enabled is False
+
+async def test_a_digest_the_server_has_off_opens_the_menu_and_changes_nothing(
+        fresh_store):
+    await _link(fresh_store)
+    ctx = _ctx(fresh_store, digest=False)
+    for handler, data in ((notify_digest, NOTIFY_DIGEST),
+                          (notice_toggle, f"{NOTICE_TOGGLE}:digest")):
+        upd = make_update(callback_data=data, user_id=USER)
+        await handler(upd, ctx)
+        assert upd.callback_query.edits[-1]["text"].startswith(
+            "🔔 <b>Notifications</b>")
+    assert (await fresh_store.get_prefs(USER))["digest"] is False
+
+
+async def test_an_unlinked_user_cannot_flip_the_digest_switch(fresh_store):
+    upd = make_update(callback_data=f"{NOTICE_TOGGLE}:digest", user_id=5)
+    await notice_toggle(upd, _ctx(fresh_store))
+    assert (await fresh_store.get_prefs(5))["digest"] is False
+    assert upd.callback_query.edits[-1]["text"] == "Link your Plex account first."

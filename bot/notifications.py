@@ -1,16 +1,16 @@
 """The Account Hub's Notifications menu (/account, 🔔 Notifications).
 
-The menu lists Subscriptions, Digest and Coming soon, and shows only what
-this server has on. The Subscriptions page is the merged list in
-bot.subscriptions plus the Automatic subscriptions switch kept here. The
-Digest and Coming soon pages are placeholders until their own tickets fill
-them in."""
+The menu lists Subscriptions and Digest, and shows only what this server has
+on. The Subscriptions page is the merged list in bot.subscriptions plus the
+Automatic subscriptions switch kept here. The Digest page is one per-user
+on/off switch until #132 replaces it. Coming soon gets its entry when #135
+builds the page."""
 from __future__ import annotations
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
-from bot.callback_prefixes import NOTICE_TOGGLE, NOTIFY_DIGEST, NOTIFY_SOON, NOTIFY_SUBS
+from bot.callback_prefixes import NOTICE_TOGGLE, NOTIFY_DIGEST, NOTIFY_SUBS
 from bot.digest import is_linked
 from bot.hub import HubView, back_button, end_markup, register_hub, show_hub
 from bot.shared import edit_or_send, follow_pings_off, record_btn, subscription_dms_off
@@ -27,10 +27,6 @@ def subscriptions_live(bot_data) -> bool:
 def digest_live(bot_data) -> bool:
     cfg = bot_data["settings_store"].settings
     return bool(cfg.digest_enabled and cfg.tg_notify_digest)
-
-
-def coming_soon_live(bot_data) -> bool:
-    return bool(bot_data["settings_store"].settings.coming_soon_enabled)
 
 
 def auto_subscribe_live(bot_data) -> bool:
@@ -61,9 +57,6 @@ async def render_notifications(update, ctx) -> HubView:
     if digest_live(ctx.bot_data):
         buttons.append(InlineKeyboardButton("📰 Digest",
                                             callback_data=NOTIFY_DIGEST))
-    if coming_soon_live(ctx.bot_data):
-        buttons.append(InlineKeyboardButton("⏳ Coming soon",
-                                            callback_data=NOTIFY_SOON))
     if buttons:
         text = "🔔 <b>Notifications</b>\n\nPick what you want to manage."
     else:
@@ -82,43 +75,56 @@ async def account_notices(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     await show_hub(update, ctx, NOTIFICATIONS_HUB)
 
 
-async def _placeholder(update, ctx, live: bool, text: str) -> None:
-    q = update.callback_query
-    await q.answer()
+async def _show_digest_page(update, ctx) -> None:
+    """The Digest page: one per-user on/off switch and the back button."""
     uid = update.effective_user.id
-    if not live or not await is_linked(ctx, uid):
-        await show_hub(update, ctx, NOTIFICATIONS_HUB)
-        return
-    sent = await edit_or_send(q, text, reply_markup=end_markup(NOTIFICATIONS_HUB),
+    prefs = await ctx.bot_data["store"].get_prefs(uid)
+    state = "on" if prefs["digest"] else "off"
+    text = ("📰 <b>Digest</b>\n\nA daily message listing what was added to "
+            "the server the day before.")
+    markup = InlineKeyboardMarkup([
+        [InlineKeyboardButton(f"📰 Daily digest: {state}",
+                              callback_data=f"{NOTICE_TOGGLE}:digest")],
+        [back_button(NOTIFICATIONS_HUB)]])
+    sent = await edit_or_send(update.callback_query, text, reply_markup=markup,
                               parse_mode="HTML")
     record_btn(ctx.application, uid, sent)
 
 
 async def notify_digest(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Notifications menu "Digest": a placeholder page for now."""
-    await _placeholder(update, ctx, digest_live(ctx.bot_data),
-                       "📰 <b>Digest</b>\n\nThe Digest settings are coming soon.")
-
-
-async def notify_soon(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Notifications menu "Coming soon": a placeholder page for now."""
-    await _placeholder(update, ctx, coming_soon_live(ctx.bot_data),
-                       "⏳ <b>Coming soon</b>\n\nThe Coming soon settings are "
-                       "coming soon.")
+    """Notifications menu "Digest": the page with its switch. The menu opens
+    instead when the server has the Digest off or the user is not linked."""
+    await update.callback_query.answer()
+    if digest_live(ctx.bot_data) and await is_linked(
+            ctx, update.effective_user.id):
+        await _show_digest_page(update, ctx)
+    else:
+        await show_hub(update, ctx, NOTIFICATIONS_HUB)
 
 
 async def notice_toggle(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """The Automatic subscriptions switch: flip it, redraw the Subscriptions
-    page. Any other ntg tap (an old card's Digest switch) opens the menu."""
+    """A switch tap: ntg:auto (Automatic subscriptions) or ntg:digest (the
+    Digest switch, an old Notices card's too). An unlinked user, an unknown
+    switch, or a Digest the server has off opens the menu and changes
+    nothing. Otherwise the switch flips and its page is redrawn: the
+    Subscriptions page, or the Digest page. Without a watch stats connection
+    the Automatic subscriptions tap flips nothing and redraws the
+    Subscriptions page."""
     from bot.subscriptions import render_subscriptions_again
     q = update.callback_query
     await q.answer()
     uid = update.effective_user.id
-    if q.data != f"{NOTICE_TOGGLE}:auto" or not await is_linked(ctx, uid):
+    name = q.data.split(":", 1)[1]
+    if (name not in ("auto", "digest") or not await is_linked(ctx, uid)
+            or (name == "digest" and not digest_live(ctx.bot_data))):
         await show_hub(update, ctx, NOTIFICATIONS_HUB)
         return
-    if auto_subscribe_live(ctx.bot_data):
-        store = ctx.bot_data["store"]
+    store = ctx.bot_data["store"]
+    pref = "digest" if name == "digest" else "auto_follow"
+    if name == "digest" or auto_subscribe_live(ctx.bot_data):
         prefs = await store.get_prefs(uid)
-        await store.set_pref(uid, "auto_follow", not prefs["auto_follow"])
-    await render_subscriptions_again(update, ctx)
+        await store.set_pref(uid, pref, not prefs[pref])
+    if name == "digest":
+        await _show_digest_page(update, ctx)
+    else:
+        await render_subscriptions_again(update, ctx)

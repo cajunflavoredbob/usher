@@ -184,7 +184,9 @@ async def test_long_subscription_list_stays_under_telegram_limits():
     await cmd_subscriptions(upd, ctx)
     sent = upd.effective_message.reply_calls[0]
     buttons = [b for row in sent["reply_markup"].inline_keyboard for b in row]
-    assert len(buttons) == SUBSCRIPTIONS_SHOWN_MAX < 100
+    removes = [b for b in buttons if b.text.startswith("❌")]
+    assert len(removes) == SUBSCRIPTIONS_SHOWN_MAX
+    assert len(buttons) < 100  # the remove buttons plus the back row
     assert len(sent["text"]) <= 4096
     assert "Showing the first" in sent["text"]
 

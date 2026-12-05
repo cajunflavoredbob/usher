@@ -57,7 +57,6 @@ from bot.callback_prefixes import (
     DOWNLOADS_LIMIT,
     NOTICE_TOGGLE,
     NOTIFY_DIGEST,
-    NOTIFY_SOON,
     NOTIFY_SUBS,
     SUBTITLE_CODE_PATTERN,
     SUBTITLE_NONE,
@@ -170,8 +169,7 @@ from bot.subtitles import (account_subtitles, subtitle_none, subtitle_toggle,
                            subtitles_page)
 from bot.digest import (DIGEST_FIRST_DELAY_S, DIGEST_INTERVAL_S,
                         digest_info, digest_job)
-from bot.notifications import (account_notices, notice_toggle, notify_digest,
-                               notify_soon)
+from bot.notifications import account_notices, notice_toggle, notify_digest
 from bot.coming_week import coming_week_hub
 from bot.follows import follow_add, follow_del, follow_remove
 from bot.auto_follow import (AUTO_FOLLOW_FIRST_DELAY_S,
@@ -287,6 +285,10 @@ del _handler
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("usher")
+
+# The /start help names the Notifications menu once, without listing its
+# entries, since the server hides the ones it has off.
+HELP_NOTIFICATIONS = "/account holds Notifications"
 
 
 # App setup
@@ -479,8 +481,7 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             "(/link, /unlink, /issue, /requests, /trending and /subscriptions "
             "still work when typed.)\n"
             "(/mystats shows your watch stats when this server has them.)\n"
-            "Requests also holds what's coming this week; "
-            "/account holds Notifications (Subscriptions, Digest, Coming soon).",
+            f"Requests also holds what's coming this week; {HELP_NOTIFICATIONS}.",
             parse_mode="Markdown",
         )
         return
@@ -507,9 +508,8 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         "still work when typed.)",
         "(/invite, /uninvite and /status still work when typed.)",
         "(/mystats shows your watch stats when Tautulli is linked.)",
-        "Requests also holds what's coming this week; /account "
-        "holds Notifications (Subscriptions, Digest, Coming soon); /admin also holds "
-        "Now playing (via Status), Broadcast and Downloads.",
+        f"Requests also holds what's coming this week; {HELP_NOTIFICATIONS}; "
+        "/admin also holds Now playing (via Status), Broadcast and Downloads.",
     ]
     await update.effective_message.reply_text(
         "\n".join(lines), parse_mode="HTML"
@@ -673,7 +673,7 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(CallbackQueryHandler(subscription_undo,
                                          pattern=fr"^{SUBSCRIPTION_UNDO}:"))
     # Follow callbacks (detail card, availability notices, Follow pings, and
-    # the Requests Hub's Follows list).
+    # the Subscriptions page's remove button for a show).
     app.add_handler(CallbackQueryHandler(follow_add,
                                          pattern=fr"^{FOLLOW_ADD}:\d+$"))
     app.add_handler(CallbackQueryHandler(follow_del,
@@ -720,12 +720,13 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
                                          pattern=fr"^{ACCOUNT_NOTICES}$"))
     app.add_handler(CallbackQueryHandler(
         notice_toggle, pattern=fr"^{NOTICE_TOGGLE}:(digest|auto)$"))
-    app.add_handler(CallbackQueryHandler(subscriptions_hub,
-                                         pattern=fr"^{NOTIFY_SUBS}$"))
+    # The Notifications menu's Subscriptions button, and the old Requests Hub
+    # Subscriptions and Follows buttons (still in old chats): one page.
+    app.add_handler(CallbackQueryHandler(
+        subscriptions_hub,
+        pattern=fr"^({NOTIFY_SUBS}|{REQUESTS_SUBSCRIPTIONS}|{REQUESTS_FOLLOWS})$"))
     app.add_handler(CallbackQueryHandler(notify_digest,
                                          pattern=fr"^{NOTIFY_DIGEST}$"))
-    app.add_handler(CallbackQueryHandler(notify_soon,
-                                         pattern=fr"^{NOTIFY_SOON}$"))
     app.add_handler(CallbackQueryHandler(
         digest_info, pattern=fr"^{DIGEST_INFO}:(movie|tv):[0-9]+$"))
     app.add_handler(CallbackQueryHandler(account_subtitles,
@@ -743,12 +744,6 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
                                          pattern=fr"^{REQUESTS_MINE}$"))
     app.add_handler(CallbackQueryHandler(trending_hub,
                                          pattern=fr"^{REQUESTS_TRENDING}$"))
-    app.add_handler(CallbackQueryHandler(subscriptions_hub,
-                                         pattern=fr"^{REQUESTS_SUBSCRIPTIONS}$"))
-    # The old Requests Hub Subscriptions and Follows buttons (still in old
-    # chats) open the merged Subscriptions page.
-    app.add_handler(CallbackQueryHandler(subscriptions_hub,
-                                         pattern=fr"^{REQUESTS_FOLLOWS}$"))
     app.add_handler(CallbackQueryHandler(
         coming_week_hub, pattern=fr"^{REQUESTS_WEEK}(:[01]:[0-9]+)?$"))
     # Tickets Hub list button, also a detail card's "⬅️ Tickets" (Report a

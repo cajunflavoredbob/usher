@@ -1,5 +1,5 @@
 """The Requests Hub (/request with no title): New request, My requests,
-Trending and Coming this week. See ADR 0009 and the Hub entry in GLOSSARY.md.
+Trending and Coming this week, plus Request for someone for the Admin only. See ADR 0009 and the Hub entry in GLOSSARY.md.
 
 Holds only the Hub's render function and registration. Each button's handler
 lives in the module that owns its flow, and each of those modules imports

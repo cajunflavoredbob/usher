@@ -424,6 +424,8 @@ async def test_start_lists_account_and_notes_typed_commands_for_user():
     assert ("(/link, /unlink, /issue, /requests, /trending and "
             "/subscriptions still work when typed.)") in text
     assert "/link -" not in text and "/unlink -" not in text
+    assert text.count("Notifications") == 1
+    assert "Coming soon" not in text and "Digest" not in text
 
 
 async def test_start_lists_account_and_notes_typed_commands_for_admin(monkeypatch):
@@ -439,6 +441,8 @@ async def test_start_lists_account_and_notes_typed_commands_for_admin(monkeypatc
     assert ("(/link, /unlink, /issue, /requests, /trending and "
             "/subscriptions still work when typed.)") in text
     assert "/link -" not in text and "/unlink -" not in text
+    assert text.count("Notifications") == 1
+    assert "Coming soon" not in text and "Digest" not in text
 
 
 def test_hub_origin_key_listed_in_conversation_cleanup_keys():

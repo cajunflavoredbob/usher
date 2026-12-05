@@ -130,7 +130,7 @@ A Linked user's or the Admin's ask to be told about a title. For a movie, once w
 _Avoid_: Follow and Unfollow in anything a User sees, watch, availability watch, track
 
 **Notifications**:
-The menu under Account, 🔔 Notifications. It lists Subscriptions, Digest and Coming soon, hides whatever the server has off, and says there is nothing to set when it has everything off. The Subscriptions page is one list of a User's Subscriptions with a remove button each, and holds the Automatic subscriptions switch when the server has a watch stats connection.
+The menu under Account, 🔔 Notifications. It lists Subscriptions and Digest, hides whatever the server has off, and says there is nothing to set when it has everything off. The Subscriptions page is one list of a User's Subscriptions with a remove button each, and holds the Automatic subscriptions switch when the server has a watch stats connection. The Digest page holds the User's Digest on/off switch. Coming soon gets an entry once its page is built.
 _Avoid_: Notices
 
 **Digest**:
