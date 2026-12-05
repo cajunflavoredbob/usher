@@ -597,13 +597,15 @@ code { background: var(--code-bg); padding: 2px 6px; border-radius: 3px; font-si
 .req { margin-left: 8px; padding: 1px 7px; border: 1px solid var(--warning);
        border-radius: 10px; color: var(--warning); font-size: 11px;
        font-weight: 600; vertical-align: middle; }
-/* Row status: a column just before the chevron, so every row's status
-   starts at the same x. Line 1 is the dot then the word; the when line sits
-   under the word, not under the dot. Where subgrid works, each list's rows
-   share one grid and the column is as wide as that list's widest status, so
-   it hugs the chevron; elsewhere it is a fixed width. */
+/* Row status: a column just before the chevron. Each line is right-aligned
+   in it, so every row's status ends at the same x by the chevron. Line 1 is
+   the dot then the word, the dot right beside the word; the when line sits
+   under them. Where subgrid works, each list's rows share one grid and the
+   column is as wide as that list's widest status, so it hugs the chevron;
+   elsewhere it is a fixed width. */
 .row-status { flex: none; width: 216px; display: flex; flex-direction: column;
-              font-size: 14px; line-height: var(--st-line); text-align: left;
+              align-items: flex-end;
+              font-size: 14px; line-height: var(--st-line); text-align: right;
               color: var(--muted); overflow-wrap: anywhere;
               --st-line: 20px; --dot: 9px; --dot-gap: 7px; }
 @supports (grid-template-columns: subgrid) {
@@ -614,9 +616,7 @@ code { background: var(--code-bg); padding: 2px 6px; border-radius: 3px; font-si
 }
 .row-st-line { display: flex; align-items: flex-start; gap: var(--dot-gap); }
 .row-st-word { min-width: 0; }
-/* The when line starts where the word does: past the dot and its gap. */
-.row-when { color: var(--muted); font-size: 12px; line-height: 17px;
-            padding-left: calc(var(--dot) + var(--dot-gap)); }
+.row-when { color: var(--muted); font-size: 12px; line-height: 17px; }
 /* The dot is centred on the word's first line, so a word that wraps keeps
    its dot beside the first line. */
 .row-status .dot { width: var(--dot); height: var(--dot); border-radius: 50%;
