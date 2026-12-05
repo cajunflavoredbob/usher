@@ -183,7 +183,7 @@ Configuration is managed in the `/admin` web admin panel and persisted to `/data
 | `SEERR_URL` | yes | Base URL of your Seerr instance |
 | `SEERR_API_KEY` | yes | Seerr → Settings → General → API Key |
 | `SEERR_PUBLIC_URL` | no | Public/reverse-proxy URL used in links sent to users (falls back to `SEERR_URL`) |
-| `USHER_PUBLIC_URL` | no | URL the startup DM uses to point the admin back to `/admin`, and the start of the Seerr webhook URL the panel shows. It may carry a path, such as `https://example.com/usher` behind a reverse proxy's path prefix |
+| `USHER_PUBLIC_URL` | no | URL the startup DM uses to point the Admin back to `/admin`, and the start of the Seerr webhook URL the panel shows. It may carry a path, such as `https://example.com/usher` behind a reverse proxy's path prefix |
 | `RADARR_URL` / `RADARR_API_KEY` | no | Enables movie auto-fix when both set |
 | `SONARR_URL` / `SONARR_API_KEY` | no | Enables TV auto-fix when both set |
 | `ALLOWED_AUTOFIX_TELEGRAM_IDS` | no | Comma-separated Telegram IDs allowed to auto-fix. Defaults to admin only. |

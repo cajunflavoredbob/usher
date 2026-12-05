@@ -254,13 +254,15 @@ async def test_test_all_gives_a_failed_bot_its_own_banner(client, monkeypatch):
         "banners_html"]
 
 
-async def test_test_all_skips_the_bot_with_no_token(client, monkeypatch):
+async def test_test_all_skips_the_bot_with_no_token_in_the_words_of_its_row(
+        client, monkeypatch):
     seen = _get_me(monkeypatch)
     client.store.settings.telegram_bot_token = ""
     body = await (await _post(client, "/admin/test/all", {})).json()
     first = body["results"][0]
     assert (first["key"], first["ok"], first["detail"]) == (
-        "telegram", None, "Not set up.")
+        "telegram", None, "Bot token needed.")
+    assert "Bot token needed" in first["status_html"]
     assert seen == []
 
 

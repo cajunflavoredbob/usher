@@ -292,6 +292,31 @@ async def test_a_redirect_any_panel_handler_raises_leaves_as_a_relative_location
         await c.close()
 
 
+async def test_an_encoded_slash_in_the_path_is_one_segment_for_the_redirect(client):
+    """The browser sees /admin/foo%2Fbar as two segments, not three, so the
+    way back to the root counts the path as it was sent, not decoded."""
+    r = await client.get("/admin/foo%2Fbar", allow_redirects=False)
+    assert r.status == 302
+    _location_resolves_to(r, "/admin/foo%2Fbar", "/admin/login")
+
+
+async def test_an_encoded_slash_in_the_path_is_one_segment_for_the_page_root(tmp_path):
+    async def later(request):
+        return web.Response(text=webui._page("Later", ""),
+                            content_type="text/html")
+
+    c = await _client(tmp_path, _store(tmp_path, admin=True),
+                      extra_routes=[("/admin/later/{name}", later)])
+    try:
+        r = await c.get("/admin/later/foo%2Fbar", cookies=_cookies(),
+                        allow_redirects=False)
+        assert r.status == 200
+        root = _Page(await r.text()).root
+        assert urljoin(BASE + "/admin/later/foo%2Fbar", root) == BASE + "/"
+    finally:
+        await c.close()
+
+
 async def test_direct_access_still_lands_on_the_same_paths(client):
     """No proxy: the relative URLs resolve to the very paths they always
     named."""
@@ -563,7 +588,8 @@ def test_the_startup_dm_link_without_a_configured_url_names_the_port():
     assert admin_ui_url("", 8765) == "http://<host>:8765/admin"
 
 
-async def test_the_admin_ui_url_hint_says_a_path_is_allowed(client):
+async def test_the_admin_ui_url_hint_says_a_path_is_allowed_if_the_proxy_strips_it(client):
     html = await (await client.get("/admin/telegram", cookies=_cookies())).text()
     assert 'placeholder="https://usher.example.com or https://example.com/usher"' in html
-    assert "A path is allowed" in html
+    assert ("A path is allowed, for a reverse proxy that serves Usher under "
+            "that path and strips it before passing requests on.") in html

@@ -597,19 +597,31 @@ code { background: var(--code-bg); padding: 2px 6px; border-radius: 3px; font-si
 .req { margin-left: 8px; padding: 1px 7px; border: 1px solid var(--warning);
        border-radius: 10px; color: var(--warning); font-size: 11px;
        font-weight: 600; vertical-align: middle; }
-/* Row status: a fixed column just before the chevron, so every row's status
-   starts at the same x. Line 1 is the dot then the word (the dot centred on
-   that line); the when line sits under the word, not under the dot. */
+/* Row status: a column just before the chevron, so every row's status
+   starts at the same x. Line 1 is the dot then the word; the when line sits
+   under the word, not under the dot. Where subgrid works, each list's rows
+   share one grid and the column is as wide as that list's widest status, so
+   it hugs the chevron; elsewhere it is a fixed width. */
 .row-status { flex: none; width: 216px; display: flex; flex-direction: column;
-              font-size: 14px; line-height: 20px; text-align: left;
-              color: var(--muted); overflow-wrap: anywhere; }
-.row-st-line { display: flex; align-items: flex-start; gap: 7px; }
+              font-size: 14px; line-height: var(--st-line); text-align: left;
+              color: var(--muted); overflow-wrap: anywhere;
+              --st-line: 20px; --dot: 9px; --dot-gap: 7px; }
+@supports (grid-template-columns: subgrid) {
+  .list { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; }
+  .row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid;
+         column-gap: 14px; }
+  .row-status { width: auto; max-width: 216px; }
+}
+.row-st-line { display: flex; align-items: flex-start; gap: var(--dot-gap); }
 .row-st-word { min-width: 0; }
+/* The when line starts where the word does: past the dot and its gap. */
 .row-when { color: var(--muted); font-size: 12px; line-height: 17px;
-            padding-left: 16px; }
-.row-status .dot { width: 9px; height: 9px; border-radius: 50%; flex: none;
-                   box-sizing: border-box; background: currentColor;
-                   margin-top: 5.5px; }
+            padding-left: calc(var(--dot) + var(--dot-gap)); }
+/* The dot is centred on the word's first line, so a word that wraps keeps
+   its dot beside the first line. */
+.row-status .dot { width: var(--dot); height: var(--dot); border-radius: 50%;
+                   flex: none; box-sizing: border-box; background: currentColor;
+                   margin-top: calc((var(--st-line) - var(--dot)) / 2); }
 .st-plain .dot { visibility: hidden; }
 .st-set { color: var(--fg); }
 .st-notset .dot { background: none; border: 2px solid currentColor; }
@@ -728,7 +740,10 @@ input.locked { opacity: 0.5; background: var(--input-locked-bg); cursor: not-all
   form { padding: 16px; }
   .page-head { margin-bottom: 10px; }
   .topbar { gap: 10px; }
-  .row { gap: 10px; padding: 10px 12px; }
+  /* No shared column: each status ends at its chevron and leaves the name
+     the most room, as the when line it would align is hidden anyway. */
+  .list { display: block; }
+  .row { display: flex; gap: 10px; padding: 10px 12px; }
   .row-desc { display: none; }
   .row-status { flex: 0 1 auto; width: auto; max-width: 60%; min-width: 0;
                 font-size: 13px; }
@@ -1478,7 +1493,7 @@ def _form_telegram(c: _Ctx) -> str:
   <input type="text" name="admin_telegram_id" value="{_esc(v.text("admin_telegram_id", admin_tg_val))}" inputmode="numeric" pattern="[0-9]+" required data-restart-label="the Admin Telegram user ID" data-restart-loaded="{_esc(admin_tg_val)}">
   <label>Usher Admin UI URL <span class="note">optional</span></label>
   <input type="text" name="usher_public_url" value="{_esc(v.text("usher_public_url"))}" placeholder="https://usher.example.com or https://example.com/usher">
-  <div class="note">Linked in the bot's startup DM, and the start of the Seerr webhook URL. A path is allowed, for a reverse proxy that serves Usher under one.</div>
+  <div class="note">Linked in the bot's startup DM, and the start of the Seerr webhook URL. A path is allowed, for a reverse proxy that serves Usher under that path and strips it before passing requests on.</div>
 
   <div role="status" data-restart-status>
     <div class="banner-warn" data-restart-box hidden><strong>Saving restarts Usher.</strong> You changed <span data-restart-what></span>. The bot will be offline for about 10 seconds.</div>
@@ -2452,11 +2467,15 @@ async def _save_and_render(
     error: str = "",
     skip_hot_reload: bool = False,
     test_key: str = "",
+    restart_note: str = "",
 ) -> web.Response:
     """Common epilogue: persist, trigger hot reload, render the topic page.
     test_key names a connection to Test with what was just set and remember
-    the result of, in the same write."""
+    the result of, in the same write. restart_note says the save restarts
+    Usher, after the success line or the Test's failure."""
     store: SettingsStore = request.app["settings_store"]
+    if restart_note:
+        success_msg = f"{success_msg} {restart_note}"
     if test_key:
         outcome = await _test_saved(store, test_key)
         if outcome is not None:
@@ -2465,10 +2484,10 @@ async def _save_and_render(
                 success_msg = f"{success_msg} Test passed."
             else:
                 failure = f"Saved, but the Test failed: {detail}"
-                # The error replaces the success line, so what else the save
-                # did (a restart) is said here too.
-                if (rest := success_msg.removeprefix("Saved.").strip()):
-                    failure = f"{failure.rstrip('.')}. {rest}"
+                # The error replaces the success line, so the restart is
+                # said here too.
+                if restart_note:
+                    failure = f"{failure.rstrip('.')}. {restart_note}"
                 error = f"{error} {failure}" if error else failure
     if not await store.save_async():
         # A restore froze saves between the restart-pending check and now:
@@ -2555,8 +2574,8 @@ async def telegram_post(request: web.Request) -> web.Response:
     restart_needed = (token != _orig_token) or (admin_tg != _orig_admin)
     return await _save_and_render(
         request, topic="telegram",
-        success_msg=("Saved. Container restarting in ~2s to apply the new Telegram identity."
-                     if restart_needed else "Saved."),
+        restart_note=("Container restarting in ~2s to apply the new Telegram identity."
+                      if restart_needed else ""),
         # Before the write, like every connection's save: the result goes
         # into the same write, so a restart that follows already has it.
         test_key="telegram",
@@ -3692,11 +3711,12 @@ async def test_all(request: web.Request) -> web.Response:
     s = store.settings
     results = []
     for key in conn_status.CONNECTIONS:
-        ok, detail = outcomes.get(key, (None, "Not set up."))
+        st = _topic_status(key, s)
+        # One that was not tested says what its row says, so the two agree.
+        ok, detail = outcomes.get(key, (None, f"{st.text}."))
         results.append({
             "key": key, "title": TOPIC_BY_KEY[key].title, "ok": ok,
-            "detail": detail,
-            "status_html": _status_html(_topic_status(key, s)),
+            "detail": detail, "status_html": _status_html(st),
         })
     # The banners go into the overview, so they link from its path.
     with _page_root("/admin"):
@@ -3824,17 +3844,17 @@ def _relative_location(resp: web.StreamResponse, request_path: str) -> None:
 async def relative_urls_middleware(request: web.Request, handler):
     """Sets the page's relative root for every /admin request, and makes
     every redirect relative, raised or returned, here or in auth_middleware."""
-    path = request.path
-    if not path.startswith("/admin"):
+    if not request.path.startswith("/admin"):
         return await handler(request)
-    token = _panel_root.set(_root_for(path))
-    try:
-        resp = await handler(request)
-    except web.HTTPException as exc:
-        _relative_location(exc, path)
-        raise
-    finally:
-        _panel_root.reset(token)
+    # The path as sent, not decoded: the browser counts /admin/a%2Fb as two
+    # segments, and so must the way back to the root.
+    path = request.rel_url.raw_path
+    with _page_root(path):
+        try:
+            resp = await handler(request)
+        except web.HTTPException as exc:
+            _relative_location(exc, path)
+            raise
     _relative_location(resp, path)
     return resp
 
