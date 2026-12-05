@@ -1620,10 +1620,10 @@ def _form_messages(c: _Ctx) -> str:
   <h2>Time zone</h2>
   <label>Time zone <span class="note">{_esc(_zone_note(v.s.time_zone))}</span></label>
   <select name="time_zone">{_zone_options(v.text("time_zone"))}</select>
-  <div class="note">The Digest hour, the days in Coming this week, the dates on Tickets and Requests, and the times shown on this panel use this zone. A change applies right away.</div>
+  <div class="note">The Digest hour, the days in Coming this week, the dates on older Tickets and Requests, and the times shown on this panel use this zone. A change applies right away.</div>
 
   <h2>Digest and Coming soon</h2>
-  <div class="note">The Digest lists what was added to the server and goes to the Users who ticked it, at the Daily hour; Weekly and Monthly and Coming soon do not send yet. Nothing new sends nothing.</div>
+  <div class="note">The Digest lists what was added to the server and goes to the Linked Users who ticked it, at the Daily hour while the Digest and Daily switches are on; Weekly and Monthly and Coming soon do not send yet. Nothing new sends nothing.</div>
   <label class="inline-check"><input type="checkbox" name="digest_enabled"{v.checked("digest_enabled")}> Send the Digest</label>
   <label class="inline-check"><input type="checkbox" name="coming_soon_enabled"{v.checked("coming_soon_enabled")}> Send Coming soon</label>
   <div class="note">Hours are 0 to 23, in the time zone above.</div>

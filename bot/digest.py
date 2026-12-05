@@ -1,10 +1,10 @@
 """The daily Digest ("New on the server").
 
-A job wakes every few minutes; in the hour the Admin chose (in the Admin's
+A job wakes every few minutes; in the Daily hour the Admin chose (in the Admin's
 time zone) it sends each opted-in Linked user the previous day's rows
 from the new_content table (the same table the Follow pings read, filled by
 bot.new_content), grouped as movies, then shows with their new episode
-count. A day with nothing new sends nothing, and the feature switch off sends
+count. A day with nothing new sends nothing, and the Digest or Daily switch off sends
 nothing. The day is marked sent before the DMs go out, so a restart inside
 the hour never sends it twice (a crash mid-way can drop the rest of that
 day's DMs rather than repeat them). What is marked is the end of the window
@@ -160,7 +160,7 @@ def _covered_end(mark: Optional[str], now: datetime) -> Optional[datetime]:
 
 
 async def run_digest_if_due(app, now: Optional[datetime] = None) -> int:
-    """Send the Digest when the feature is on, `now` is inside the Admin's
+    """Send the Digest when the Digest and Daily switches are on, `now` is inside the Daily
     hour and the day just ended reaches past what the last Digest covered. It
     covers from the later of that day's start and the end of the last
     Digest's window, so no hours are sent twice and changing the hour skips
