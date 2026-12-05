@@ -285,14 +285,14 @@ segment, and Usher logs a startup warning saying so. Recommended setups:
   Usher logs a warning once when it sees `X-Forwarded-For` from an address
   that is not in `TRUSTED_PROXIES`; set the variable to the proxy's IP or
   CIDR to fix it.
-- **Subdomain or path prefix**: the proxy can serve Usher on its own host
-  (`https://usher.example.com`) or under a path prefix
-  (`https://example.com/usher/`). With a prefix, the proxy must strip it
+- **Subdomain or path prefix**: the proxy can serve Usher on its own host,
+  such as `https://usher.example.com`, or under a path prefix, such as
+  `https://example.com/usher/`. With a prefix, the proxy must strip it
   before passing the request on, so Usher still sees `/admin` and
   `/webhook/seerr`. The panel's links, forms, redirects and Test buttons are
   relative to the page you are on, so it works under any prefix and on direct
-  LAN access at the same time, with no setting for the prefix. Set the Usher
-  Admin UI URL (Telegram bot page) to the address the browser uses outside
+  LAN access at the same time, with no setting for the prefix. On the Telegram
+  bot page, set the Usher Admin UI URL to the address the browser uses outside
   the proxy, such as `https://example.com/usher`: the startup DM links it,
   and the Seerr page builds the webhook URL from it. Without it, the Seerr
   page builds the webhook URL from the host name in the request, without the
