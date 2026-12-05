@@ -161,6 +161,12 @@ async def test_the_messages_page_refuses_a_bad_day(client, field, bad):
     assert getattr(client.store.settings, field) == before
 
 
+async def test_the_messages_page_names_the_monthly_choices_as_the_panel_does(client):
+    r = await _post(client, "/admin/messages", {"monthly_when": "last"})
+    assert r.status == 400
+    assert "Monthly day must be Start, Middle or End." in await r.text()
+
+
 async def test_a_bad_messages_save_keeps_what_was_typed(client):
     r = await _post(client, "/admin/messages", {
         "tg_notify_issues": "on", "daily_hour": "99"})
@@ -319,7 +325,7 @@ async def test_the_overview_counts_every_alarm_including_the_stuck_one(client):
     assert "1 of 4 on" in _row(html, "alarms")
 
 
-async def test_the_overview_counts_the_user_notifications(client):
+async def test_the_overview_counts_the_messages_switches(client):
     s = client.store.settings
     html = await (await _get(client, "/admin")).text()
     assert "11 of 11 on" in _row(html, "messages")

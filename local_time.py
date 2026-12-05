@@ -1,5 +1,5 @@
 """The time zone Usher uses for the local times it shows or schedules: the
-Digest hour and day, the episode days in Coming this week, the "tested" times
+Digest schedule hours, the episode days in Coming this week, the "tested" times
 on the panel, the "Played" date on a Ticket, the date on an older Request or
 Ticket, Share Expiry dates, the backup download name and the pre-restore
 folder name.

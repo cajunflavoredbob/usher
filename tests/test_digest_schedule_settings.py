@@ -67,13 +67,43 @@ def test_the_migration_runs_once_and_a_later_off_sticks(tmp_path):
     assert (again.daily_hour, again.weekly_hour) == (7, 9)
 
 
-def test_restoring_an_old_backup_loads_without_error(tmp_path):
+def test_old_backup_fields_load_without_error():
     old = {"tg_notify_digest": True, "digest_enabled": True, "digest_hour": 5,
            "tg_notify_requester": False}
     s = Settings.from_dict(old)
     assert s.daily_hour == 5 and s.tg_notify_requester is False
     assert "tg_notify_digest" not in s.to_dict()
     assert "digest_hour" not in s.to_dict()
+
+
+def test_an_infinite_saved_number_falls_back_to_the_default():
+    s = Settings.from_dict({"digest_schedule_migrated": True,
+                            "daily_hour": float("inf"),
+                            "weekly_day": float("inf")})
+    assert (s.daily_hour, s.weekly_day) == (18, 6)
+
+
+def test_an_infinity_in_the_saved_file_does_not_make_it_corrupt(tmp_path):
+    path = tmp_path / "settings.json"
+    path.write_text('{"webhook_secret": "x", "digest_schedule_migrated": true, '
+                    '"weekly_hour": Infinity}')
+    s = SettingsStore(path).settings
+    assert s.weekly_hour == 18 and s.webhook_secret == "x"
+    assert not list(tmp_path.glob("settings.json.corrupt.*"))
+
+
+def test_a_read_only_file_does_not_stop_the_migration_from_loading(
+        tmp_path, monkeypatch, caplog):
+    path = _old_file(tmp_path, digest_enabled=False, digest_hour=7)
+
+    def refuse(self, s):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(SettingsStore, "_write", refuse)
+    with caplog.at_level("WARNING", logger="usher.settings"):
+        s = SettingsStore(path).settings
+    assert s.digest_enabled is True and s.daily_hour == 7
+    assert "Digest schedule migration" in caplog.text
 
 
 @pytest.mark.parametrize("key,bad,expect", [

@@ -125,7 +125,7 @@ async def test_an_empty_day_sends_nothing(fresh_store):
     assert _sends(ctx) == []
 
 
-async def test_the_feature_switch_off_sends_nothing(fresh_store):
+async def test_digest_or_daily_slot_off_sends_nothing(fresh_store):
     await _link(fresh_store, 1)
     await fresh_store.set_pref(1, "digest", True)
     await _seed(fresh_store)

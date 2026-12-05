@@ -134,14 +134,14 @@ The menu under Account, 🔔 Notifications. It lists Subscriptions and Digest, h
 _Avoid_: Notices
 
 **Digest**:
-A message listing the new movies and new shows added to the server since the last Digest of its frequency. New episodes or seasons of shows already on the server are left out, because Subscriptions cover them. An empty period sends nothing. The Admin sets when it goes: Digest and Coming soon share three schedule slots, Daily (an hour), Weekly (a day of the week and an hour) and Monthly (the start, middle or end of the month, meaning the 1st, the 15th or the last day, and an hour), each with its own on/off, plus an on/off for the Digest and one for Coming soon.
+A message listing the new movies and new shows added to the server since the last Digest of its slot. New episodes or seasons of shows already on the server are left out, because Subscriptions cover them. An empty period sends nothing. The Admin sets when it goes: Digest and Coming soon share three slots, Daily (an hour), Weekly (a day of the week and an hour) and Monthly (the start, middle or end of the month, meaning the 1st, the 15th or the last day, and an hour), each with its own on/off, plus an on/off for the Digest and one for Coming soon.
 _Avoid_: newsletter, summary
 
 **Time zone**:
-The Admin's chosen zone, picked on the panel's Messages to Users page, for the Digest hour, the episode days in Coming this week, the panel's tested times, the Played date and older Request or Ticket dates, Share Expiry dates and the backup names. Log times, Tautulli query dates and movie release days are not in it. When none is chosen, the container's own zone is used.
+The Admin's chosen zone, picked on the panel's Messages to Users page, for the Digest schedule hours (only the Daily hour is read today), the episode days in Coming this week, the panel's tested times, the Played date and older Request or Ticket dates, Share Expiry dates and the backup names. Log times, Tautulli query dates and movie release days are not in it. When none is chosen, the container's own zone is used.
 
 **Coming soon**:
-A message listing the titles Requested on this server that have not arrived yet, so a User can Subscribe to the ones they want. It never says who Requested a title.
+A message listing the titles Requested on this server that have not arrived yet, so a User can Subscribe to the ones they want. It never says who Requested a title. The Admin has an on/off switch for it on the panel's Messages to Users page, and it shares the Digest's Daily, Weekly and Monthly slots.
 
 ## Chat
 

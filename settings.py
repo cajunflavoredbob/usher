@@ -33,6 +33,11 @@ from fsutil import atomic_write_bytes
 
 logger = logging.getLogger("usher.settings")
 
+
+def digest_needs_migration(data: dict) -> bool:
+    """True for a saved file written before the Digest schedule settings."""
+    return not data.get("digest_schedule_migrated")
+
 PBKDF2_ITERATIONS = 600_000
 SALT_BYTES = 16
 
@@ -256,7 +261,7 @@ class Settings:
         def _threshold(key: str, default: int) -> int:
             try:
                 v = int(data.get(key) if data.get(key) is not None else default)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return default
             return v if v >= 0 else default
         def _hour(key: str, default: int) -> int:
@@ -264,7 +269,8 @@ class Settings:
             return v if v <= 23 else default
         def _flag(key: str) -> bool:
             return bool(data.get(key, True))
-        if data.get("digest_schedule_migrated"):
+        needs_migration = digest_needs_migration(data)
+        if not needs_migration:
             old_hour = 18
         else:
             # One time, for a file written before the schedule settings: the
@@ -272,15 +278,17 @@ class Settings:
             # slots. The saved file then holds the mark, so a later switch-off
             # sticks.
             old_hour = _hour("digest_hour", 18)
+        weekly_day = _threshold("weekly_day", 6)
+        if weekly_day > 6:
+            weekly_day = 6
         digest_schedule = dict(
-            digest_enabled=(_flag("digest_enabled")
-                            if data.get("digest_schedule_migrated") else True),
+            digest_enabled=(True if needs_migration
+                            else _flag("digest_enabled")),
             coming_soon_enabled=_flag("coming_soon_enabled"),
             daily_on=_flag("daily_on"),
             daily_hour=_hour("daily_hour", old_hour),
             weekly_on=_flag("weekly_on"),
-            weekly_day=(_threshold("weekly_day", 6)
-                        if _threshold("weekly_day", 6) <= 6 else 6),
+            weekly_day=weekly_day,
             weekly_hour=_hour("weekly_hour", old_hour),
             monthly_on=_flag("monthly_on"),
             monthly_when=(data.get("monthly_when")
@@ -385,7 +393,7 @@ class SettingsStore:
                 data = json.loads(self.path.read_text())
                 logger.info("Loaded settings from %s", self.path)
                 s = Settings.from_dict(data)
-                migrated = not data.get("digest_schedule_migrated")
+                migrated = digest_needs_migration(data)
             except Exception:
                 # An existing-but-unreadable file is an anomaly, not a fresh
                 # install: it usually means an unsafe shutdown truncated the
@@ -406,7 +414,13 @@ class SettingsStore:
                 if migrated:
                     # Save the mark so the one-time Digest migration never
                     # runs again and a later switch-off sticks.
-                    self._write(s)
+                    try:
+                        self._write(s)
+                    except OSError:
+                        logger.warning(
+                            "Could not save the Digest schedule migration to "
+                            "%s; carrying on with the migrated settings in "
+                            "memory.", self.path, exc_info=True)
         else:
             s = self._seed_from_env()
             self._write(s)
