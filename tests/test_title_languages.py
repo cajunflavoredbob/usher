@@ -4,6 +4,7 @@ uses, behind a real BazarrClient, so the request bodies are the real ones:
 the profile table is replaced whole by a write, as in Bazarr's source."""
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -60,6 +61,8 @@ class FakeBazarr:
         self.movies = {}
         self.requests = []
         self.down = False
+        self.hold = None     # an asyncio.Event: the first title read waits
+        self.held = False
 
     async def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -67,6 +70,18 @@ class FakeBazarr:
             raise httpx.ConnectError("down", request=request)
         path, body = request.url.path, request.content.decode()
         if request.method == "GET":
+            if (path == "/api/series" and self.hold is not None
+                    and not self.held
+                    and request.url.params.get_list("seriesid[]")):
+                # Answer with the table as it is now, but only once released:
+                # a read that a rival write has since made stale.
+                self.held = True
+                ids = request.url.params.get_list("seriesid[]")
+                stale = [{"sonarrSeriesId": i, "profileId": p}
+                         for i, p in self.series.items() if str(i) in ids]
+                await self.hold.wait()
+                return httpx.Response(200, json={"data": stale,
+                                                 "total": len(stale)})
             if path == "/api/system/languages":
                 return httpx.Response(200, json=[
                     {"name": n, "code2": c, "code3": c + "x",
@@ -211,7 +226,7 @@ def test_a_profile_with_exactly_the_wanted_plain_languages_is_reused():
     assert plan.profile_id == 5 and plan.create is None
 
 
-def test_a_profile_with_filters_or_flagged_items_is_not_reused_for_a_plain_title():
+def test_a_profile_with_filters_flagged_items_or_extra_languages_is_not_reused_for_a_plain_title():
     for other in (profile(5, "F", [item("en", 1), item("fr", 2)],
                           mustContain=["x"]),
                   profile(5, "F", [item("en", 1), item("fr", 2, forced="True")]),
@@ -254,11 +269,11 @@ async def test_a_movie_gets_the_users_language_plus_always_get_in_a_created_prof
     await rig.user(ALICE, "fr")
     rig.settings.bazarr_always_get = ["en"]
     rig.bz.movies[MOVIE_ID] = None
+    before = json.loads(json.dumps(rig.bz.profiles))
     await add_languages_for(rig.bd, "movie", MOVIE_TMDB, ALICE, now=NOW)
-    (post,) = rig.profile_posts()
+    assert len(rig.profile_posts()) == 1
     sent = rig.sent_profiles()
-    assert sent[:2] == [profile(1, "Admin English", [item("en", 1)]),
-                        rig.bz.profiles[1]]
+    assert sent[:2] == before
     assert len(sent) == 3 and langs(sent[2]) == ["en", "fr"]
     assert sent[2]["name"] == "Usher: English + French"
     assert rig.bz.movies[MOVIE_ID] == 3
@@ -273,7 +288,7 @@ async def test_an_existing_exact_profile_is_reused_and_no_profile_is_written(rig
     assert rig.bz.series[SERIES_ID] == 1
 
 
-async def test_a_title_that_already_has_a_language_keeps_it_and_no_profile_changes(rig):
+async def test_a_title_that_already_has_a_language_keeps_it_and_no_existing_profile_changes(rig):
     """A show with Spanish, then a Subscribe in French: the new profile holds
     both, and every profile sent back is the one that was read."""
     await rig.user(ALICE, "fr")
@@ -323,7 +338,7 @@ async def test_a_language_bazarr_has_not_enabled_is_not_added(rig):
     assert rig.bz.movies[MOVIE_ID] is None
 
 
-async def test_a_request_for_someone_else_adds_only_always_get(rig):
+async def test_a_title_added_for_nobody_adds_only_always_get(rig):
     rig.settings.bazarr_always_get = ["es"]
     rig.bz.movies[MOVIE_ID] = None
     await add_languages_for(rig.bd, "movie", MOVIE_TMDB, None, now=NOW)
@@ -364,7 +379,7 @@ async def test_a_title_bazarr_does_not_know_yet_is_added_once_when_it_appears(ri
     assert await rig.store.list_title_languages() == {}
 
 
-async def test_a_title_missing_from_radarr_or_sonarr_waits_too(rig):
+async def test_a_title_bazarr_does_not_list_or_with_no_tvdb_id_waits(rig):
     await rig.user(ALICE, "fr")
     await add_languages_for(rig.bd, "tv", 999, ALICE, now=NOW)
     rig.seerr.get_tv_seasons.return_value = ([], 0)
@@ -386,7 +401,7 @@ async def test_saved_languages_older_than_the_limit_are_dropped_and_logged(
     assert "dropped 1 saved languages" in caplog.text
 
 
-async def test_a_failing_bazarr_ends_the_pass_after_three_failures_and_keeps_the_rows(
+async def test_a_failing_lookup_ends_the_saved_titles_after_failures_max_failures_and_keeps_the_rows(
         rig):
     for tmdb in range(700, 706):
         await rig.store.add_title_languages("movie", tmdb, ["fr"], NOW)
@@ -476,7 +491,6 @@ async def test_changing_a_users_languages_later_touches_no_title(rig):
 # --- The entry points ------------------------------------------------------------
 
 async def _drain(bd):
-    import asyncio
     await asyncio.gather(*list(bd.get("title_language_tasks", ())))
 
 
@@ -569,7 +583,7 @@ async def test_the_card_shows_the_default_as_chosen_until_the_user_changes_it(
     assert not any(label.startswith("✅") for label in _labels(markup))
 
 
-async def test_tapping_the_default_picks_none_and_tapping_another_keeps_it(rig):
+async def test_tapping_another_language_keeps_the_default_as_a_pick_and_tapping_each_pick_leaves_none(rig):
     from bot.subtitles import subtitle_toggle
     await rig.user(ALICE)
     ctx = make_ctx(admin_id=999, link=make_link(telegram_id=ALICE))
@@ -587,3 +601,245 @@ async def test_tapping_the_default_picks_none_and_tapping_another_keeps_it(rig):
     await subtitle_toggle(make_update(callback_data="stt:fr",
                                       user_id=ALICE), ctx)
     assert await rig.store.effective_subtitle_languages(ALICE, "es") == []
+
+
+# --- Everyone's languages, the default included ------------------------------
+
+async def test_every_users_languages_count_the_default_until_they_touch_the_card(
+        rig):
+    await rig.user(ALICE)
+    await rig.user(12, "fr")
+    await rig.user(13)
+    await rig.store.begin_subtitle_choice(13, "es")
+    await rig.store.remove_subtitle_language(13, "es")
+    assert await rig.store.effective_subtitle_languages_by_user("es") == {
+        ALICE: ["es"], 12: ["fr"]}
+    assert await rig.store.effective_subtitle_languages_by_user("") == {
+        12: ["fr"]}
+    assert await rig.store.list_chosen_subtitle_languages("es") == ["es", "fr"]
+    assert await rig.store.list_chosen_subtitle_languages() == ["fr"]
+
+
+async def test_a_person_with_no_mapping_has_no_languages_even_with_a_default(
+        rig):
+    assert await rig.store.effective_subtitle_languages(99, "es") == []
+    assert await rig.store.effective_subtitle_languages_by_user("es") == {}
+
+
+async def test_the_none_button_clears_the_picks_and_ends_the_default(rig):
+    from bot.subtitles import subtitle_none
+    await rig.user(ALICE, "fr")
+    rig.settings.bazarr_default_language = "es"
+    ctx = make_ctx(admin_id=999, link=make_link(telegram_id=ALICE))
+    ctx.bot_data.update({"store": rig.store, "bazarr": rig.bz.client(),
+                         "settings_store": rig.bd["settings_store"]})
+    ctx.bot_data["store"].get = AsyncMock(
+        return_value=make_link(telegram_id=ALICE))
+    upd = make_update(callback_data="stn", user_id=ALICE)
+    await subtitle_none(upd, ctx)
+    assert await rig.store.effective_subtitle_languages(ALICE, "es") == []
+    assert await rig.store.list_subtitle_languages(ALICE) == []
+    assert not any(b.callback_data == "stn"
+                   for row in upd.callback_query.edits[-1][
+                       "reply_markup"].inline_keyboard for b in row)
+
+
+async def test_the_none_button_shows_only_while_there_is_a_pick(rig):
+    from bot.subtitles import _card
+    await rig.user(ALICE, "fr")
+    _, markup = await _card(rig.store, rig.bz.client(), ALICE, 0, "")
+    assert "🚫 None" in _labels(markup)
+    await rig.store.clear_subtitle_choice(ALICE)
+    _, markup = await _card(rig.store, rig.bz.client(), ALICE, 0, "")
+    assert "🚫 None" not in _labels(markup)
+
+
+async def test_the_ticket_reporters_languages_include_the_default(rig):
+    from bot.tickets import _reporter_subtitle_languages
+    await rig.store.link_with_plex(
+        telegram_id=ALICE, seerr_id=77, seerr_display="U", plex_token="t",
+        plex_uuid="u", plex_username="p")
+    rig.settings.bazarr_default_language = "es"
+    ctx = SimpleNamespace(bot_data=rig.bd)
+    fix = SimpleNamespace(reporter_id=77)
+    assert await _reporter_subtitle_languages(ctx, fix) == ["es"]
+
+
+# --- Racing adds ------------------------------------------------------------------
+
+async def test_two_adds_on_one_title_at_once_keep_both_languages(rig):
+    rig.bz.enabled.add("de")
+    await rig.user(ALICE, "fr")
+    await rig.user(12, "de")
+    rig.bz.profiles.append(profile(3, "Spanish", [item("es", 1)]))
+    rig.bz.series[SERIES_ID] = 3
+    rig.bz.hold = asyncio.Event()
+    first = asyncio.create_task(add_languages_for(
+        rig.bd, "tv", SHOW_TMDB, ALICE, now=NOW))
+    while not rig.bz.held:
+        await asyncio.sleep(0)
+    second = asyncio.create_task(add_languages_for(
+        rig.bd, "tv", SHOW_TMDB, 12, now=NOW))
+    await asyncio.sleep(0.05)
+    rig.bz.hold.set()
+    await asyncio.gather(first, second)
+    final = next(p for p in rig.bz.profiles
+                 if p["profileId"] == rig.bz.series[SERIES_ID])
+    assert set(langs(final)) == {"es", "fr", "de"}
+    assert await rig.store.list_title_languages() == {}
+
+
+async def test_the_fill_leaves_a_title_that_gained_a_profile_since_the_list(rig):
+    rig.settings.bazarr_always_get = ["en"]
+    rig.bz.series.update({1: None, 2: None})
+    real = rig.bd["bazarr"].list_titles_without_profile
+
+    async def list_then_a_profile_appears(kind):
+        ids = await real(kind)
+        if kind == "series":
+            rig.bz.series[1] = 2
+        return ids
+    rig.bd["bazarr"].list_titles_without_profile = list_then_a_profile_appears
+    result = await run_title_language_pass(rig.app, now=NOW)
+    assert rig.bz.series == {1: 2, 2: 1}
+    assert result.filled == 1
+
+
+# --- Reusing a profile -------------------------------------------------------------
+
+def test_two_titles_with_the_same_real_cutoff_profile_get_the_same_new_profile():
+    profiles = [profile(3, "Spanish", [item("es", 1)], cutoff=1,
+                        originalFormat=True, mustNotContain=["cam"])]
+    first = plan_profile(profiles, 3, ["fr"], NAMES)
+    assert first.create is not None
+    second = plan_profile([*profiles, first.create], 3, ["fr"], NAMES)
+    assert second.create is None
+    assert second.profile_id == first.create["profileId"]
+
+
+def test_a_profile_with_other_filters_is_not_reused_for_a_title_with_a_cutoff():
+    current = profile(3, "Spanish", [item("es", 1)], cutoff=1)
+    other = profile(4, "X", [item("es", 1), item("fr", 2)], cutoff=1,
+                    mustNotContain=["cam"])
+    assert plan_profile([current, other], 3, ["fr"], NAMES).create is not None
+
+
+# --- Pending titles take turns ---------------------------------------------------
+
+async def test_pending_titles_take_turns_so_a_long_wait_list_cannot_starve_new_ones(
+        rig):
+    for n in range(150):
+        await rig.store.add_title_languages("movie", 1000 + n, ["fr"],
+                                            NOW + n)
+    await run_title_language_pass(rig.app, now=NOW + 1000)
+    first = [c.args[0] for c in rig.radarr.get_movie_by_tmdb.await_args_list]
+    assert first == list(range(1000, 1100))
+    rig.radarr.get_movie_by_tmdb.reset_mock()
+    await run_title_language_pass(rig.app, now=NOW + 2000)
+    second = [c.args[0] for c in rig.radarr.get_movie_by_tmdb.await_args_list]
+    assert second[:50] == list(range(1100, 1150))
+    assert len(second) == 100
+
+
+async def test_failures_in_the_saved_titles_do_not_skip_the_fill(rig):
+    for tmdb in range(700, 706):
+        await rig.store.add_title_languages("movie", tmdb, ["fr"], NOW)
+    rig.radarr.get_movie_by_tmdb.side_effect = RuntimeError("down")
+    rig.settings.bazarr_always_get = ["en"]
+    rig.bz.series.update({1: None})
+    result = await run_title_language_pass(rig.app, now=NOW)
+    assert result.failed == tl.FAILURES_MAX
+    assert result.filled == 1 and rig.bz.series == {1: 1}
+
+
+async def test_the_saved_titles_stay_within_the_row_limit_and_log_what_went(
+        rig, caplog, monkeypatch):
+    monkeypatch.setattr(tl, "PENDING_ROWS_MAX", 3)
+    await rig.user(ALICE, "fr")
+    for tmdb in range(900, 905):
+        with caplog.at_level("WARNING", logger="usher"):
+            await add_languages_for(rig.bd, "movie", tmdb, ALICE, now=NOW + tmdb)
+    assert sorted(t for _, t in await rig.store.list_title_languages()) == [
+        902, 903, 904]
+    assert "were dropped to stay within 3" in caplog.text
+
+
+# --- A language Bazarr has not enabled yet -------------------------------------
+
+async def test_a_language_bazarr_has_not_enabled_waits_and_is_added_once_it_is(
+        rig, caplog):
+    await rig.user(ALICE, "de", "fr")
+    rig.bz.movies[MOVIE_ID] = None
+    with caplog.at_level("INFO", logger="usher"):
+        await add_languages_for(rig.bd, "movie", MOVIE_TMDB, ALICE, now=NOW)
+    assert langs(rig.sent_profiles()[-1]) == ["fr"]
+    assert await rig.store.list_title_languages() == {
+        ("movie", MOVIE_TMDB): {"de"}}
+    assert "not enabled in the service yet" in caplog.text
+    rig.bz.enabled.add("de")
+    result = await run_title_language_pass(rig.app, now=NOW + 60)
+    assert result.done == 1
+    assert langs(rig.bz.profiles[rig.bz.movies[MOVIE_ID] - 1]) == ["fr", "de"]
+    assert await rig.store.list_title_languages() == {}
+
+
+async def test_only_unenabled_languages_leave_the_title_waiting(rig):
+    await rig.user(ALICE, "de")
+    rig.bz.movies[MOVIE_ID] = None
+    await add_languages_for(rig.bd, "movie", MOVIE_TMDB, ALICE, now=NOW)
+    result = await run_title_language_pass(rig.app, now=NOW + 60)
+    assert result.waiting == 1 and result.done == 0
+    assert rig.bz.movies[MOVIE_ID] is None
+
+
+# --- The entry points, through the real code ---------------------------------------
+
+async def test_a_request_for_someone_else_passes_that_persons_id(monkeypatch):
+    from bot.request_flow import request_submit
+    from seerr import REQUEST_STATUS_APPROVED, CreatedRequest
+    calls = _record(monkeypatch)
+    person = {"seerr_id": 21, "name": "P", "telegram_id": 1001}
+    ctx = make_ctx(admin_id=999, user_data={
+        "rq_media": {"type": "movie", "tmdb_id": 1, "title": "M", "year": ""},
+        "rq_for": dict(person),
+        "rq_confirm_for": {"gen": 0, "version": 1, "target": dict(person)},
+        "rq_search_version": 1})
+    ctx.bot_data["bazarr"] = object()
+    ctx.bot_data["seerr"].create_request.return_value = CreatedRequest(
+        id=5, status=REQUEST_STATUS_APPROVED)
+    await request_submit(make_update(callback_data="rqgo:1", user_id=999), ctx)
+    await _drain(ctx.bot_data)
+    assert calls == [("movie", 1, 1001)]
+
+
+async def test_a_users_own_request_passes_their_id(monkeypatch):
+    from bot.request_flow import request_submit
+    from seerr import REQUEST_STATUS_APPROVED, CreatedRequest
+    calls = _record(monkeypatch)
+    ctx = make_ctx(admin_id=999, link=make_link(telegram_id=42), user_data={
+        "rq_media": {"type": "movie", "tmdb_id": 1, "title": "M", "year": ""},
+        "rq_confirm_for": {"gen": 0, "version": 1, "target": None},
+        "rq_search_version": 1})
+    ctx.bot_data["bazarr"] = object()
+    ctx.bot_data["seerr"].create_request.return_value = CreatedRequest(
+        id=5, status=REQUEST_STATUS_APPROVED)
+    await request_submit(make_update(callback_data="rqgo:1", user_id=42), ctx)
+    await _drain(ctx.bot_data)
+    assert calls == [("movie", 1, 42)]
+
+
+async def test_a_resumed_request_adds_the_languages(monkeypatch):
+    from bot.request_flow import _resume_submit_request
+    from seerr import REQUEST_STATUS_APPROVED, CreatedRequest
+    calls = _record(monkeypatch)
+    ctx = make_ctx(admin_id=999, link=make_link(telegram_id=42))
+    ctx.bot_data["conversations"] = {}
+    ctx.bot_data["bazarr"] = object()
+    ctx.bot_data["seerr"].create_request.return_value = CreatedRequest(
+        id=9, status=REQUEST_STATUS_APPROVED)
+    await _resume_submit_request(
+        make_update(text="resumed", user_id=42), ctx,
+        {"media": {"type": "movie", "tmdb_id": 550, "title": "M",
+                   "year": "2020"}, "seasons": None, "is4k": False})
+    await _drain(ctx.bot_data)
+    assert calls == [("movie", 550, 42)]

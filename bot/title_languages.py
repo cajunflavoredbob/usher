@@ -4,22 +4,30 @@ language profile in the subtitle service. It only ever adds.
 
 A title's languages live in a language profile (a bundle of languages the
 service works from). Adding means giving the title a profile that holds what
-it had plus the new languages: an existing profile with exactly those
-languages (every item plain, same filters and cutoff as the title's current
-profile), or a new one named "Usher: English + Spanish". The service replaces
-its whole profile table when one is written (see bazarr.set_language_profiles),
-so a new profile is written by reading every profile fresh, sending them all
-back unchanged plus the new one, under bazarr.settings_write_lock().
+it had plus the new languages: an existing profile with exactly the current
+profile's items plus the new plain languages (and the same cutoff,
+originalFormat, mustContain and mustNotContain), or a new one named "Usher:
+English + Spanish". The service replaces its whole profile table when one is
+written (see bazarr.set_language_profiles), so a new profile is written by
+reading every profile fresh, sending them all back unchanged plus the new one,
+under bazarr.settings_write_lock(). The same lock is held across a title's
+read of its current profile, the plan and the write of its new profile, so two
+adds on one title cannot drop each other's languages.
 
 What is asked is saved first (pending_title_languages) and then tried at once
 in the background, so a Request or Subscribe never waits on it or fails
-because of it. A title the service does not know yet stays saved; the
-Subtitle fetch job's pass tries it again every run until the service lists the
-title, then adds the languages once and forgets them. Rows older than
-PENDING_MAX_AGE_S are dropped with a log line. The same pass gives every title
-that has no profile the Always get languages (nothing when Always get is
-empty). A User changing their languages later touches none of this: titles
-already Requested or Subscribed keep what they were given."""
+because of it. A title the service does not know yet stays saved, and so does
+a language the service has not enabled; the Subtitle fetch job's pass tries
+them again every run until the service lists the title (or the Admin enables
+the language), then adds the languages once and forgets them. Pending titles
+take turns: each pass tries the least recently tried first, so a long wait
+list cannot starve newer titles. Rows older than PENDING_MAX_AGE_S are dropped
+with a log line, and the table holds at most PENDING_ROWS_MAX rows (the oldest
+go first). The same pass works through the titles that have no profile, up to
+FILL_TITLES_MAX of each kind in a pass, giving them the Always get languages
+(nothing when Always get is empty). A User changing their languages later
+touches none of this: titles already Requested or Subscribed keep what they
+were given."""
 from __future__ import annotations
 
 import asyncio
@@ -27,26 +35,26 @@ import copy
 import logging
 import time
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, NamedTuple, Optional
 
 from bazarr import settings_write_lock
-
-from bot.subtitle_fetch import CALL_DEADLINE_S, PASS_DEADLINE_S
+from const import CALL_DEADLINE_S, PASS_DEADLINE_S
 
 logger = logging.getLogger("usher")
 
-# A pending title older than this is dropped: it was never listed by the
-# service, so it is probably gone.
+# A pending title older than this is dropped: its languages were never added
+# to it, so it is probably gone.
 PENDING_MAX_AGE_S = 14 * 86400
+# Most rows the pending table holds; past it the oldest go, with a log line.
+PENDING_ROWS_MAX = 1000
 # Most pending titles one pass tries, and most profile-less titles it fills.
 PASS_TITLES_MAX = 100
 FILL_TITLES_MAX = 200
 # Titles per assignment call (the service handles each id one by one).
 FILL_CHUNK = 50
-# Failures in a row that end a pass.
+# Titles in a row whose languages could not be added (in the pending part of a
+# pass; the fill of profile-less titles is not counted) that end that part.
 FAILURES_MAX = 3
-# "Any language" cutoff in the service's profiles.
-ANY_CUTOFF = 65535
 
 
 class ProfilesUnusable(Exception):
@@ -54,20 +62,50 @@ class ProfilesUnusable(Exception):
     shape Usher knows, so nothing was written (or the result is not trusted)."""
 
 
-def _flag(value) -> str:
+def default_language(bot_data) -> str:
+    """The Admin's Default for users ("" for none, or when the settings are
+    out of reach)."""
+    try:
+        value = bot_data["settings_store"].settings.bazarr_default_language
+    except Exception:
+        return ""
+    return value if isinstance(value, str) else ""
+
+
+def _flag_text(value) -> str:
+    """A profile item's flag as lower case text: the service sends "True" and
+    "False" as strings, and a missing flag reads as "false"."""
     return str(value if value is not None else "False").strip().lower()
 
 
 def _signature(item: dict) -> tuple:
     """(language, forced, hi, audio_exclude, audio_only_include) of a profile
     item, the language lower case and each flag as lower case text."""
-    return (str(item.get("language", "")).lower(), _flag(item.get("forced")),
-            _flag(item.get("hi")), _flag(item.get("audio_exclude")),
-            _flag(item.get("audio_only_include")))
+    return (str(item.get("language", "")).lower(), _flag_text(item.get("forced")),
+            _flag_text(item.get("hi")), _flag_text(item.get("audio_exclude")),
+            _flag_text(item.get("audio_only_include")))
 
 
 def _plain(code: str) -> tuple:
     return (code.lower(), "false", "false", "false", "false")
+
+
+class _Shape(NamedTuple):
+    """What a profile must share with the one it stands in for besides its
+    items: its cutoff, originalFormat, mustContain and mustNotContain."""
+    cutoff: object
+    original_format: object
+    must_contain: list
+    must_not_contain: list
+
+
+def _shape_of(profile: Optional[dict]) -> _Shape:
+    """The _Shape of a profile (a title with no profile has the empty one)."""
+    if profile is None:
+        return _Shape(None, None, [], [])
+    return _Shape(profile.get("cutoff"), profile.get("originalFormat"),
+                  profile.get("mustContain") or [],
+                  profile.get("mustNotContain") or [])
 
 
 @dataclass
@@ -85,11 +123,12 @@ def plan_profile(profiles: list[dict], current_id: Optional[int],
     and should gain `add_codes`. Languages the current profile already holds
     as plain items are not new. The wanted profile keeps every item of the
     current one (forced and other flagged items included) and adds the new
-    languages as plain items; an existing profile with exactly those items,
-    the current profile's must-contain filters, original-format setting and
-    cutoff, and an unrestricted cutoff, is reused. Otherwise a profile is
-    created from a copy of the current one (tag cleared), under the next free
-    id. Raises ProfilesUnusable for a profile list in an unknown shape."""
+    languages as plain items. An existing profile is reused when its items
+    are exactly the current profile's items plus the new plain languages and
+    its cutoff, originalFormat, mustContain and mustNotContain equal the
+    current profile's. Otherwise a profile is created from a copy of the
+    current one (tag cleared), under the next free id. Raises
+    ProfilesUnusable for a profile list in an unknown shape."""
     for p in profiles:
         if (not isinstance(p, dict) or not isinstance(p.get("profileId"), int)
                 or isinstance(p.get("profileId"), bool)
@@ -107,21 +146,14 @@ def plan_profile(profiles: list[dict], current_id: Optional[int],
     if not new:
         return Plan(current["profileId"] if current else None)
     required = have | {_plain(c) for c in new}
-    shape = ((current.get("cutoff"), current.get("originalFormat"),
-              current.get("mustContain") or [],
-              current.get("mustNotContain") or [])
-             if current else (None, None, [], []))
-    reusable_cutoff = shape[0] in (None, ANY_CUTOFF)
-    if reusable_cutoff:
-        for p in profiles:
-            if p["profileId"] == (current or {}).get("profileId"):
-                continue
-            if ({_signature(i) for i in p["items"]} == required
-                    and len(p["items"]) == len(required)
-                    and (p.get("cutoff"), p.get("originalFormat"),
-                         p.get("mustContain") or [],
-                         p.get("mustNotContain") or []) == shape):
-                return Plan(p["profileId"])
+    shape = _shape_of(current)
+    for p in profiles:
+        if p is current:
+            continue
+        if ({_signature(i) for i in p["items"]} == required
+                and len(p["items"]) == len(required)
+                and _shape_of(p) == shape):
+            return Plan(p["profileId"])
     next_item = max([i["id"] for i in base
                      if isinstance(i.get("id"), int)] or [0]) + 1
     for offset, code in enumerate(new):
@@ -133,120 +165,138 @@ def plan_profile(profiles: list[dict], current_id: Optional[int],
         for i in base))
     create = {"profileId": max([p["profileId"] for p in profiles] or [0]) + 1,
               "name": f"Usher: {label}",
-              "cutoff": shape[0], "items": base,
-              "mustContain": list(shape[2]),
-              "mustNotContain": list(shape[3]),
-              "originalFormat": shape[1], "tag": None}
+              "cutoff": shape.cutoff, "items": base,
+              "mustContain": list(shape.must_contain),
+              "mustNotContain": list(shape.must_not_contain),
+              "originalFormat": shape.original_format, "tag": None}
     return Plan(create["profileId"], create)
 
 
 async def _call(coro):
+    """Await one call to the service (or to Radarr, Sonarr or Seerr) within
+    CALL_DEADLINE_S; raises TimeoutError past it."""
     return await asyncio.wait_for(coro, CALL_DEADLINE_S)
 
 
 async def _ensure_profile(bazarr, current_id: Optional[int],
-                          codes: list[str]) -> Optional[int]:
-    """The profile id a title that has `current_id` should have after gaining
-    `codes`, creating the profile when none fits. Only languages the service
-    has enabled are added. Returns `current_id` when there is nothing to add.
-    The profile table is read, planned and written inside the write lock, and
-    read back afterwards: the new profile must be there with the languages
-    written, and every other profile must still be there."""
-    async with settings_write_lock():
-        rows = await _call(bazarr.get_languages())
-        enabled = {r["code2"]: str(r.get("name") or r["code2"])
-                   for r in rows if isinstance(r, dict) and r.get("enabled")
-                   and isinstance(r.get("code2"), str)}
-        wanted = [c for c in codes if c in enabled]
-        if not wanted:
-            return current_id
-        profiles = await _call(bazarr.get_language_profiles())
-        plan = plan_profile(profiles, current_id, wanted, enabled)
-        if plan.create is None:
-            return plan.profile_id
-        await _call(bazarr.set_language_profiles([*profiles, plan.create]))
-        after = await _call(bazarr.get_language_profiles())
-        by_id = {p.get("profileId"): p for p in after if isinstance(p, dict)}
-        made = by_id.get(plan.create["profileId"])
-        if made is None or {_signature(i) for i in made.get("items", [])
-                            } != {_signature(i)
-                                  for i in plan.create["items"]}:
-            raise ProfilesUnusable("the new profile did not appear as written")
-        gone = [p["profileId"] for p in profiles
-                if p["profileId"] not in by_id]
-        if gone:
-            logger.error("Subtitle profiles: profile ids %s vanished while a "
-                         "profile was added", gone)
-        return plan.create["profileId"]
+                          codes: list[str]
+                          ) -> tuple[Optional[int], list[str]]:
+    """(the profile id a title that has `current_id` should have after gaining
+    `codes`, the codes the service has not enabled), creating the profile when
+    none fits. Only languages the service has enabled are added, and the ones
+    it has not are handed back so the caller keeps them for later. The profile
+    id is `current_id` when there is nothing to add. The caller holds
+    settings_write_lock(). The profile table is read and planned fresh, and
+    after a write read back: the new profile must be there with the languages
+    written; any other profile that vanished is logged."""
+    rows = await _call(bazarr.get_languages())
+    enabled = {r["code2"]: str(r.get("name") or r["code2"])
+               for r in rows if isinstance(r, dict) and r.get("enabled")
+               and isinstance(r.get("code2"), str)}
+    wanted = [c for c in codes if c in enabled]
+    skipped = [c for c in codes if c not in enabled]
+    if not wanted:
+        return current_id, skipped
+    profiles = await _call(bazarr.get_language_profiles())
+    plan = plan_profile(profiles, current_id, wanted, enabled)
+    if plan.create is None:
+        return plan.profile_id, skipped
+    await _call(bazarr.set_language_profiles([*profiles, plan.create]))
+    after = await _call(bazarr.get_language_profiles())
+    by_id = {p.get("profileId"): p for p in after if isinstance(p, dict)}
+    made = by_id.get(plan.create["profileId"])
+    if made is None or {_signature(i) for i in made.get("items", [])
+                        } != {_signature(i) for i in plan.create["items"]}:
+        raise ProfilesUnusable("the new profile did not appear as written")
+    gone = [p["profileId"] for p in profiles if p["profileId"] not in by_id]
+    if gone:
+        logger.error("Subtitle profiles: profile ids %s vanished while a "
+                     "profile was added", gone)
+    return plan.create["profileId"], skipped
 
 
 DONE = "done"
 WAIT = "wait"
 
 
-async def _apply(bd: dict, media_type: str, tmdb_id: int, codes: list[str],
-                 tvdb_hint: int = 0) -> str:
-    """Add `codes` to one title. DONE when the title now has them (or there
-    was nothing to add), WAIT when the service does not list the title yet
-    (or Radarr, Sonarr or the request system cannot say which title it is).
-    Raises on a failure of the service."""
+class _Applied(NamedTuple):
+    """`outcome`: DONE when the title now has some of the codes (or there was
+    nothing to add), WAIT when it could not be given any yet. `kept`: the
+    codes that stay saved because the service has not enabled them."""
+    outcome: str
+    kept: list[str]
+
+
+async def _apply(bd: dict[str, Any], media_type: str, tmdb_id: int, codes: list[str],
+                 tvdb_hint: int = 0) -> _Applied:
+    """Add `codes` to one title. WAIT when the service does not list the title
+    yet (or Radarr, Sonarr or the request system cannot say which title it is),
+    or when none of the codes is enabled there yet. The title's profile is
+    read, planned and written inside settings_write_lock(), so two adds on one
+    title cannot overwrite each other. Raises on a failure of the service."""
     bazarr = bd["bazarr"]
     if media_type == "movie":
         radarr = bd.get("radarr")
         if radarr is None:
-            return WAIT
+            return _Applied(WAIT, [])
         movie = await _call(radarr.get_movie_by_tmdb(tmdb_id))
         if movie is None:
-            return WAIT
-        known, current = await _call(bazarr.get_movie_profile(movie.id))
-        item_id = movie.id
+            return _Applied(WAIT, [])
+        get_profile, set_profile, item_id = (
+            bazarr.get_movie_profile, bazarr.set_movie_profile, movie.id)
     else:
         sonarr, seerr = bd.get("sonarr"), bd.get("seerr")
         if sonarr is None:
-            return WAIT
+            return _Applied(WAIT, [])
         tvdb = tvdb_hint
         if not tvdb and seerr is not None:
             tvdb = (await _call(seerr.get_tv_seasons(tmdb_id)))[1]
         if not tvdb:
-            return WAIT
+            return _Applied(WAIT, [])
         series = await _call(sonarr.get_series_by_tvdb(tvdb))
         if series is None:
-            return WAIT
-        known, current = await _call(bazarr.get_series_profile(series.id))
-        item_id = series.id
-    if not known:
-        return WAIT
-    target = await _ensure_profile(bazarr, current, codes)
-    if target is None or target == current:
-        return DONE
-    if media_type == "movie":
-        await _call(bazarr.set_movie_profile([item_id], [target]))
-    else:
-        await _call(bazarr.set_series_profile([item_id], [target]))
-    return DONE
+            return _Applied(WAIT, [])
+        get_profile, set_profile, item_id = (
+            bazarr.get_series_profile, bazarr.set_series_profile, series.id)
+    async with settings_write_lock():
+        known, current = await _call(get_profile(item_id))
+        if not known:
+            return _Applied(WAIT, [])
+        target, kept = await _ensure_profile(bazarr, current, codes)
+        if target is not None and target != current:
+            await _call(set_profile([item_id], [target]))
+    if kept:
+        logger.info("Subtitle languages: %s are not enabled in the service "
+                    "yet; keeping them for later (%s tmdb=%s)",
+                    ", ".join(kept), media_type, tmdb_id)
+    return _Applied(WAIT if len(kept) == len(codes) else DONE, kept)
 
 
-async def _try_title(bd: dict, media_type: str, tmdb_id: int,
+async def _try_title(bd: dict[str, Any], media_type: str, tmdb_id: int,
                      tvdb_hint: int = 0) -> Optional[str]:
-    """Try the languages saved for one title now. On DONE, exactly the
-    languages tried are forgotten (a language saved meanwhile stays)."""
+    """Try the languages saved for one title now. Exactly the languages added
+    are forgotten (a language saved meanwhile stays, and so does one the
+    service has not enabled yet)."""
     store = bd["store"]
     codes = sorted((await store.list_title_languages()).get(
         (media_type, tmdb_id), set()))
     if not codes:
         return None
-    outcome = await _apply(bd, media_type, tmdb_id, codes, tvdb_hint)
-    if outcome == DONE:
-        await store.clear_title_languages(media_type, tmdb_id, codes)
-    return outcome
+    applied = await _apply(bd, media_type, tmdb_id, codes, tvdb_hint)
+    if applied.outcome == DONE:
+        await store.clear_title_languages(
+            media_type, tmdb_id, [c for c in codes if c not in applied.kept])
+    return applied.outcome
 
 
-async def add_languages_for(bd: dict, media_type: str, tmdb_id: int,
+async def add_languages_for(bd: dict[str, Any], media_type: str, tmdb_id: int,
                             telegram_id: Optional[int], tvdb_id: int = 0,
                             now: Optional[float] = None) -> None:
-    """Save the languages a Request or Subscribe by `telegram_id` (None for
-    none, such as a Request for someone) adds to a title, then try them. Never
-    raises: a failure is logged and the saved languages wait for the pass."""
+    """Save the languages a Request or Subscribe adds to a title, then try
+    them: the Always get languages, plus the Subtitle languages of
+    `telegram_id` (the User who Requested or Subscribed, or the User a Request
+    was made for; None adds the Always get languages only). Never raises: a
+    failure is logged and the saved languages wait for the pass."""
     try:
         if bd.get("bazarr") is None:
             return
@@ -260,9 +310,13 @@ async def add_languages_for(bd: dict, media_type: str, tmdb_id: int,
                     codes.append(code)
         if not codes:
             return
-        await store.add_title_languages(
+        dropped = await store.add_title_languages(
             media_type, tmdb_id, codes, int(time.time() if now is None
-                                            else now))
+                                            else now), PENDING_ROWS_MAX)
+        if dropped:
+            logger.warning("Subtitle languages: %d of the oldest saved "
+                           "languages were dropped to stay within %d",
+                           dropped, PENDING_ROWS_MAX)
         await _try_title(bd, media_type, tmdb_id, tvdb_id)
     except Exception:
         logger.warning("Subtitle languages: could not add them to a title "
@@ -297,25 +351,67 @@ class PassResult:
     failed: int = 0
 
 
-async def _fill(bd: dict, bazarr, always: list[str],
-                result: PassResult) -> None:
+async def _fill(bazarr, always: list[str], result: PassResult) -> None:
     """Give titles with no profile the Always get languages (at most
-    FILL_TITLES_MAX of each kind in a pass)."""
+    FILL_TITLES_MAX of each kind in a pass). Each chunk of titles is handled
+    inside settings_write_lock(), and a title that gained a profile since the
+    list was read is left alone."""
     series = (await _call(bazarr.list_titles_without_profile("series"))
               )[:FILL_TITLES_MAX]
     movies = (await _call(bazarr.list_titles_without_profile("movies"))
               )[:FILL_TITLES_MAX]
-    if not series and not movies:
-        return
-    target = await _ensure_profile(bazarr, None, always)
-    if target is None:
-        return
-    for ids, setter in ((series, bazarr.set_series_profile),
-                        (movies, bazarr.set_movie_profile)):
+    for ids, get_profile, set_profile in (
+            (series, bazarr.get_series_profile, bazarr.set_series_profile),
+            (movies, bazarr.get_movie_profile, bazarr.set_movie_profile)):
         for i in range(0, len(ids), FILL_CHUNK):
-            chunk = ids[i:i + FILL_CHUNK]
-            await _call(setter(chunk, [target] * len(chunk)))
-            result.filled += len(chunk)
+            async with settings_write_lock():
+                target, _ = await _ensure_profile(bazarr, None, always)
+                if target is None:
+                    return
+                bare = []
+                for item_id in ids[i:i + FILL_CHUNK]:
+                    known, current = await _call(get_profile(item_id))
+                    if known and current is None:
+                        bare.append(item_id)
+                if bare:
+                    await _call(set_profile(bare, [target] * len(bare)))
+                    result.filled += len(bare)
+
+
+async def _try_pending(bd: dict[str, Any], bazarr, now: float,
+                       result: PassResult) -> bool:
+    """The pending part of a pass: try up to PASS_TITLES_MAX saved titles,
+    least recently tried first, each marked tried before it is tried so a
+    title that keeps failing goes to the back of the line. FAILURES_MAX
+    failures in a row end this part only. False when the subtitle service's
+    connection was replaced meanwhile (the whole pass then ends)."""
+    store = bd["store"]
+    failures = 0
+    pending = await store.list_title_languages()
+    for (media_type, tmdb_id) in list(pending)[:PASS_TITLES_MAX]:
+        if bd.get("bazarr") is not bazarr:
+            return False
+        await store.mark_title_languages_tried(media_type, tmdb_id, int(now))
+        try:
+            outcome = await _try_title(bd, media_type, tmdb_id)
+        except Exception:
+            failures += 1
+            result.failed += 1
+            logger.warning("Subtitle languages: a title could not be given "
+                           "its languages (%s tmdb=%s)", media_type, tmdb_id,
+                           exc_info=True)
+            if failures >= FAILURES_MAX:
+                logger.warning("Subtitle languages: %d titles in a row "
+                               "failed; ending the saved titles for this "
+                               "pass", failures)
+                return True
+            continue
+        failures = 0
+        if outcome == DONE:
+            result.done += 1
+        elif outcome == WAIT:
+            result.waiting += 1
+    return True
 
 
 async def run_title_language_pass(app, now: Optional[float] = None
@@ -336,37 +432,15 @@ async def run_title_language_pass(app, now: Optional[float] = None
                 int(now - PENDING_MAX_AGE_S))
             if result.dropped:
                 logger.info("Subtitle languages: dropped %d saved languages "
-                            "older than %d days; the service never listed "
-                            "their titles", result.dropped,
+                            "older than %d days; the languages were never "
+                            "added to their titles", result.dropped,
                             PENDING_MAX_AGE_S // 86400)
-            failures = 0
-            pending = await store.list_title_languages()
-            for (media_type, tmdb_id) in list(pending)[:PASS_TITLES_MAX]:
-                if bd.get("bazarr") is not bazarr:
-                    return result
-                try:
-                    outcome = await _try_title(bd, media_type, tmdb_id)
-                except Exception:
-                    failures += 1
-                    result.failed += 1
-                    logger.warning("Subtitle languages: a title could not be "
-                                   "given its languages (%s tmdb=%s)",
-                                   media_type, tmdb_id, exc_info=True)
-                    if failures >= FAILURES_MAX:
-                        logger.warning("Subtitle languages: %d titles in a "
-                                       "row failed; ending this pass",
-                                       failures)
-                        return result
-                    continue
-                failures = 0
-                if outcome == DONE:
-                    result.done += 1
-                elif outcome == WAIT:
-                    result.waiting += 1
+            if not await _try_pending(bd, bazarr, now, result):
+                return result
             always = list(bd["settings_store"].settings.bazarr_always_get)
             if always and bd.get("bazarr") is bazarr:
                 try:
-                    await _fill(bd, bazarr, always, result)
+                    await _fill(bazarr, always, result)
                 except Exception:
                     result.failed += 1
                     logger.warning("Subtitle languages: could not fill the "
@@ -375,7 +449,7 @@ async def run_title_language_pass(app, now: Optional[float] = None
     except TimeoutError:
         logger.warning("Subtitle languages: the pass ran past %d minutes; "
                        "ending it", PASS_DEADLINE_S // 60)
-    logger.info("Subtitle languages: %d titles done, %d waiting for the "
-                "service, %d filled, %d failed", result.done, result.waiting,
-                result.filled, result.failed)
+    logger.info("Subtitle languages: %d titles done, %d waiting, %d filled, "
+                "%d failed", result.done, result.waiting, result.filled,
+                result.failed)
     return result

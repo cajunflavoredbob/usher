@@ -116,3 +116,7 @@ ACCESS_ASK_IGNORE_DAYS: Final = 7      # no new ask this long after an Ignore
 ACCESS_ASK_KEEP_DAYS: Final = 30       # asks older than this are pruned
 ACCESS_ASK_TOKEN_TTL_S: Final = 3600   # how long the fresh Plex sign-in is
                                        # kept in memory for the Send tap
+
+# Subtitle passes (bot.subtitle_fetch, bot.title_languages, bot.subtitles)
+CALL_DEADLINE_S: Final = 30.0       # every Bazarr, Radarr, Sonarr and Seerr call
+PASS_DEADLINE_S: Final = 30 * 60    # a whole subtitle pass

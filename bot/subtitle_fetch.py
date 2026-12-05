@@ -7,7 +7,7 @@ removes it). With "Fetch subtitles for tracked titles" off the job still runs
 the language pass of bot.title_languages but starts no search.
 
 A pass:
-1. Reads each Linked user's Subtitle languages. With none, it makes no call.
+1. Reads each Linked user's Subtitle languages (their own picks, or the Admin's Default for users until they touch their card). With none, it makes no call.
 2. Builds the Tracked titles: Requests by the user in Seerr (any status),
    Follows that are not removed, and Subscriptions, whatever the notice
    settings. Per title it keeps the union of the languages wanted by every
@@ -52,6 +52,8 @@ from dataclasses import dataclass
 from typing import Optional
 
 from bazarr import TitleNotSearchableError
+from bot.title_languages import default_language, run_title_language_pass
+from const import CALL_DEADLINE_S, PASS_DEADLINE_S
 from http_util import AmbiguousWriteError, APIError, TransientAPIError
 
 logger = logging.getLogger("usher")
@@ -60,8 +62,6 @@ SUBTITLE_FETCH_INTERVAL_S = 6 * 3600
 SUBTITLE_FETCH_FIRST_DELAY_S = 180
 JOB_NAME = "subtitle_fetch"
 
-CALL_DEADLINE_S = 30.0       # every Bazarr, Radarr, Sonarr and Seerr call
-PASS_DEADLINE_S = 30 * 60    # the whole pass
 # Wait after the 1st, 2nd and 3rd search of one file and language; after the
 # 4th there is no retry.
 RETRY_AFTER_S = (1 * 86400, 3 * 86400, 7 * 86400)
@@ -427,7 +427,8 @@ async def run_subtitle_fetch(app, now: Optional[float] = None) -> PassResult:
     if bazarr is None or not settings.bazarr_fetch_subtitles:
         return result
     store = bd["store"]
-    by_user = await store.list_subtitle_languages_by_user()
+    by_user = await store.effective_subtitle_languages_by_user(
+        default_language(bd))
     if not by_user:
         return result
     cap = max(1, int(settings.bazarr_searches_per_pass))
@@ -500,7 +501,6 @@ async def run_subtitle_fetch(app, now: Optional[float] = None) -> PassResult:
 async def subtitle_fetch_job(ctx) -> None:
     # The language pass runs first, so titles have their profiles before the
     # fetch looks at them. It runs whether or not the fetch switch is on.
-    from bot.title_languages import run_title_language_pass
     try:
         await run_title_language_pass(ctx.application)
     except Exception:

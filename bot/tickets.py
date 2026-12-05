@@ -73,6 +73,7 @@ from bot.subtitle_fix import (CHOICE_NONE, CHOICE_SYNC, CHOICE_WRONG,
                               language_options, language_refusal, run_fix,
                               started_text, watch_line)
 from bot.tickets_hub import TICKETS_HUB, list_back_button
+from bot.title_languages import default_language
 from bot.shared import (
     mark_followup,
     REPLACED_PROMPT_TEXT,
@@ -671,7 +672,8 @@ async def _reporter_subtitle_languages(ctx, fix: "_FixContext") -> list[str]:
         link = await store.find_by_seerr_id(fix.reporter_id)
         if link is None:
             return []
-        return await store.list_subtitle_languages(link.telegram_id)
+        return await store.effective_subtitle_languages(
+            link.telegram_id, default_language(ctx.bot_data))
     except Exception:
         logger.exception("couldn't read the Reporter's Subtitle languages")
         return []

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from settings import Settings
 from tests.test_bazarr_languages_panel import (  # noqa: F401 (fixtures)
-    CSRF, FakeUsers, _cookies, env)
+    CSRF, _cookies, env)
 
 
 async def _save(c, always=(), default="", csrf=CSRF):

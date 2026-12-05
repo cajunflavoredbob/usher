@@ -38,7 +38,7 @@ SALT_BYTES = 16
 
 def _code_list(values) -> list[str]:
     """The strings of a hand-edited list of language codes, once each, in
-    order; anything that is not a list of strings gives []."""
+    order: a non-list gives []; non-string and empty entries are skipped."""
     if not isinstance(values, list):
         return []
     out: list[str] = []
@@ -99,9 +99,10 @@ class Settings:
     radarr_api_key: str = ""
     sonarr_url: str = ""
     sonarr_api_key: str = ""
-    # Bazarr (optional): subtitles. fetch_subtitles turns on the Subtitle
-    # fetch job (on by default once Bazarr is set); searches_per_pass caps how
-    # many searches one fetch pass asks Bazarr for.
+    # Bazarr (optional): subtitles. The Subtitle fetch job runs whenever
+    # Bazarr is set up; fetch_subtitles (on by default) gates only its fetch
+    # pass, and searches_per_pass caps how many searches one fetch pass asks
+    # Bazarr for.
     bazarr_url: str = ""
     bazarr_api_key: str = ""
     bazarr_fetch_subtitles: bool = True
@@ -275,9 +276,7 @@ class Settings:
                 "bazarr_searches_per_pass", DEFAULT_BAZARR_SEARCHES_PER_PASS),
             bazarr_always_get=_code_list(data.get("bazarr_always_get")),
             bazarr_default_language=(
-                data.get("bazarr_default_language")
-                if isinstance(data.get("bazarr_default_language"), str)
-                else ""),
+                _code_list([data.get("bazarr_default_language")]) or [""])[0],
             # Coerce to int and drop junk: hand-edited string ids used to
             # pass through untouched and silently never match the int compare.
             allowed_autofix_telegram_ids=parse_id_list(

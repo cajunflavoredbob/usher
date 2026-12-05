@@ -5,7 +5,7 @@ The languages offered are the ones enabled in the subtitle service (read on
 each tap, never cached). When that read fails the card says so and lists only
 the user's current picks, each still removable. Current picks are listed
 first; more languages than fit go on further pages, and the first page grows
-to hold every pick."""
+to hold every pick. The None button clears every pick."""
 from __future__ import annotations
 
 import asyncio
@@ -17,12 +17,13 @@ from telegram.ext import ContextTypes
 
 import re
 
-from bot.callback_prefixes import (SUBTITLE_CODE_PATTERN, SUBTITLE_PAGE,
-                                   SUBTITLE_TOGGLE)
+from bot.callback_prefixes import (SUBTITLE_CODE_PATTERN, SUBTITLE_NONE,
+                                   SUBTITLE_PAGE, SUBTITLE_TOGGLE)
 from bot.digest import is_linked
 from bot.hub import back_button, hub_rows
 from bot.shared import edit_or_send, record_btn
-from bot.subtitle_fetch import CALL_DEADLINE_S
+from bot.title_languages import default_language
+from const import CALL_DEADLINE_S
 
 logger = logging.getLogger("usher")
 
@@ -87,15 +88,6 @@ def _label(name: str, chosen: bool, offered: bool) -> str:
     return text
 
 
-def _default_code(bot_data) -> str:
-    """The Admin's Default for users ("" for none or when the settings are
-    out of reach)."""
-    try:
-        return bot_data["settings_store"].settings.bazarr_default_language
-    except Exception:
-        return ""
-
-
 async def _card(store, bazarr, telegram_id: int, page: int,
                 default: str = "") -> tuple[str, InlineKeyboardMarkup]:
     if bazarr is None:
@@ -124,6 +116,9 @@ async def _card(store, bazarr, telegram_id: int, page: int,
         callback_data=f"{SUBTITLE_TOGGLE}:{code}")
         for code, name, chosen, offered in pages[page]]
     rows = hub_rows(buttons)
+    if picks:
+        rows.append([InlineKeyboardButton("🚫 None",
+                                          callback_data=SUBTITLE_NONE)])
     nav = []
     if page > 0:
         nav.append(InlineKeyboardButton(
@@ -148,7 +143,7 @@ async def _show(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         record_btn(ctx.application, uid, sent)
         return
     text, markup = await _card(ctx.bot_data["store"], ctx.bot_data.get("bazarr"),
-                               uid, page, _default_code(ctx.bot_data))
+                               uid, page, default_language(ctx.bot_data))
     sent = await edit_or_send(q, text, reply_markup=markup, parse_mode="HTML")
     record_btn(ctx.application, uid, sent)
 
@@ -171,11 +166,26 @@ async def subtitles_page(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
     await _show(update, ctx, page)
 
 
+async def subtitle_none(update: Update,
+                        ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """The None button: clear every pick and mark the card touched, so the
+    Admin's default no longer applies, then redraw the first page. A user who
+    is no longer Linked changes nothing."""
+    q = update.callback_query
+    uid = update.effective_user.id
+    if await is_linked(ctx, uid):
+        await ctx.bot_data["store"].clear_subtitle_choice(uid)
+    await q.answer()
+    await _show(update, ctx)
+
+
 async def subtitle_toggle(update: Update,
                           ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """A language tap: drop it when chosen (a Linked user can always do
     this), else add it (only a language the service currently has enabled,
-    and only up to MAX_SUBTITLE_LANGUAGES), then redraw the first page. An
+    and only up to MAX_SUBTITLE_LANGUAGES), then redraw the first page. A
+    first tap on the card makes the Admin's default the User's own picks
+    before the change applies (see UserStore.begin_subtitle_choice). An
     add refused because the cap is reached, the language list can't be
     read, or the language isn't enabled answers the tap with a short note.
     A user who is no longer Linked changes nothing."""
@@ -185,7 +195,7 @@ async def subtitle_toggle(update: Update,
     note = ""
     if await is_linked(ctx, uid):
         store = ctx.bot_data["store"]
-        default = _default_code(ctx.bot_data)
+        default = default_language(ctx.bot_data)
         # Touching the card ends the Admin's default for this user: the
         # default becomes their own pick first, so a tap changes it.
         await store.begin_subtitle_choice(uid, default)

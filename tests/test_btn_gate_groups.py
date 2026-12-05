@@ -51,6 +51,7 @@ FAMILIES = {
     "account_subtitles": cp.ACCOUNT_SUBTITLES,
     "subtitles_page": f"{cp.SUBTITLE_PAGE}:1",
     "subtitle_toggle": f"{cp.SUBTITLE_TOGGLE}:en",
+    "subtitle_none": cp.SUBTITLE_NONE,
     "digest_info": f"{cp.DIGEST_INFO}:movie:550",
     "hub_open_callback": f"{cp.HUB_OPEN}:requests",
     "mystats_button": cp.MYSTATS,

@@ -200,6 +200,7 @@ DIGEST_INFO: Final = "dgi"            # dgi:<media_type>:<tmdb_id> a Digest
 ACCOUNT_SUBTITLES: Final = "accsb"    # Account Hub "Subtitles" (global handler)
 SUBTITLE_PAGE: Final = "stp"          # stp:<page> Subtitles card, another page
 SUBTITLE_TOGGLE: Final = "stt"        # stt:<code2> choose or drop a language
+SUBTITLE_NONE: Final = "stn"          # stn Subtitles card's None button
 # What a language code may look like in stt:<code2>: the route accepts it and
 # the card offers only codes that match, so every button has a handler.
 SUBTITLE_CODE_PATTERN: Final = "[A-Za-z0-9_-]{1,12}"

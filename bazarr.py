@@ -46,7 +46,8 @@ logger = logging.getLogger("usher." + __name__)
 
 _SERVICE = "Bazarr"
 
-_WRITE_LOCKS: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+_WRITE_LOCKS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
 
 
 def settings_write_lock() -> asyncio.Lock:
@@ -242,9 +243,32 @@ class BazarrClient:
         """(titles with no language profile, titles in all) for "series" or
         "movies". Pages through the list and counts a null profileId itself,
         so it does not depend on a filter an older Bazarr may not have."""
+        total = without = 0
+        async for rows in self._title_pages(kind):
+            total += len(rows)
+            without += sum(1 for row in rows
+                           if isinstance(row, dict)
+                           and row.get("profileId") is None)
+        return without, total
+
+    async def list_titles_without_profile(self, kind: str) -> list[int]:
+        """The ids (Sonarr series ids for "series", Radarr movie ids for
+        "movies") of the titles Bazarr holds with no language profile, paged
+        the way count_titles_without_profile pages."""
+        id_key = "sonarrSeriesId" if kind == "series" else "radarrId"
+        out: list[int] = []
+        async for rows in self._title_pages(kind):
+            out += [row[id_key] for row in rows
+                    if isinstance(row, dict) and row.get("profileId") is None
+                    and isinstance(row.get(id_key), int)]
+        return out
+
+    async def _title_pages(self, kind: str):
+        """Yield each page of rows of the "series" or "movies" list, a page of
+        _PAGE_SIZE at a time and at most _MAX_PAGES pages (ValueError for any
+        other kind)."""
         if kind not in ("series", "movies"):
             raise ValueError(kind)
-        without = total = 0
         previous = None
         for page in range(_MAX_PAGES):
             body = await self._get(
@@ -254,37 +278,9 @@ class BazarrClient:
             if rows and rows == previous:
                 break  # the server ignored start/length: same page again
             previous = rows
-            total += len(rows)
-            without += sum(1 for row in rows
-                           if isinstance(row, dict)
-                           and row.get("profileId") is None)
+            yield rows
             if len(rows) < _PAGE_SIZE:
                 break
-        return without, total
-
-    async def list_titles_without_profile(self, kind: str) -> list[int]:
-        """The ids (Sonarr series ids for "series", Radarr movie ids for
-        "movies") of the titles Bazarr holds with no language profile, paged
-        the way count_titles_without_profile pages."""
-        if kind not in ("series", "movies"):
-            raise ValueError(kind)
-        id_key = "sonarrSeriesId" if kind == "series" else "radarrId"
-        out: list[int] = []
-        previous = None
-        for page in range(_MAX_PAGES):
-            body = await self._get(
-                f"/{kind}", f"{kind} list",
-                params={"start": page * _PAGE_SIZE, "length": _PAGE_SIZE})
-            rows = _rows(body, f"{kind} list")
-            if rows and rows == previous:
-                break
-            previous = rows
-            out += [row[id_key] for row in rows
-                    if isinstance(row, dict) and row.get("profileId") is None
-                    and isinstance(row.get(id_key), int)]
-            if len(rows) < _PAGE_SIZE:
-                break
-        return out
 
     async def get_plex_refresh(self) -> dict:
         """Bazarr's Plex refresh switches, read only from GET /system/settings:

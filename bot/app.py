@@ -57,6 +57,7 @@ from bot.callback_prefixes import (
     DOWNLOADS_LIMIT,
     NOTICE_TOGGLE,
     SUBTITLE_CODE_PATTERN,
+    SUBTITLE_NONE,
     SUBTITLE_PAGE,
     SUBTITLE_TOGGLE,
     DOWNLOADS_PAUSE,
@@ -162,7 +163,8 @@ from bot.connection_check_job import (CONNECTION_CHECK_FIRST_DELAY_S,
 from bot.share_expiry_job import (SHARE_EXPIRY_FIRST_DELAY_S,
                                   SHARE_EXPIRY_INTERVAL_S,
                                   share_expiry_action, share_expiry_job)
-from bot.subtitles import account_subtitles, subtitle_toggle, subtitles_page
+from bot.subtitles import (account_subtitles, subtitle_none, subtitle_toggle,
+                           subtitles_page)
 from bot.digest import (DIGEST_FIRST_DELAY_S, DIGEST_INTERVAL_S,
                         account_notices, digest_info, digest_job,
                         notice_toggle)
@@ -405,8 +407,8 @@ def _build_clients_from_settings(app: Application) -> None:
         "yes" if plex_server else "no",
         len(allowlist),
     )
-    # The Subtitle fetch job runs only while Bazarr is set up and the switch
-    # is on; a settings change adds or removes it here.
+    # The Subtitle fetch job runs only while Bazarr is set up (the switch
+    # gates only its fetch pass); a settings change adds or removes it here.
     try:
         sync_subtitle_fetch_job(app)
     except Exception:
@@ -721,6 +723,8 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
         subtitles_page, pattern=fr"^{SUBTITLE_PAGE}:[0-9]+$"))
     app.add_handler(CallbackQueryHandler(
         subtitle_toggle, pattern=fr"^{SUBTITLE_TOGGLE}:{SUBTITLE_CODE_PATTERN}$"))
+    app.add_handler(CallbackQueryHandler(subtitle_none,
+                                         pattern=fr"^{SUBTITLE_NONE}$"))
     app.add_handler(CallbackQueryHandler(account_unlink,
                                          pattern=fr"^{ACCOUNT_UNLINK}$"))
     # Requests Hub list buttons (New request is a request-conversation entry).

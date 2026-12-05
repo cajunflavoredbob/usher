@@ -105,7 +105,7 @@ A language a Linked user has chosen for subtitles. A User may choose several, or
 The one Subtitle language, or none, every User has until they change their Subtitles card. Set by the Admin on the panel's Bazarr page. A User who picks None keeps None.
 
 **Always get**:
-Subtitle languages the Admin sets for every title, whoever asked. Added to a title on each Request or Subscribe, and given to titles that have no language profile. May be empty.
+Subtitle languages the Admin sets for every title, whoever asked. Added to a title on each Request or Subscribe, and given to titles that have no language profile (up to 200 of each kind in a pass). May be empty.
 
 **Title languages**:
 What Usher adds to a title's language profile in Bazarr on a Request or Subscribe: the User's Subtitle languages plus Always get. Add only, never a removal, and never changed later when the User changes their languages. A title Bazarr does not list yet waits until it does.
@@ -114,7 +114,7 @@ What Usher adds to a title's language profile in Bazarr on a Request or Subscrib
 A movie or show a User Requested or has a Subscription to, whatever their notice settings. The Subtitle fetch covers Tracked titles.
 
 **Subtitle fetch**:
-Usher asking Bazarr ahead of time for the missing Subtitle languages of every Tracked title, so subtitles are usually there before the User presses play. Only the Admin's Bazarr connection and its "Fetch subtitles for tracked titles" setting turn it on. The same 6-hourly job also adds Title languages that were waiting and fills titles with no profile, whatever that setting says.
+Usher asking Bazarr ahead of time for the missing Subtitle languages of every Tracked title, so subtitles are usually there before the User presses play. Only the Admin's Bazarr connection and its "Fetch subtitles for tracked titles" setting turn it on. The same 6-hourly job also adds Title languages that were waiting and works through titles with no profile (up to 200 of each kind in a pass), whatever that setting says.
 
 **Subtitle fix**:
 A Fix through Bazarr that leaves the video file alone: search for a subtitle, replace the current one, or re-time it. On a Subtitles Ticket the Reporter picks them as "No subtitles", "Wrong subtitles" and "Out of sync". Replacing and re-timing need a separate subtitle file in the language. It takes a daily-limit slot like an Auto-fix and is logged as a subtitle search, subtitle replace or subtitle sync. The Admin runs the same three from the Fix menu as Search, Replace and Sync subtitles, with no daily limit.

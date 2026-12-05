@@ -22,7 +22,6 @@ from seerr import (MEDIA_STATUS_AVAILABLE, MEDIA_STATUS_BLOCKLISTED,
 
 from bot.callback_prefixes import (FOLLOW_ADD, FOLLOW_DEL, FOLLOW_REMOVE,
                                    SUBSCRIPTION_ADD, SUBSCRIPTION_UNDO)
-from bot.title_languages import schedule_title_languages
 from bot.remaining import remaining_button, requestable_seasons
 from bot.shared import (
     DECRYPT_FAILED_MSG,
@@ -30,6 +29,7 @@ from bot.shared import (
     follow_pings_off,
     token_for,
 )
+from bot.title_languages import schedule_title_languages
 
 logger = logging.getLogger("usher")
 

@@ -34,6 +34,7 @@ from bot.plex_wait import plex_lists_new_files, read_plex_target
 from bot.progress_card import (maybe_bump_priority, refresh_arr_downloads,
                                resolve_progress_line)
 from bot.stuck_downloads import card_state
+from bot.title_languages import default_language
 from bot.shared import (ISSUE_TYPE_SUBTITLES, end_action, media_action_key,
                         record_btn, try_begin_action)
 from bot.tickets import (enqueue_fix_completion, resolve_fix_context,
@@ -280,8 +281,8 @@ async def _detect_language_gap(ctx, store: UserStore, fix) -> str:
     if (fix.issue_type == ISSUE_TYPE_SUBTITLES
             and fix.reporter_telegram_id is not None):
         try:
-            wanted = await store.list_subtitle_languages(
-                fix.reporter_telegram_id)
+            wanted = await store.effective_subtitle_languages(
+                fix.reporter_telegram_id, default_language(ctx.bot_data))
         except Exception:
             logger.exception("couldn't read the Subtitle languages for fix %d",
                              fix.id)

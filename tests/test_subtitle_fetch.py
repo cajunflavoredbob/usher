@@ -236,6 +236,25 @@ async def test_a_movie_missing_a_language_is_searched(rig):
     assert rig.bazarr.searches == [("movie", MOVIE_ID, "fr")]
 
 
+async def test_a_user_who_never_touched_their_card_is_searched_in_the_default(rig):
+    rig.settings.bazarr_default_language = "fr"
+    await rig.user(ALICE, 1)
+    await rig.store.add_subscription(ALICE, "movie", MOVIE_TMDB, "M")
+    rig.bazarr.movies = {MOVIE_ID: (1, [sub("en", path="/m.en.srt")])}
+    await rig.run()
+    assert rig.bazarr.searches == [("movie", MOVIE_ID, "fr")]
+
+
+async def test_a_user_who_picked_none_is_not_searched_in_the_default(rig):
+    rig.settings.bazarr_default_language = "fr"
+    await rig.user(ALICE, 1)
+    await rig.store.clear_subtitle_choice(ALICE)
+    await rig.store.add_subscription(ALICE, "movie", MOVIE_TMDB, "M")
+    rig.bazarr.movies = {MOVIE_ID: (1, [sub("en", path="/m.en.srt")])}
+    await rig.run()
+    assert rig.bazarr.searches == []
+
+
 async def test_a_follow_with_pings_off_makes_a_title_tracked(rig):
     rig.app.bot_data["settings_store"].settings.tg_notify_follows = False
     await rig.user(ALICE, 1, "fr")
@@ -683,3 +702,34 @@ async def test_a_clock_moved_back_counts_as_due(rig):
     await rig.run(now=NOW)
     await rig.run(now=NOW - 3600)
     assert len(rig.bazarr.searches) == 2
+
+
+# --- The job ---------------------------------------------------------------------
+
+async def test_the_job_runs_the_language_pass_first_and_with_the_fetch_switch_off(
+        rig, monkeypatch):
+    order = []
+
+    async def language_pass(app):
+        order.append("languages")
+
+    async def fetch_pass(app):
+        order.append("fetch")
+    monkeypatch.setattr(sf, "run_title_language_pass", language_pass)
+    monkeypatch.setattr(sf, "run_subtitle_fetch", fetch_pass)
+    rig.settings.bazarr_fetch_subtitles = False
+    await sf.subtitle_fetch_job(SimpleNamespace(application=rig.app))
+    assert order == ["languages", "fetch"]
+
+
+async def test_the_job_with_the_fetch_switch_off_starts_no_search(
+        rig, monkeypatch):
+    async def language_pass(app):
+        return None
+    monkeypatch.setattr(sf, "run_title_language_pass", language_pass)
+    rig.settings.bazarr_fetch_subtitles = False
+    await rig.user(ALICE, 1, "fr")
+    await rig.store.add_subscription(ALICE, "movie", MOVIE_TMDB, "M")
+    rig.bazarr.movies = {MOVIE_ID: (1, [sub("en", path="/m.en.srt")])}
+    await sf.subtitle_fetch_job(SimpleNamespace(application=rig.app))
+    assert rig.bazarr.searches == []

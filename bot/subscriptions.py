@@ -24,7 +24,6 @@ from bot.callback_prefixes import FOLLOW_REMOVE, SUBSCRIPTION_DEL
 from bot.follows import notice_markup, subscribe_show, swap_button
 from bot.hub import back_button, came_from_hub, end_markup, reply_end
 from bot.requests_hub import REQUESTS_HUB
-from bot.title_languages import schedule_title_languages
 from bot.shared import (
     DECRYPT_FAILED_MSG,
     SUBSCRIPTION_DMS_OFF,
@@ -36,6 +35,7 @@ from bot.shared import (
     token_for,
     watch_now_button,
 )
+from bot.title_languages import schedule_title_languages
 
 logger = logging.getLogger("usher")
 

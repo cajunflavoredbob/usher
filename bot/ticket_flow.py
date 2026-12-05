@@ -59,6 +59,7 @@ from bot.callback_prefixes import (
 from bot.hub import (back_button, end_flow, end_markup, hub_origin,
                      reply_end, set_hub_origin)
 from bot.tickets_hub import TICKETS_HUB
+from bot.title_languages import default_language
 from bot.shared import (
     DECRYPT_FAILED_MSG,
     KEYCAP_DIGITS,
@@ -1197,7 +1198,8 @@ async def ticket_subtitle_fix_offer(update: Update,
     ctx.user_data["subtitle_choice"] = choice
     store: UserStore = ctx.bot_data["store"]
     try:
-        langs = await store.list_subtitle_languages(update.effective_user.id)
+        langs = await store.effective_subtitle_languages(
+            update.effective_user.id, default_language(ctx.bot_data))
     except Exception:
         logger.exception("couldn't read the Subtitle languages")
         langs = []

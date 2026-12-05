@@ -1664,6 +1664,9 @@ def _languages_section(c: _Ctx) -> str:
             control = ""
         elif code in view.chosen:
             control = '<span class="note">In use by a User</span>'
+        elif code in view.always or code == view.default:
+            control = ('<span class="note">Set as Always get or Default for '
+                       'users</span>')
         else:
             control = (
                 f'<form method="POST" action="{action}">{c.csrf}'
@@ -1729,9 +1732,11 @@ def _defaults_section(c: _Ctx) -> str:
 <form id="bazarr-defaults-form" method="POST" action="{_u('/admin/bazarr/defaults')}">
   {c.csrf}
   <div class="note">When a User Requests or Subscribes to a title, Usher adds their subtitle languages to the title's language profile in Bazarr, and never removes one. It reuses a profile with exactly those languages or creates one named like "Usher: English + Spanish". Changing a User's languages later does not change titles they already Requested or Subscribed to.</div>
-  <label>Always get</label>
-  <div class="note">Added to every title, whoever asked. Usher also gives titles that have no language profile these languages, about every 6 hours. With none ticked, it changes nothing.</div>
-  {boxes or '<div class="note">Bazarr has no language enabled.</div>'}
+  <fieldset>
+    <legend>Always get</legend>
+    <div class="note">Added to every title, whoever asked. About every 6 hours Usher also works through the titles that have no language profile, up to 200 of each kind a time, and gives them these languages. With none ticked, it changes nothing.</div>
+    {boxes or '<div class="note">Bazarr has no language enabled.</div>'}
+  </fieldset>
   <label for="bazarr-default-language">Default for users</label>
   <select id="bazarr-default-language" name="default"><option value="">None</option>{options}</select>
   <div class="note">The subtitle language every User has until they change it on their Subtitles card. A User who picks None keeps None.</div>
@@ -2913,15 +2918,17 @@ async def _read_languages(client: BazarrClient) -> list:
 
 
 async def _chosen_for(request: web.Request) -> Optional[list[str]]:
-    """The Subtitle languages Users chose, read from the panel's user store,
-    for the Bazarr page and its language changes. None when they cannot be
-    read (no user store, or the read fails): callers then treat every
+    """The Subtitle languages Users have (their picks, and Default for users
+    for each User who has not touched their card), read from the panel's user
+    store, for the Bazarr page and its language changes. None when they cannot
+    be read (no user store, or the read fails): callers then treat every
     language as possibly in use."""
     store = request.app.get("user_store")
     if store is None:
         return None
     try:
-        return list(await store.list_chosen_subtitle_languages())
+        default = request.app["settings_store"].settings.bazarr_default_language
+        return list(await store.list_chosen_subtitle_languages(default))
     except Exception as exc:
         logger.warning("Bazarr languages: could not read chosen languages "
                        "(%s)", type(exc).__name__)
@@ -2971,12 +2978,14 @@ class _LanguageChange(NamedTuple):
     status: int = 400
 
 
-def _decide_language_change(rows: list, chosen: Optional[list[str]],
-                            action: object,
-                            code: object) -> _LanguageChange:
+def _decide_language_change(rows: list[dict], chosen: Optional[list[str]],
+                            action: object, code: object,
+                            kept: tuple[str, ...] = ()) -> _LanguageChange:
     """Decide one change to Bazarr's enabled languages from its language
     `rows`, the codes Users `chose` (None when that cannot be checked), the
-    `action` ("add" or "disable") and the language `code`. Bazarr's save
+    `action` ("add" or "disable"), the language `code` and the `kept` codes
+    (the Admin's Always get and Default for users, which stay enabled too).
+    Bazarr's save
     replaces the whole enabled list, so `wanted` holds every enabled language
     with this one added or dropped. A change that would switch off a language
     Usher cannot list (no usable code2) is refused instead."""
@@ -3002,6 +3011,9 @@ def _decide_language_change(rows: list, chosen: Optional[list[str]],
         if code in chosen:
             return refused(f"{enabled[code]} is chosen by a User, so it "
                            "stays enabled.")
+        if code in kept:
+            return refused(f"{enabled[code]} is set as Always get or "
+                           "Default for users, so it stays enabled.")
         wanted = [c for c in enabled if c != code]
         if not wanted:
             return refused("Bazarr needs at least one enabled language.")
@@ -3047,7 +3059,9 @@ async def bazarr_languages_post(request: web.Request) -> web.Response:
                                     502)
             chosen = (await _chosen_for(request) if action == "disable"
                       else [])
-            change = _decide_language_change(rows, chosen, action, code)
+            change = _decide_language_change(
+                rows, chosen, action, code,
+                (*s.bazarr_always_get, s.bazarr_default_language))
             if change.refusal:
                 return await refuse(change.refusal, change.status)
             try:
@@ -3084,7 +3098,7 @@ class _DefaultsChange(NamedTuple):
     refusal: str = ""
 
 
-def _decide_defaults(rows: list, always: list, default: object,
+def _decide_defaults(rows: list[dict], always: list[str], default: object,
                      saved_always: list[str],
                      saved_default: str) -> _DefaultsChange:
     """Decide the save of Always get (`always`, the submitted codes) and
@@ -3762,6 +3776,9 @@ BAZARR_LANGUAGES_DEADLINE_S = 8.0
 # none to give it). The Bazarr page and its language changes have a request,
 # so they read app["user_store"] instead (_chosen_for).
 _warning_user_store = None
+# The settings store beside it, for Default for users (a User who has not
+# touched their Subtitles card has that language).
+_warning_settings_store = None
 
 
 async def _ping_connection(key: str, url: str, secret: str) -> tuple[bool, str]:
@@ -3790,7 +3807,12 @@ async def _chosen_languages() -> list[str]:
     never worth failing a Test."""
     try:
         store = _warning_user_store
-        return await store.list_chosen_subtitle_languages() if store else []
+        if not store:
+            return []
+        default = ""
+        if _warning_settings_store is not None:
+            default = _warning_settings_store.settings.bazarr_default_language
+        return await store.list_chosen_subtitle_languages(default)
     except Exception as exc:
         logger.info("Bazarr Test: could not read chosen languages (%s)",
                     type(exc).__name__)
@@ -4350,8 +4372,9 @@ def attach_webui(
     # the DB-file swap against in-flight store writes, and the Bazarr page
     # reads the languages Users chose from it.
     app["user_store"] = user_store
-    global _warning_user_store
+    global _warning_user_store, _warning_settings_store
     _warning_user_store = user_store
+    _warning_settings_store = settings_store
     app["on_settings_changed"] = on_settings_changed
     # Port for the webhook self-test's self-POST URL.
     app["http_port"] = http_port

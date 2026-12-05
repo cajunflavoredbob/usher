@@ -77,7 +77,7 @@ async def _tick(*, languages=FileLanguages(audio=["fr"], original="en"),
     store = ctx.bot_data["store"]
     store.list_pending_autofixes = AsyncMock(return_value=[fix])
     store.mark_autofix_status = AsyncMock()
-    store.list_subtitle_languages = AsyncMock(return_value=list(wanted))
+    store.effective_subtitle_languages = AsyncMock(return_value=list(wanted))
     store.log_autofix.return_value = 77
     ctx.bot.send_message = AsyncMock(return_value=make_message(message_id=900))
     ctx.bot.edit_message_text = AsyncMock()
@@ -186,8 +186,8 @@ async def test_a_subtitles_fix_with_none_of_the_reporters_languages_is_a_repeat(
                       languages=FileLanguages(built_in_subtitles=["fr"]),
                       wanted=("en", "es"),
                       subtitles=[SubtitleInfo("de", path="/x.de.srt")])
-    ctx.bot_data["store"].list_subtitle_languages.assert_awaited_once_with(
-        REPORTER)
+    ctx.bot_data["store"].effective_subtitle_languages.assert_awaited_once_with(
+        REPORTER, "")
     ctx.bot_data["store"].mark_autofix_repeat.assert_awaited_once_with(
         1, refunded=True)
     assert ("looks like it still has no English or Spanish subtitles"
@@ -215,7 +215,7 @@ async def test_a_subtitles_fix_for_a_reporter_with_no_languages_is_not_checked()
 
 async def test_an_audio_fix_does_not_read_the_reporters_subtitle_languages():
     ctx = await _tick()
-    ctx.bot_data["store"].list_subtitle_languages.assert_not_called()
+    ctx.bot_data["store"].effective_subtitle_languages.assert_not_called()
 
 
 # --- blocklist on a repeat ------------------------------------------------------

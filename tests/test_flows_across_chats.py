@@ -1559,7 +1559,7 @@ async def test_the_report_to_admin_tap_holds_its_marker_before_it_answers(
     ctx = make_ctx(admin_id=USER_ID, link=make_link(telegram_id=USER_ID),
                    user_data={**_issue_draft(), "issue_chat": DM_ID,
                               "subtitle_offered": ["fr"]})
-    ctx.bot_data["store"].list_subtitle_languages = AsyncMock(
+    ctx.bot_data["store"].effective_subtitle_languages = AsyncMock(
         return_value=["fr"])
     upd = make_update(callback_data=data, user_id=USER_ID, chat_id=DM_ID)
     seen: list = []

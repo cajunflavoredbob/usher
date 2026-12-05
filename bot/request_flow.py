@@ -1418,12 +1418,12 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             hub, REQUESTS_NEW)
         return ConversationHandler.END
 
-    # The requester's subtitle languages go onto the title in the background;
-    # a Request for someone else adds the Always get languages only.
+    # The subtitle languages of whoever will watch it go onto the title in
+    # the background: the requester's, or the picked person's for a Request
+    # for someone else, plus Always get in both cases.
     schedule_title_languages(
         ctx.bot_data, media["type"], media["tmdb_id"],
-        (target or {}).get("telegram_id") if target
-        else update.effective_user.id)
+        target.get("telegram_id") if target else update.effective_user.id)
     # Word the outcome from what Seerr GRANTED: it silently drops seasons
     # that got covered between picker render and submit, and the
     # confirmation must not claim them (the /requests list would contradict

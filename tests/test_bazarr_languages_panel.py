@@ -73,7 +73,7 @@ class FakeUsers:
         self.chosen = list(chosen)
         self.fail = False
 
-    async def list_chosen_subtitle_languages(self):
+    async def list_chosen_subtitle_languages(self, default=""):
         if self.fail:
             raise RuntimeError("db")
         return self.chosen
@@ -168,6 +168,34 @@ async def test_a_language_a_user_chose_cannot_be_disabled(env):
     assert r.status == 400
     assert "chosen by a User" in await r.text()
     assert env.bazarr.posts() == [] and env.bazarr.enabled == {"en", "fr"}
+
+
+async def test_a_language_set_as_always_get_or_default_cannot_be_disabled(env):
+    env.bazarr.enabled = {"en", "fr", "es"}
+    env.store.settings.bazarr_always_get = ["fr"]
+    env.store.settings.bazarr_default_language = "es"
+    html = await (await env.get("/admin/bazarr", cookies=_cookies())).text()
+    listing = html.split('class="lang-list"')[1].split("</ul>")[0]
+    assert listing.count("Set as Always get or Default for users") == 2
+    for code in ("fr", "es"):
+        r = await _change(env, "disable", code)
+        assert r.status == 400
+        assert "Always get or Default for users" in await r.text()
+    assert env.bazarr.posts() == []
+    r = await _change(env, "disable", "en")
+    assert r.status == 200
+
+
+async def test_the_default_reaches_the_chosen_languages_read(env):
+    seen = []
+
+    async def spy(default=""):
+        seen.append(default)
+        return []
+    env.users.list_chosen_subtitle_languages = spy
+    env.store.settings.bazarr_default_language = "es"
+    await env.get("/admin/bazarr", cookies=_cookies())
+    assert seen == ["es"]
 
 
 async def test_nothing_is_disabled_when_the_chosen_languages_cannot_be_read(env):

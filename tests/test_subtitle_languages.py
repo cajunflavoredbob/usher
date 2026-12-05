@@ -9,7 +9,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from bot import hub, subtitles
-from bot.callback_prefixes import ACCOUNT_SUBTITLES, SUBTITLE_PAGE, SUBTITLE_TOGGLE
+from bot.callback_prefixes import (ACCOUNT_SUBTITLES, SUBTITLE_NONE,
+                                   SUBTITLE_PAGE, SUBTITLE_TOGGLE)
 from bot.link_flow import render_account
 from bot.subtitles import (account_subtitles, subtitle_toggle,
                            subtitles_page)
@@ -254,6 +255,7 @@ async def test_unreadable_bazarr_says_so_and_shows_only_current_picks_removable(
     assert "couldn't load the list of languages" in _text(upd)
     assert _flat(upd) == [("✅ en", f"{SUBTITLE_TOGGLE}:en"),
                           ("✅ fr", f"{SUBTITLE_TOGGLE}:fr"),
+                          ("🚫 None", SUBTITLE_NONE),
                           ("⬅️ Account", "hubo:account")]
     upd = await _toggle(ctx, "en")
     assert await fresh_store.list_subtitle_languages(1) == ["fr"]
