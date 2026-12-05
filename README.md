@@ -183,7 +183,7 @@ Configuration is managed in the `/admin` web admin panel and persisted to `/data
 | `SEERR_URL` | yes | Base URL of your Seerr instance |
 | `SEERR_API_KEY` | yes | Seerr → Settings → General → API Key |
 | `SEERR_PUBLIC_URL` | no | Public/reverse-proxy URL used in links sent to users (falls back to `SEERR_URL`) |
-| `USHER_PUBLIC_URL` | no | URL the startup DM uses to point the admin back to `/admin` |
+| `USHER_PUBLIC_URL` | no | URL the startup DM uses to point the admin back to `/admin`, and the start of the Seerr webhook URL the panel shows. It may carry a path, such as `https://example.com/usher` behind a reverse proxy's path prefix |
 | `RADARR_URL` / `RADARR_API_KEY` | no | Enables movie auto-fix when both set |
 | `SONARR_URL` / `SONARR_API_KEY` | no | Enables TV auto-fix when both set |
 | `ALLOWED_AUTOFIX_TELEGRAM_IDS` | no | Comma-separated Telegram IDs allowed to auto-fix. Defaults to admin only. |
@@ -285,6 +285,18 @@ segment, and Usher logs a startup warning saying so. Recommended setups:
   Usher logs a warning once when it sees `X-Forwarded-For` from an address
   that is not in `TRUSTED_PROXIES`; set the variable to the proxy's IP or
   CIDR to fix it.
+- **Subdomain or path prefix**: the proxy can serve Usher on its own host
+  (`https://usher.example.com`) or under a path prefix
+  (`https://example.com/usher/`). With a prefix, the proxy must strip it
+  before passing the request on, so Usher still sees `/admin` and
+  `/webhook/seerr`. The panel's links, forms, redirects and Test buttons are
+  relative to the page you are on, so it works under any prefix and on direct
+  LAN access at the same time, with no setting for the prefix. Set the Usher
+  Admin UI URL (Telegram bot page) to the address the browser uses outside
+  the proxy, such as `https://example.com/usher`: the startup DM links it,
+  and the Seerr page builds the webhook URL from it. Without it, the Seerr
+  page builds the webhook URL from the host name in the request, without the
+  prefix.
 - **Loopback-only**: set `WEBHOOK_BIND=127.0.0.1` and reach the admin UI via
   an SSH tunnel; point Seerr's webhook at the same loopback address. In Docker
   with published ports this makes the port unreachable, so use it only with

@@ -85,7 +85,7 @@ async def test_page_has_three_steps_and_one_form(client):
     for name in ("Panel account", "Telegram bot", "Seerr"):
         assert name in html
     assert html.count('class="wiz-seg') == 3
-    assert 'action="/admin/setup"' in html and 'method="POST"' in html
+    assert 'action="../admin/setup"' in html and 'method="POST"' in html
 
 
 async def test_every_field_is_in_the_page_without_script(client):
@@ -169,7 +169,7 @@ async def test_test_is_closed_once_an_admin_exists(client):
     s.admin.password_hash = "x"
     r = await client.post(TEST_URL, data=data, cookies={"usher_csrf": csrf},
                           allow_redirects=False)
-    assert r.status == 302 and r.headers["Location"] == "/admin/login"
+    assert r.status == 302 and r.headers["Location"] == "../../admin/login"
     assert FakeSeerr.calls == []
 
 

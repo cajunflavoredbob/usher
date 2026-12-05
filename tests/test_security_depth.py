@@ -225,10 +225,10 @@ def _set_cookies(resp) -> SimpleCookie:
 
 
 @pytest.mark.parametrize("path,admin_set,logged_in,location", [
-    ("/admin", True, False, "/admin/login"),
-    ("/admin", False, False, "/admin/setup"),
-    ("/admin/setup", True, False, "/admin/login"),
-    ("/admin/login", True, True, "/admin"),
+    ("/admin", True, False, "./admin/login"),
+    ("/admin", False, False, "./admin/setup"),
+    ("/admin/setup", True, False, "../admin/login"),
+    ("/admin/login", True, True, "../admin"),
 ])
 async def test_admin_redirects_carry_no_store(client, path, admin_set,
                                               logged_in, location):
@@ -249,7 +249,7 @@ async def test_login_redirect_carries_no_store_and_session(client):
         "username": "admin", "password": "old-password", "csrf_token": csrf,
     }, cookies={"usher_csrf": csrf}, allow_redirects=False)
     assert resp.status == 302
-    assert resp.headers["Location"] == "/admin"
+    assert resp.headers["Location"] == "../admin"
     assert resp.headers["Cache-Control"] == "no-store"
     session = _set_cookies(resp)[webui.SESSION_COOKIE].value
     assert webui._verify_session_cookie(SECRET, session, 0) == "admin"
@@ -262,7 +262,7 @@ async def test_logout_redirect_carries_no_store_and_clears_session(
     resp = await client.post("/admin/logout", data={"csrf_token": CSRF},
                              cookies=_cookies(), allow_redirects=False)
     assert resp.status == 302
-    assert resp.headers["Location"] == "/admin/login"
+    assert resp.headers["Location"] == "../admin/login"
     assert resp.headers["Cache-Control"] == "no-store"
     session = _set_cookies(resp)[webui.SESSION_COOKIE]
     assert session.value == ""

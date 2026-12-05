@@ -494,6 +494,16 @@ def public_base_url(url: str) -> str:
     return base
 
 
+def admin_ui_url(url: str, http_port: int) -> str:
+    """The panel's address for the bot's startup DM: the configured Usher
+    Admin UI URL (which may carry a path, such as a reverse proxy's prefix)
+    plus /admin, or a placeholder host with Usher's port when none is set."""
+    base = public_base_url(url)
+    if base:
+        return f"{base}/admin"
+    return f"http://<host>:{http_port}/admin"
+
+
 def validate_bot_token(token: str) -> Optional[str]:
     """None if the token can be used in a Telegram API URL, else an error.
     Telegram decides whether the token is right; this only refuses what

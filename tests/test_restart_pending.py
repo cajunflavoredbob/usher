@@ -65,7 +65,7 @@ async def test_tab_post_refused_while_restart_pending(client):
         cookies=_cookies(), allow_redirects=False)
     assert resp.status == 503
     text = await resp.text()
-    assert "Usher is restarting" in text and 'href="/admin"' in text
+    assert "Usher is restarting" in text and 'href="../admin"' in text
     assert "<form" not in text and "Refresh" not in text
     assert client.settings_store.settings.seerr_url == "http://seerr.test"
 
@@ -96,7 +96,7 @@ async def test_admin_get_is_the_no_form_restart_page_while_pending(client):
     resp = await client.get("/admin", cookies=_cookies(), allow_redirects=False)
     assert resp.status == 503
     text = await resp.text()
-    assert "Usher is restarting" in text and 'href="/admin"' in text
+    assert "Usher is restarting" in text and 'href="./admin"' in text
     assert "<form" not in text and "seerr_url" not in text
     assert "Refresh" not in text
 

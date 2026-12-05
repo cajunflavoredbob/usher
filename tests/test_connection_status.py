@@ -78,7 +78,7 @@ async def _post(client, path, fields):
 
 
 def _row(html, key):
-    return re.search(rf'<a class="row" href="/admin/{key}">(.*?)</a>',
+    return re.search(rf'<a class="row" data-key="{key}" href="./admin/{key}">(.*?)</a>',
                      html, re.S).group(1)
 
 
@@ -410,7 +410,7 @@ async def test_a_failed_connection_raises_a_banner_with_a_button(client):
     assert "Sonarr failed its last test." in text
     assert "Sonarr rejected the key." in text
     assert "Auto-fix cannot fix episodes." in text
-    assert 'href="/admin/sonarr"' in banner and "Fix Sonarr" in banner
+    assert 'href="./admin/sonarr"' in banner and "Fix Sonarr" in banner
     # The banner sits under the lede, above the lists.
     page = html.split("</style>")[1]
     assert (page.index("lede") < page.index('class="banner-bad"')
@@ -488,7 +488,7 @@ async def test_the_autofix_page_shows_relies_on_labels_and_a_note(client):
     pills = re.findall(r'<a class="pill".*?</a>', html, re.S)
     assert [_text(p) for p in pills] == ["Radarr: OK", "Sonarr: Failed"]
     note = re.search(r'<div class="relies-note">.*?</div>', html, re.S).group(0)
-    assert 'href="/admin/sonarr"' in note and "Sonarr failed its last test" in note
+    assert 'href="../admin/sonarr"' in note and "Sonarr failed its last test" in note
 
 
 async def test_the_autofix_label_for_a_service_not_set_up_has_no_note(client):

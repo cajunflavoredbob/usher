@@ -62,7 +62,7 @@ async def _post(client, path, fields):
 
 
 def _row(html, key):
-    return re.search(rf'<a class="row" href="/admin/{key}">(.*?)</a>',
+    return re.search(rf'<a class="row" data-key="{key}" href="./admin/{key}">(.*?)</a>',
                      html, re.S).group(1)
 
 
@@ -168,7 +168,7 @@ async def test_the_row_is_a_required_connection_not_a_feature(client):
     html = await (await _get(client, "/admin")).text()
     lists = re.findall(r'<h2 class="group-label">([^<]+)</h2>'
                        r'<div class="list">(.*?)</div></section>', html, re.S)
-    where = [label for label, chunk in lists if 'href="/admin/telegram"' in chunk]
+    where = [label for label, chunk in lists if 'href="./admin/telegram"' in chunk]
     assert where == ["Connections"]
     assert "Required" in _row(html, "telegram")
 
@@ -199,7 +199,7 @@ async def test_a_failed_bot_test_raises_its_own_banner(client):
     text = _text(banner)
     assert "Telegram bot failed its last test. Unauthorized" in text
     assert "The bot may not answer Users or send you messages." in text
-    assert 'href="/admin/telegram"' in banner
+    assert 'href="./admin/telegram"' in banner
 
 
 @pytest.mark.parametrize("token,admin_id,want", [

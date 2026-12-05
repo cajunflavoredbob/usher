@@ -31,6 +31,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
+import contextvars
 import hmac
 import io
 import json
@@ -407,6 +409,37 @@ def _secret_field(name: str, stored: str, *, required: bool = False,
             f'autocomplete="off"{req}{attrs}>\n  {note}{clear}')
 
 
+# Panel URLs are relative to the page the browser is on, so the panel works
+# behind a reverse proxy that serves it under a path prefix (and strips it)
+# as well as on its own host. The root is the way back from the request path
+# Usher sees to the server root: "./" for /admin, "../" for /admin/seerr. The
+# middleware sets it per request; outside a request it is "/" (absolute).
+_panel_root: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "panel_root", default="/")
+
+
+def _root_for(path: str) -> str:
+    """The relative root of a page at this request path."""
+    depth = path.count("/") - 1
+    return "../" * depth if depth > 0 else "./"
+
+
+def _u(path: str) -> str:
+    """A panel path ("/admin/seerr") as a URL relative to the current page."""
+    return _panel_root.get() + path.lstrip("/")
+
+
+@contextlib.contextmanager
+def _page_root(path: str):
+    """Build HTML for the page at path, not the one being answered (Test all
+    sends the overview its banners)."""
+    token = _panel_root.set(_root_for(path))
+    try:
+        yield
+    finally:
+        _panel_root.reset(token)
+
+
 def _esc(s) -> str:
     if not s:
         return ""
@@ -717,6 +750,9 @@ input.locked { opacity: 0.5; background: var(--input-locked-bg); cursor: not-all
 SCRIPT = """
 <script>
 (function () {
+  // Every request is relative to this page (data-root on the body), so the
+  // panel works under a reverse proxy's path prefix.
+  var ROOT = (document.body && document.body.dataset.root) || '';
   function showResult(btn, ok, fade) {
     var old = btn.querySelector('.test-overlay');
     if (old) old.remove();
@@ -736,7 +772,7 @@ SCRIPT = """
       btn.disabled = true;
       showResult(btn, null, false);
       try {
-        var resp = await fetch('/admin/test/' + which,
+        var resp = await fetch(ROOT + 'admin/test/' + which,
                                { method: 'POST', body: new FormData(form) });
         var data = await resp.json();
         showResult(btn, !!data.ok, true);
@@ -759,7 +795,7 @@ SCRIPT = """
     list.hidden = true;
     list.textContent = '';
     try {
-      var resp = await fetch('/admin/test/all', { method: 'POST',
+      var resp = await fetch(ROOT + 'admin/test/all', { method: 'POST',
         body: new FormData(document.getElementById('test-all-form')) });
       var data = await resp.json();
       if (!data.results) {
@@ -777,7 +813,7 @@ SCRIPT = """
         li.appendChild(document.createTextNode(' ' + r.title + ': ' + r.detail));
         list.appendChild(li);
         if (r.ok === false) allOk = false;
-        var row = document.querySelector('a.row[href="/admin/' + r.key + '"] .row-status');
+        var row = document.querySelector('a.row[data-key="' + r.key + '"] .row-status');
         if (row && r.status_html) row.outerHTML = r.status_html;
       });
       var banners = document.getElementById('failure-banners');
@@ -898,7 +934,7 @@ SCRIPT = """
     var banner = document.getElementById('newplex-banner');
     if (!banner) return;
     try {
-      var resp = await fetch('/admin/seerr/newplex-warning');
+      var resp = await fetch(ROOT + 'admin/seerr/newplex-warning');
       var data = await resp.json();
       if (data.show) banner.hidden = false;
     } catch (e) {}
@@ -910,7 +946,7 @@ SCRIPT = """
       if (tok) fd.append('csrf_token', tok.value);
       var failed = '';
       try {
-        var r = await fetch('/admin/seerr/newplex-warning/dismiss',
+        var r = await fetch(ROOT + 'admin/seerr/newplex-warning/dismiss',
                             { method: 'POST', body: fd });
         if (!r.ok) {
           var why = '';
@@ -979,7 +1015,7 @@ def _page(title: str, body: str, header_actions: str = "") -> str:
         f"<html><head><meta charset=\"utf-8\"><title>{_esc(title)} - Usher</title>"
         f"<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
         f"{_FAVICON}{THEME_BOOT}<style>{CSS}</style></head>"
-        f"<body><div class=\"container\">"
+        f"<body data-root=\"{_esc(_panel_root.get())}\"><div class=\"container\">"
         f"<header class=\"page-head\"><div class=\"brand\">{brand}"
         f"<span>Usher</span></div>{header_actions}</header>{body}"
         f"</div>{SCRIPT}</body></html>"
@@ -1312,7 +1348,7 @@ class _Ctx:
 def _form_seerr(c: _Ctx) -> str:
     s, v = c.s, c.v
     return f"""
-<form id="seerr-form" method="POST" action="/admin/seerr">
+<form id="seerr-form" method="POST" action="{_u('/admin/seerr')}">
   {c.csrf}
   <div id="newplex-banner" class="banner-warn" hidden>
     <b>⚠️ Seerr's "Enable New Plex Sign-In" is on.</b>
@@ -1359,7 +1395,7 @@ def _form_seerr(c: _Ctx) -> str:
 def _form_plex(c: _Ctx) -> str:
     s, v = c.s, c.v
     return f"""
-<form id="plex-form" method="POST" action="/admin/plex">
+<form id="plex-form" method="POST" action="{_u('/admin/plex')}">
   {c.csrf}
   <label>Plex server address <span class="note">optional</span></label>
   <input type="text" name="plex_server_url" value="{_esc(v.text("plex_server_url"))}" placeholder="http://192.0.2.10:32400">
@@ -1378,7 +1414,7 @@ def _form_plex(c: _Ctx) -> str:
 def _form_tautulli(c: _Ctx) -> str:
     s, v = c.s, c.v
     return f"""
-<form id="tautulli-form" method="POST" action="/admin/tautulli">
+<form id="tautulli-form" method="POST" action="{_u('/admin/tautulli')}">
   {c.csrf}
   <label>Tautulli URL <span class="note">optional</span></label>
   <input type="text" name="tautulli_url" value="{_esc(v.text("tautulli_url"))}" placeholder="http://192.0.2.10:8181">
@@ -1405,7 +1441,7 @@ def _form_sabnzbd(c: _Ctx) -> str:
         for val, label in (("off", "Off"), ("high", "High priority"),
                            ("force", "Force")))
     return f"""
-<form id="sabnzbd-form" method="POST" action="/admin/sabnzbd">
+<form id="sabnzbd-form" method="POST" action="{_u('/admin/sabnzbd')}">
   {c.csrf}
   <label>SABnzbd URL <span class="note">optional</span></label>
   <input type="text" name="sabnzbd_url" value="{_esc(v.text("sabnzbd_url"))}" placeholder="http://192.0.2.10:8080">
@@ -1431,7 +1467,7 @@ def _form_telegram(c: _Ctx) -> str:
         'Enter a valid token below and Save; Usher then restarts.</div>'
         if _token_rejected else "")
     return f"""
-<form id="telegram-form" method="POST" action="/admin/telegram" data-restart-form>
+<form id="telegram-form" method="POST" action="{_u('/admin/telegram')}" data-restart-form>
   {c.csrf}
   {token_rejected_note}
   <noscript><div class="note">Changing the bot token or the Admin Telegram user ID restarts Usher when you save.</div></noscript>
@@ -1441,8 +1477,8 @@ def _form_telegram(c: _Ctx) -> str:
   <label>Admin Telegram User ID <span class="note">DM @userinfobot</span></label>
   <input type="text" name="admin_telegram_id" value="{_esc(v.text("admin_telegram_id", admin_tg_val))}" inputmode="numeric" pattern="[0-9]+" required data-restart-label="the Admin Telegram user ID" data-restart-loaded="{_esc(admin_tg_val)}">
   <label>Usher Admin UI URL <span class="note">optional</span></label>
-  <input type="text" name="usher_public_url" value="{_esc(v.text("usher_public_url"))}" placeholder="http://192.0.2.15:8765 or https://usher.example.com">
-  <div class="note">Linked in the bot's startup DM.</div>
+  <input type="text" name="usher_public_url" value="{_esc(v.text("usher_public_url"))}" placeholder="https://usher.example.com or https://example.com/usher">
+  <div class="note">Linked in the bot's startup DM, and the start of the Seerr webhook URL. A path is allowed, for a reverse proxy that serves Usher under one.</div>
 
   <div role="status" data-restart-status>
     <div class="banner-warn" data-restart-box hidden><strong>Saving restarts Usher.</strong> You changed <span data-restart-what></span>. The bot will be offline for about 10 seconds.</div>
@@ -1459,7 +1495,7 @@ def _form_telegram(c: _Ctx) -> str:
 def _form_messages(c: _Ctx) -> str:
     v = c.v
     return f"""
-<form id="messages-form" method="POST" action="/admin/messages">
+<form id="messages-form" method="POST" action="{_u('/admin/messages')}">
   {c.csrf}
   <h2>Notifications</h2>
   <div class="note">Off silences that class for everyone. Missed events are not replayed.</div>
@@ -1487,7 +1523,7 @@ def _form_messages(c: _Ctx) -> str:
 def _form_alarms(c: _Ctx) -> str:
     v = c.v
     return f"""
-<form id="alarms-form" method="POST" action="/admin/alarms">
+<form id="alarms-form" method="POST" action="{_u('/admin/alarms')}">
   {c.csrf}
   <div class="note">DMs to the admin when something needs attention, checked every 5 minutes, once for each new problem and once when it clears.</div>
   <label class="inline-check"><input type="checkbox" name="alarm_health"{v.checked("alarm_health")}> Radarr and Sonarr health warnings and errors</label>
@@ -1509,7 +1545,7 @@ def _form_alarms(c: _Ctx) -> str:
 def _form_retries(c: _Ctx) -> str:
     v = c.v
     return f"""
-<form id="retries-form" method="POST" action="/admin/retries">
+<form id="retries-form" method="POST" action="{_u('/admin/retries')}">
   {c.csrf}
   <div class="note">When a Request fails to download, Usher retries it in Seerr by itself after 1 hour, then 6 hours, then every 24 hours, and stops as soon as it is no longer failed. The Requester is told when the next try is, and again if every try failed.</div>
   <label class="inline-check"><input type="checkbox" name="auto_retry_failed"{v.checked("auto_retry_failed")}> Retry failed Requests automatically</label>
@@ -1527,7 +1563,7 @@ def _form_arr(c: _Ctx, label: str, key: str, port: str) -> str:
     """Radarr and Sonarr share one shape: a URL, an API key, Test and Save."""
     s, v = c.s, c.v
     return f"""
-<form id="{key}-form" method="POST" action="/admin/{key}">
+<form id="{key}-form" method="POST" action="{_u('/admin/' + key)}">
   {c.csrf}
   <label>{label} URL <span class="note">optional</span></label>
   <input type="text" name="{key}_url" value="{_esc(v.text(f"{key}_url"))}" placeholder="http://192.0.2.10:{port}">
@@ -1554,7 +1590,7 @@ def _form_sonarr(c: _Ctx) -> str:
 def _form_bazarr(c: _Ctx) -> str:
     s, v = c.s, c.v
     return f"""
-<form id="bazarr-form" method="POST" action="/admin/bazarr">
+<form id="bazarr-form" method="POST" action="{_u('/admin/bazarr')}">
   {c.csrf}
   <label>Bazarr URL <span class="note">optional</span></label>
   <input type="text" name="bazarr_url" value="{_esc(v.text("bazarr_url"))}" placeholder="http://192.0.2.10:6767">
@@ -1590,13 +1626,13 @@ def _relies_on_html(s: Settings, keys) -> str:
     for key in keys:
         t, st = TOPIC_BY_KEY[key], _topic_status(key, s)
         pills.append(
-            f'<a class="pill" href="/admin/{key}"><span class="pill-dot '
+            f'<a class="pill" href="{_u("/admin/" + key)}"><span class="pill-dot '
             f'st-{st.level}" aria-hidden="true"></span>{_esc(t.title)}: '
             f'{_esc(st.text)}</a>')
         if st.level == "failed":
             notes.append(
                 f'<div class="relies-note">{_esc(t.title)} failed its last '
-                f'test. {_esc(t.affects)} <a href="/admin/{key}">Open '
+                f'test. {_esc(t.affects)} <a href="{_u("/admin/" + key)}">Open '
                 f'{_esc(t.title)}</a></div>')
     return (f'<div class="relies"><span class="relies-label">Relies on</span>'
             f'{"".join(pills)}</div>{"".join(notes)}')
@@ -1615,7 +1651,7 @@ def _form_autofix(c: _Ctx) -> str:
     limit_lock = ' readonly class="locked"' if unlimited else ""
     return f"""
 {_relies_on_html(s, ("radarr", "sonarr"))}
-<form id="autofix-form" method="POST" action="/admin/autofix">
+<form id="autofix-form" method="POST" action="{_u('/admin/autofix')}">
   {c.csrf}
   <label>Allowed Telegram User IDs</label>
   <label class="inline-check" for="autofix-allow-all">
@@ -1650,7 +1686,7 @@ def _form_autofix(c: _Ctx) -> str:
 def _form_tickets(c: _Ctx) -> str:
     v = c.v
     return f"""
-<form id="tickets-form" method="POST" action="/admin/tickets">
+<form id="tickets-form" method="POST" action="{_u('/admin/tickets')}">
   {c.csrf}
   <label class="inline-check" for="ticket-followups">
     <input type="checkbox" id="ticket-followups" name="ticket_followups_enabled"{v.checked("ticket_followups_enabled")}>
@@ -1675,7 +1711,7 @@ def _form_tickets(c: _Ctx) -> str:
 
 def _form_password(c: _Ctx) -> str:
     return f"""
-<form method="POST" action="/admin/password">
+<form method="POST" action="{_u('/admin/password')}">
   {c.csrf}
   <label>Current password</label>
   <input type="password" name="current" required>
@@ -1690,7 +1726,7 @@ def _form_password(c: _Ctx) -> str:
 
 def _form_backup(c: _Ctx) -> str:
     return f"""
-<form method="POST" action="/admin/backup">
+<form method="POST" action="{_u('/admin/backup')}">
   {c.csrf}
   <h2>Download Backup</h2>
   <div class="note">ZIP of settings, the database, and the encryption key.</div>
@@ -1701,7 +1737,7 @@ def _form_backup(c: _Ctx) -> str:
   <button type="submit" class="secondary">Download Backup</button>{c.marker("backup")}
 </form>
 
-<form method="POST" action="/admin/restore" enctype="multipart/form-data">
+<form method="POST" action="{_u('/admin/restore')}" enctype="multipart/form-data">
   {c.csrf}
   <h2>Restore from Backup</h2>
   <input type="file" name="backup" accept=".zip,.usher-backup,{LEGACY_BACKUP_EXT}" required>
@@ -1730,7 +1766,7 @@ def _topbar(csrf: str) -> str:
     return f"""<div class="topbar">
   <span class="version">Usher v{_esc(USHER_VERSION)}</span>
   <button type="button" id="theme-toggle" class="theme-toggle" aria-label="Switch theme"></button>
-  <form method="POST" action="/admin/logout" class="logout-form">{csrf}
+  <form method="POST" action="{_u('/admin/logout')}" class="logout-form">{csrf}
     <button type="submit" class="logout">Log out</button>
   </form>
 </div>"""
@@ -1762,7 +1798,7 @@ def _failure_banners(s: Settings) -> str:
             f'<div class="banner-bad" role="group" aria-label="{_esc(t.title)} failed">'
             f'<div class="banner-text"><b class="banner-lead">{_esc(t.title)} '
             f'failed its last test.</b> {_esc(detail)} {_esc(t.affects)}</div>'
-            f'<a class="btn-bad" href="/admin/{t.key}">Fix {_esc(t.title)}</a>'
+            f'<a class="btn-bad" href="{_u("/admin/" + t.key)}">Fix {_esc(t.title)}</a>'
             f'</div>')
     return "".join(out)
 
@@ -1777,7 +1813,7 @@ def _overview_page(s: Settings, *, csrf_token: str = "") -> str:
                 continue
             req = '<span class="req">Required</span>' if t.required else ""
             rows.append(
-                f'<a class="row" href="/admin/{t.key}">'
+                f'<a class="row" data-key="{t.key}" href="{_u("/admin/" + t.key)}">'
                 f'<span class="row-main"><span class="row-name">{_esc(t.title)}'
                 f'{req}</span><span class="row-desc">{_esc(t.blurb)}</span></span>'
                 f'{_status_html(_topic_status(t.key, s))}'
@@ -1827,7 +1863,7 @@ def _topic_page(
 
     card = _FORMS[topic](_Ctx(s, _Vals(s, form), csrf, marker, webhook_url))
     return _page(t.title, f"""
-<a class="back" href="/admin">&larr; Back to Settings</a>
+<a class="back" href="{_u('/admin')}">&larr; Back to Settings</a>
 <h1>{_esc(t.title)}</h1>
 <p class="lede">{_esc(t.lede)}</p>
 {card}
@@ -1983,7 +2019,7 @@ async def setup_get(request: web.Request) -> web.Response:
 
     body = _page("Setup", f"""
 <h1>Set up Usher</h1>
-<form id="setup-form" class="wizard" method="POST" action="/admin/setup">
+<form id="setup-form" class="wizard" method="POST" action="{_u('/admin/setup')}">
   {_csrf_input(csrf)}
   <div class="wiz-ui wiz-progress" id="wiz-bar" role="progressbar"
        aria-label="Setup progress" aria-valuemin="1" aria-valuemax="3" aria-valuenow="1">
@@ -2028,7 +2064,7 @@ async def setup_get(request: web.Request) -> web.Response:
   <div class="wiz-actions">
     <button type="button" class="secondary wiz-ui" id="wiz-back" hidden>Back</button>
     <button type="button" class="secondary wiz-ui" id="wiz-test" hidden
-            data-url="{SETUP_TEST_SEERR_PATH}">Test</button>
+            data-url="{_u(SETUP_TEST_SEERR_PATH)}">Test</button>
     <button type="button" class="wiz-ui wiz-primary" id="wiz-next">Save and continue</button>
     <button type="submit" class="wiz-primary" id="wiz-finish">Save &amp; Start Usher</button>
   </div>
@@ -2065,7 +2101,7 @@ async def setup_post(request: web.Request) -> web.Response:
         if not submitted or not safe_compare(submitted, setup_token):
             audit("setup_token_fail", ip=client_ip(request))
             body = _page("Setup", _flash(error="Invalid setup token.") +
-                         '<p><a href="/admin/setup">Try again</a></p>')
+                         f'<p><a href="{_u("/admin/setup")}">Try again</a></p>')
             return web.Response(text=body, content_type="text/html", status=403)
 
     username = (form.get("username") or "").strip()
@@ -2115,7 +2151,7 @@ async def setup_post(request: web.Request) -> web.Response:
         errors.append("Seerr API Key required.")
 
     if errors:
-        body = _page("Setup", _flash(error=" ".join(errors)) + '<p><a href="/admin/setup">Try again</a></p>')
+        body = _page("Setup", _flash(error=" ".join(errors)) + f'<p><a href="{_u("/admin/setup")}">Try again</a></p>')
         return web.Response(text=body, content_type="text/html", status=400)
 
     s = store.settings
@@ -2140,9 +2176,9 @@ async def setup_post(request: web.Request) -> web.Response:
         except Exception as exc:
             logger.exception("on_settings_changed failed during setup", exc_info=exc)
 
-    body = _page("Setup", """
+    body = _page("Setup", f"""
 <h1>Setup Complete</h1>
-<p>Usher is restarting. In about 10 seconds, <a href="/admin">open the panel</a> and log in.</p>
+<p>Usher is restarting. In about 10 seconds, <a href="{_u('/admin')}">open the panel</a> and log in.</p>
 """)
     return web.Response(text=body, content_type="text/html")
 
@@ -2156,7 +2192,7 @@ async def login_get(request: web.Request) -> web.Response:
     csrf = csrf_for_request(request)
     body = _page("Login", f"""
 <h1>Usher Admin</h1>
-<form method="POST" action="/admin/login">
+<form method="POST" action="{_u('/admin/login')}">
   {_csrf_input(csrf)}
   <label>Username</label>
   <input type="text" name="username" required autofocus>
@@ -2193,7 +2229,7 @@ async def _login_attempt(request: web.Request, form) -> web.Response:
     def _locked_response(locked: float) -> web.Response:
         body = _page("Login", _flash(
             error=f"Too many failed attempts. Try again in {int(locked)}s."
-        ) + '<p><a href="/admin/login">Back</a></p>')
+        ) + f'<p><a href="{_u("/admin/login")}">Back</a></p>')
         return web.Response(text=body, content_type="text/html", status=429,
                             headers={"Retry-After": str(int(locked))})
 
@@ -2277,7 +2313,7 @@ async def _login_attempt(request: web.Request, form) -> web.Response:
                 _global_throttle.record_failure(_GLOBAL_KEY)
         audit("login_fail", user=username or "-", ip=ip)
         body = _page("Login", _flash(error="Invalid credentials.") +
-                     '<p><a href="/admin/login">Try again</a></p>')
+                     f'<p><a href="{_u("/admin/login")}">Try again</a></p>')
         return web.Response(text=body, content_type="text/html", status=401)
 
     if device_id is not None:
@@ -3173,9 +3209,9 @@ async def _restore_upload_locked(request: web.Request) -> web.Response:
             # ones, and a Save from this page would write them over the
             # restored file once the restart lands. The reason and the snapshot
             # path stay in the log.
-            body = _page("Restore", """
+            body = _page("Restore", f"""
 <h1>Restore failed partway</h1>
-<p>Usher is restarting. In a few seconds, <a href="/admin">open the panel</a> and check the restored settings.</p>
+<p>Usher is restarting. In a few seconds, <a href="{_u('/admin')}">open the panel</a> and check the restored settings.</p>
 <p class="note">Some files were already replaced. Details are in the Usher log.</p>
 """)
             return web.Response(text=body, content_type="text/html", status=500)
@@ -3199,7 +3235,7 @@ async def _restore_upload_locked(request: web.Request) -> web.Response:
     )
     body = _page("Restore", f"""
 <h1>Restore Complete</h1>
-<p>Usher is restarting. In a few seconds, <a href="/admin">open the panel</a>.</p>
+<p>Usher is restarting. In a few seconds, <a href="{_u('/admin')}">open the panel</a>.</p>
 {snapshot_note}
 """)
     return web.Response(text=body, content_type="text/html")
@@ -3662,8 +3698,11 @@ async def test_all(request: web.Request) -> web.Response:
             "detail": detail,
             "status_html": _status_html(_topic_status(key, s)),
         })
+    # The banners go into the overview, so they link from its path.
+    with _page_root("/admin"):
+        banners_html = _failure_banners(s)
     return web.json_response({"ok": True, "results": results,
-                              "banners_html": _failure_banners(s)})
+                              "banners_html": banners_html})
 
 
 def _self_test_host(request: web.Request) -> str:
@@ -3744,16 +3783,16 @@ PUBLIC_ADMIN_PATHS = SETUP_PATHS | {"/admin/login"}
 
 # POSTs that never write settings, so they stay open during a pending restart.
 _READ_ONLY_POSTS = {"/admin/logout", "/admin/backup"}
-RESTARTING_MSG = "Usher is restarting. In a moment, open /admin again."
+RESTARTING_MSG = "Usher is restarting. In a moment, open the panel again."
 SAVE_SKIPPED_MSG = "Usher is restarting; your change was not saved."
 
 
 def _restarting_response() -> web.Response:
     """The no-form page served while a restart is pending: the in-memory
     settings are stale after a restore, so no settings page or form is shown."""
-    body = _page("Restarting", """
+    body = _page("Restarting", f"""
 <h1>Usher is restarting</h1>
-<p>In a moment, <a href="/admin">open the panel</a> again.</p>
+<p>In a moment, <a href="{_u('/admin')}">open the panel</a> again.</p>
 """)
     return web.Response(text=body, content_type="text/html", status=503)
 
@@ -3771,6 +3810,33 @@ def _blocked_by_restart(request: web.Request) -> bool:
         return True  # the overview and the topic pages, with live forms
     return (request.method == "POST" and path not in _READ_ONLY_POSTS
             and not path.startswith("/admin/test/"))
+
+
+def _relative_location(resp: web.StreamResponse, request_path: str) -> None:
+    """Make a redirect's Location that starts with "/" relative to the
+    request path, so the browser stays under the proxy's prefix."""
+    loc = resp.headers.get("Location", "")
+    if loc.startswith("/") and not loc.startswith("//"):
+        resp.headers["Location"] = _root_for(request_path) + loc[1:]
+
+
+@web.middleware
+async def relative_urls_middleware(request: web.Request, handler):
+    """Sets the page's relative root for every /admin request, and makes
+    every redirect relative, raised or returned, here or in auth_middleware."""
+    path = request.path
+    if not path.startswith("/admin"):
+        return await handler(request)
+    token = _panel_root.set(_root_for(path))
+    try:
+        resp = await handler(request)
+    except web.HTTPException as exc:
+        _relative_location(exc, path)
+        raise
+    finally:
+        _panel_root.reset(token)
+    _relative_location(resp, path)
+    return resp
 
 
 @web.middleware
@@ -3842,6 +3908,7 @@ def attach_webui(
     app["restore_lock"] = asyncio.Lock()
     # Only requests from these CIDRs (TRUSTED_PROXIES) may set X-Forwarded-*.
     app["trusted_proxies"] = trusted_proxies
+    app.middlewares.append(relative_urls_middleware)
     app.middlewares.append(auth_middleware)
     app.router.add_get("/admin/setup", setup_get)
     app.router.add_post("/admin/setup", setup_post)

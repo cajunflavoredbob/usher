@@ -28,7 +28,7 @@ from plex import PlexClient
 from bazarr import BazarrClient
 from radarr import RadarrClient
 from seerr import SeerrClient, REQUIRED_WEBHOOK_TYPES
-from settings import SettingsStore, load_or_create_session_secret, public_base_url
+from settings import SettingsStore, admin_ui_url, load_or_create_session_secret
 from sabnzbd import SabnzbdClient
 from plex_server import PlexServerClient
 from tautulli import TautulliClient
@@ -1054,11 +1054,8 @@ async def _post_init(app: Application) -> None:
         logger.exception("Startup autofix-history prune failed (non-fatal)", exc_info=exc)
 
     admin_id = app.bot_data["admin_id"]
-    base = public_base_url(settings_store.settings.usher_public_url)
-    if base:
-        admin_url = f"{base}/admin"
-    else:
-        admin_url = f"http://<host>:{app.bot_data['http_port']}/admin"
+    admin_url = admin_ui_url(settings_store.settings.usher_public_url,
+                             app.bot_data["http_port"])
     # HTML + escape like every other dynamic surface: format_status carries
     # upstream error bodies, and one unbalanced Markdown metacharacter in
     # them makes Telegram reject the whole message -- exactly when a

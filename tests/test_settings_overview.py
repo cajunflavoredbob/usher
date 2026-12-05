@@ -96,7 +96,7 @@ async def test_the_overview_lists_every_topic_in_three_lists(client):
     labels = re.findall(r'class="group-label">([^<]+)<', html)
     assert labels == ["Connections", "What Usher does", "Account"]
     for page in TOPIC_PAGES:
-        assert f'<a class="row" href="/admin/{page}">' in html
+        assert f'<a class="row" data-key="{page}" href="./admin/{page}">' in html
     # No tab strip remains.
     assert "tab-labels" not in html and 'type="radio"' not in html
 
@@ -104,7 +104,7 @@ async def test_the_overview_lists_every_topic_in_three_lists(client):
 async def test_the_overview_rows_follow_their_lists(client):
     html = await (await _get(client, "/admin")).text()
     lists = re.findall(r'<div class="list">(.*?)</div></section>', html, re.S)
-    hrefs = [re.findall(r'href="/admin/(\w+)"', chunk) for chunk in lists]
+    hrefs = [re.findall(r'href="\./admin/(\w+)"', chunk) for chunk in lists]
     assert hrefs == [["telegram", "seerr", "plex", "radarr", "sonarr",
                       "bazarr", "tautulli", "sabnzbd"],
                      ["messages", "alarms", "retries", "autofix", "tickets"],
@@ -115,7 +115,7 @@ async def test_connection_rows_say_set_up_or_not_and_seerr_and_the_bot_are_requi
     s = client.store.settings
     s.plex_server_url, s.plex_server_token = "http://192.0.2.10:32400", "t"
     html = await (await _get(client, "/admin")).text()
-    row = {k: re.search(rf'<a class="row" href="/admin/{k}">(.*?)</a>',
+    row = {k: re.search(rf'<a class="row" data-key="{k}" href="./admin/{k}">(.*?)</a>',
                         html, re.S).group(1) for k in TOPIC_PAGES}
     assert "Required" in row["seerr"] and "Not tested yet" in row["seerr"]
     assert "Required" in row["telegram"] and "Not tested yet" in row["telegram"]
@@ -128,7 +128,7 @@ async def test_connection_rows_say_set_up_or_not_and_seerr_and_the_bot_are_requi
 
 def _row_status(html, key):
     """The status block of one overview row."""
-    row = re.search(rf'<a class="row" href="/admin/{key}">(.*?)</a>', html, re.S)
+    row = re.search(rf'<a class="row" data-key="{key}" href="./admin/{key}">(.*?)</a>', html, re.S)
     return re.search(r'<span class="row-status [^"]*">.*</span>(?=<span class="chev")',
                      row.group(1), re.S).group(0)
 
@@ -160,7 +160,7 @@ async def test_a_row_with_no_when_line_still_keeps_its_dot_beside_the_word(clien
 async def test_a_seerr_row_without_a_key_reads_not_set_up(client):
     client.store.settings.seerr_api_key = ""
     html = await (await _get(client, "/admin")).text()
-    seerr = re.search(r'<a class="row" href="/admin/seerr">(.*?)</a>',
+    seerr = re.search(r'<a class="row" data-key="seerr" href="./admin/seerr">(.*?)</a>',
                       html, re.S).group(1)
     assert "Not set up" in seerr and "Required" in seerr
 
@@ -170,13 +170,13 @@ async def test_feature_rows_show_a_short_summary(client):
     s.radarr_url, s.radarr_api_key = "http://192.0.2.10:7878", "k"
     client.store.settings.digest_enabled = True
     html = await (await _get(client, "/admin")).text()
-    tg = re.search(r'<a class="row" href="/admin/messages">(.*?)</a>',
+    tg = re.search(r'<a class="row" data-key="messages" href="./admin/messages">(.*?)</a>',
                    html, re.S).group(1)
-    af = re.search(r'<a class="row" href="/admin/autofix">(.*?)</a>',
+    af = re.search(r'<a class="row" data-key="autofix" href="./admin/autofix">(.*?)</a>',
                    html, re.S).group(1)
     assert "8 of 8 on" in tg
     assert "Movies only" in af
-    tk = re.search(r'<a class="row" href="/admin/tickets">(.*?)</a>',
+    tk = re.search(r'<a class="row" data-key="tickets" href="./admin/tickets">(.*?)</a>',
                    html, re.S).group(1)
     assert "Follow up after 3 days" in tk
     s.ticket_followups_enabled = False
@@ -212,7 +212,7 @@ async def test_rows_are_large_keyboard_targets_with_a_visible_focus_ring(client)
 async def test_old_tab_links_redirect_to_the_new_page(client, tab, page):
     r = await _get(client, f"/admin?tab={tab}")
     assert r.status == 302
-    assert r.headers["Location"] == f"/admin/{page}"
+    assert r.headers["Location"] == f"./admin/{page}"
 
 
 async def test_an_unknown_tab_opens_the_overview(client):
@@ -227,7 +227,7 @@ async def test_each_page_has_a_back_link_and_its_heading(client, page):
     r = await _get(client, f"/admin/{page}")
     html = await r.text()
     assert r.status == 200
-    assert '<a class="back" href="/admin">' in html
+    assert '<a class="back" href="../admin">' in html
     assert "Back to Settings" in html
     assert webui.TOPIC_BY_KEY[page].title in re.search(
         r"<h1>(.*?)</h1>", html).group(1)
@@ -236,14 +236,14 @@ async def test_each_page_has_a_back_link_and_its_heading(client, page):
 @pytest.mark.parametrize("page", TOPIC_PAGES)
 async def test_pages_need_a_sign_in(client, page):
     r = await client.get(f"/admin/{page}", allow_redirects=False)
-    assert r.status == 302 and r.headers["Location"] == "/admin/login"
+    assert r.status == 302 and r.headers["Location"] == "../admin/login"
 
 
 @pytest.mark.parametrize("page", SAVE_ROUTES)
 async def test_save_routes_need_a_sign_in_and_a_csrf_token(client, page):
     r = await client.post(f"/admin/{page}", data=SAVE_ROUTES[page],
                           allow_redirects=False)
-    assert r.status == 302 and r.headers["Location"] == "/admin/login"
+    assert r.status == 302 and r.headers["Location"] == "../admin/login"
     bad = await _post(client, f"/admin/{page}", SAVE_ROUTES[page],
                       csrf="forged")
     assert bad.status == 403
@@ -305,10 +305,10 @@ async def test_the_tickets_page_holds_the_follow_up_fields(client):
 
 async def test_the_backup_page_holds_the_download_and_restore_forms(client):
     html = await (await _get(client, "/admin/backup")).text()
-    assert 'action="/admin/backup"' in html
-    assert 'action="/admin/restore"' in html
+    assert 'action="../admin/backup"' in html
+    assert 'action="../admin/restore"' in html
     pw = await (await _get(client, "/admin/password")).text()
-    assert 'action="/admin/password"' in pw
+    assert 'action="../admin/password"' in pw
 
 
 # Saving
@@ -319,7 +319,7 @@ async def test_a_save_shows_the_saved_marker_on_its_own_page(client, page):
     html = await r.text()
     assert r.status == 200
     assert '<span class="saved-marker ok">' in html
-    assert '<a class="back" href="/admin">' in html
+    assert '<a class="back" href="../admin">' in html
     assert webui.TOPIC_BY_KEY[page].title in re.search(
         r"<h1>(.*?)</h1>", html).group(1)
 
@@ -467,7 +467,7 @@ async def test_the_tickets_save_stores_its_fields_and_keeps_the_rule(client):
 async def test_the_arr_test_routes_need_a_sign_in_and_a_csrf_token(client, which):
     r = await client.post(f"/admin/test/{which}", data={},
                           allow_redirects=False)
-    assert r.status == 302 and r.headers["Location"] == "/admin/login"
+    assert r.status == 302 and r.headers["Location"] == "../../admin/login"
     r = await client.post(f"/admin/test/{which}",
                           data={"csrf_token": "forged"},
                           cookies=_cookies(), allow_redirects=False)
@@ -487,7 +487,7 @@ async def test_a_password_error_and_a_restore_error_land_on_their_own_pages(clie
     html = await r.text()
     assert r.status == 400
     assert "Current password is incorrect." in html
-    assert 'action="/admin/password"' in html and "<h1>Password</h1>" in html
+    assert 'action="../admin/password"' in html and "<h1>Password</h1>" in html
     r = await _post(client, "/admin/backup", {})
     html = await r.text()
     assert r.status == 400

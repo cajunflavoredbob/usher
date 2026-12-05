@@ -78,7 +78,7 @@ async def _post(client, path, fields, csrf=CSRF):
 
 
 def _row(html, key):
-    return re.search(rf'<a class="row" href="/admin/{key}">(.*?)</a>',
+    return re.search(rf'<a class="row" data-key="{key}" href="./admin/{key}">(.*?)</a>',
                      html, re.S).group(1)
 
 
@@ -259,7 +259,7 @@ async def test_a_split_page_save_needs_sign_in_and_a_csrf_token(client, page):
 
 async def test_the_old_telegram_tab_link_lands_on_the_telegram_bot_page(client):
     r = await _get(client, "/admin?tab=telegram")
-    assert r.status == 302 and r.headers["Location"] == "/admin/telegram"
+    assert r.status == 302 and r.headers["Location"] == "./admin/telegram"
 
 
 # Overview summaries
@@ -328,4 +328,4 @@ async def test_the_telegram_bot_row_asks_for_a_missing_token_or_admin(client):
 async def test_the_four_pages_have_overview_rows(client):
     html = await (await _get(client, "/admin")).text()
     for page in PAGES:
-        assert f'<a class="row" href="/admin/{page}">' in html
+        assert f'<a class="row" data-key="{page}" href="./admin/{page}">' in html

@@ -210,7 +210,7 @@ async def test_a_row_refreshed_by_test_all_reads_as_the_overview_draws_it(
     _, body = await _test_all(client)
     html = await (await client.get("/admin", cookies=COOKIES)).text()
     for r in body["results"]:
-        row = re.search(rf'<a class="row" href="/admin/{r["key"]}">(.*?)</a>',
+        row = re.search(rf'<a class="row" data-key="{r["key"]}" href="./admin/{r["key"]}">(.*?)</a>',
                         html, re.S).group(1)
         assert r["status_html"] + '<span class="chev"' in row
     radarr = next(r for r in body["results"] if r["key"] == "radarr")
