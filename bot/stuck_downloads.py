@@ -7,9 +7,11 @@ fields) for the series and movies of the active Fix rows and the grabbing
 Request Progress cards only, keeps the records that belong to one of them (a
 Fix's movie, or its series and one of its expected episodes; a Request's
 movie, or its series within the requested seasons), and flags those whose tracked download status is warning
-or error and whose state is importPending or importBlocked. Only these
-structured fields are used, never message text, and failedPending and failed
-are left to the failed-download handling. A flagged download is Stuck once it
+or error and whose state is importPending or importBlocked, or is downloading
+while the download itself is finished (the record's status is completed): the
+apps leave some finished downloads that need manual help in that state. Only
+these structured fields are used, never message text, and failedPending and
+failed are left to the failed-download handling. A flagged download is Stuck once it
 has been seen flagged for 15 minutes; the first-seen time is stored so a
 restart keeps the clock. One DM per (app, downloadId) however many queue
 records a season pack spreads across, and a "cleared" DM when it goes away.
@@ -84,13 +86,20 @@ Key = tuple[str, str]   # (app, downloadId)
 
 def is_flagged(rec) -> bool:
     """A queue record the app marked as needing manual help: tracked status
-    warning or error AND state importPending or importBlocked. Anything else
-    (ok, failedPending, failed, missing fields) is not."""
+    warning or error AND either state importPending or importBlocked, or state
+    downloading with the download itself finished (status completed). A
+    warning on a download still in progress, and anything else (ok,
+    failedPending, failed, missing fields), is not."""
     if not isinstance(rec, dict):
         return False
     status = str(rec.get("trackedDownloadStatus") or "").lower()
     state = str(rec.get("trackedDownloadState") or "").lower()
-    return status in FLAGGED_STATUSES and state in FLAGGED_STATES
+    if status not in FLAGGED_STATUSES:
+        return False
+    if state in FLAGGED_STATES:
+        return True
+    return (state == "downloading"
+            and str(rec.get("status") or "").lower() == "completed")
 
 
 def belongs_to_fix(app: str, rec, fix) -> bool:

@@ -55,6 +55,22 @@ def test_flag_needs_warning_or_error_and_an_import_state(status, state, want):
     assert is_flagged(_rec(status=status, state=state)) is want
 
 
+@pytest.mark.parametrize("status,dl_status,want", [
+    ("warning", "completed", True),
+    ("error", "Completed", True),
+    ("warning", "downloading", False),
+    ("warning", "paused", False),
+    ("warning", None, False),
+    ("ok", "completed", False),
+])
+def test_a_downloading_state_is_flagged_only_when_the_download_is_finished(
+        status, dl_status, want):
+    rec = _rec(status=status, state="downloading")
+    if dl_status is not None:
+        rec["status"] = dl_status
+    assert is_flagged(rec) is want
+
+
 def test_non_dict_record_is_not_flagged():
     assert is_flagged("x") is False
 
@@ -158,9 +174,12 @@ async def _movie_fix(store, movie=7):
         ticket_id=2, ticket_url="http://seerr/issue/2", radarr_movie_id=movie)
 
 
-def _sonarr_rec(episode=101, **kw):
-    return _rec(seriesId=10, episodeId=episode,
-                series={"titleSlug": "show-slug"}, **kw)
+def _sonarr_rec(episode=101, dl_status=None, **kw):
+    rec = _rec(seriesId=10, episodeId=episode,
+               series={"titleSlug": "show-slug"}, **kw)
+    if dl_status is not None:
+        rec["status"] = dl_status
+    return rec
 
 
 def _sonarr(records):
@@ -238,6 +257,28 @@ async def test_record_listing_the_expected_episode_in_episodes_counts(fresh_stor
     await check_stuck(ctx, NOW - 20 * MIN)
     await check_stuck(ctx, NOW)
     assert len(_sent(ctx)) == 1
+
+
+async def test_a_finished_download_left_downloading_with_a_warning_becomes_stuck(
+        fresh_store):
+    await _tv_fix(fresh_store)
+    ctx = _ctx(fresh_store, sonarr=_sonarr(
+        [_sonarr_rec(state="downloading", dl_status="completed")]))
+    ctx.bot_data["sonarr"].get_manual_import = AsyncMock(return_value=[])
+    await check_stuck(ctx, NOW - 20 * MIN)
+    assert _sent(ctx) == []
+    await check_stuck(ctx, NOW)
+    (call,) = _sent(ctx)
+    assert "Stuck download" in call.kwargs["text"]
+
+
+async def test_a_warning_on_a_download_still_in_progress_never_alarms(fresh_store):
+    await _tv_fix(fresh_store)
+    ctx = _ctx(fresh_store, sonarr=_sonarr(
+        [_sonarr_rec(state="downloading", dl_status="downloading")]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    assert _sent(ctx) == []
 
 
 async def test_ok_and_failed_pending_records_never_alarm(fresh_store):
@@ -1788,3 +1829,25 @@ async def test_a_forbidden_error_does_not_try_other_keyboards(fresh_store):
     ctx.bot.send_message = AsyncMock(side_effect=Forbidden("blocked"))
     await _first_dm(fresh_store, ctx)
     assert len(_sent(ctx)) == 1        # one attempt, not one per keyboard
+
+
+# --- a finished download left downloading with a warning ---------------------
+
+def _finished_downloading_pack():
+    return [dict(r, status="completed", trackedDownloadState="downloading")
+            for r in _pack_recs()]
+
+
+async def test_remove_works_on_a_finished_download_left_downloading(fresh_store):
+    ctx, sonarr, _ = await _told_pack(fresh_store, _finished_downloading_pack())
+    q = await _remove_tap(ctx)
+    sonarr.remove_queue_records.assert_awaited_once_with([1101, 1102, 1103])
+    assert "Removed it" in q.edits[0]["text"]
+
+
+async def test_import_works_on_a_finished_download_left_downloading(fresh_store):
+    ctx, sonarr, call = await _told_importable(
+        fresh_store, PACK_PREVIEW, _finished_downloading_pack())
+    q = await _import_tap(ctx)
+    sonarr.manual_import.assert_awaited_once()
+    assert "Sent the import (3 episodes)" in q.edits[0]["text"]
