@@ -109,7 +109,7 @@ class Settings:
     bazarr_searches_per_pass: int = DEFAULT_BAZARR_SEARCHES_PER_PASS
     # Subtitle languages (Bazarr code2s) Usher adds to every title's language
     # profile whoever asked, and the one language every User has until they
-    # change their own picks ("" for none).
+    # tap a language or None on their Subtitles card ("" for none).
     bazarr_always_get: list[str] = field(default_factory=list)
     bazarr_default_language: str = ""
     sabnzbd_url: str = ""

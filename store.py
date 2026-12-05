@@ -1931,7 +1931,7 @@ class UserStore:
         """{telegram_id: Subtitle languages as Usher uses them} for every
         user with a mapping row (only `telegram_id` when given), the users
         with none left out. A user's languages are their own rows once they
-        have tapped their Subtitles card or hold any row, else the Admin's
+        have tapped a language or None on their Subtitles card or hold any row, else the Admin's
         `default` (none when it is empty). A user who tapped None has an
         explicit empty choice, which the default does not override."""
         one = telegram_id is not None
@@ -1957,7 +1957,7 @@ class UserStore:
     async def effective_subtitle_languages(self, telegram_id: int,
                                            default: str = "") -> list[str]:
         """One user's Subtitle languages as Usher uses them: their own rows
-        once they have tapped their Subtitles card or hold any row, else the
+        once they have tapped a language or None on their Subtitles card or hold any row, else the
         Admin's `default` (none when it is empty). A user who tapped None
         has an explicit empty choice, which the default does not override.
         A user with no mapping row has none."""
@@ -2028,7 +2028,8 @@ class UserStore:
         title already tried keeps its place in the line. With `max_rows`, when
         more rows than that are queued the oldest titles (by their oldest
         row, never the title just added to) go with all their rows until the
-        rest fit; returns how many titles went."""
+        rest fit, or only the title just added to is left; returns how many
+        titles went."""
         def _do() -> int:
             with self._conn() as c:
                 c.executemany(

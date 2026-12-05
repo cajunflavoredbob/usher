@@ -27,7 +27,7 @@ language added later to a title already tried keeps that title's place in the
 line, so a long wait list cannot starve newer titles and a repeat request
 cannot cut the line. Rows older than PENDING_MAX_AGE_S are dropped with a log
 line, and the table holds at most PENDING_ROWS_MAX rows: past that the oldest
-titles go, each with all its rows. The same pass works through the titles that
+titles go, each with all its rows, unless the title just added to holds more on its own. The same pass works through the titles that
 have no profile, filling up to FILL_TITLES_MAX of each kind in a pass (a title
 that cannot be filled does not count toward it), giving them the Always get
 languages (nothing when Always get is empty). A User changing their languages later
@@ -51,14 +51,16 @@ logger = logging.getLogger("usher")
 # to it, so it is probably gone.
 PENDING_MAX_AGE_S = 14 * 86400
 # Most rows the pending table holds; past it the oldest titles go (all their
-# rows), with a log line.
+# rows), unless the title just added to holds more on its own, with a log line.
 PENDING_ROWS_MAX = 1000
 # Most pending titles one pass tries, and most profile-less titles of each kind
 # it fills.
 PASS_TITLES_MAX = 100
 FILL_TITLES_MAX = 200
 # Titles read and given a profile under one hold of the settings write lock,
-# so an add or an Admin change waits for at most this many reads and one write.
+# so an add or an Admin change waits for at most FILL_CHUNK title reads plus one
+# profile lookup, one possible profile write and one profile assignment, each
+# bounded by CALL_DEADLINE_S.
 FILL_CHUNK = 5
 # Titles in a row whose languages could not be added (in the pending part of a
 # pass; the fill of profile-less titles is not counted) that end that part.

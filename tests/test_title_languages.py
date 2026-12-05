@@ -628,7 +628,7 @@ async def test_tapping_another_language_keeps_the_default_as_a_pick_and_tapping_
 
 # --- Everyone's languages, the default included ------------------------------
 
-async def test_every_users_languages_count_the_default_until_they_touch_the_card(
+async def test_every_users_languages_count_the_default_until_they_tap_a_language_or_none(
         rig):
     await rig.user(ALICE)
     await rig.user(12, "fr")
