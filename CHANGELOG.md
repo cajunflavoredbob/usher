@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Warnings before Restore and an unprotected backup**: Restore now has a box to tick, "I understand this overwrites my current settings and data", and Usher refuses the upload without it, even from a browser that skips the tick. Downloading a backup without a passphrase needs its box ticked too, now worded as "I understand a backup without a passphrase holds every key and token in plain text". A backup with a passphrase downloads with no extra step. Neither asks for the password again.
+- **Warnings before Restore and a backup without a passphrase**: the Backup page now shows a pop-up before Restore ("Restore overwrites your current settings and data. Continue?") and before a download with the passphrase left empty ("This backup has no passphrase, so it holds every key and token in plain text. Download anyway?"). OK goes ahead and Cancel leaves the page as it was. A backup with a passphrase downloads with no pop-up, and the plain text warning on that form shows only while the passphrase is empty. Without scripts the page shows a box to tick instead, and Usher refuses the upload or the download without it, even from a browser that skips the tick. Neither asks for the password again.
 - **Large disks show their sizes in TB**: the status screen's Free space list and the low disk space alarm now show a size of 1 TB or more in TB, for example "104.3 TB of 214.6 TB", and keep GB below that. Each size picks its own unit. Sizes use binary units (1 TB is 1024 GB), the same as the Low disk GB setting, which stays in GB.
 
 ### Fixed

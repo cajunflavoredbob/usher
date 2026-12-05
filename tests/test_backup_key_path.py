@@ -169,7 +169,8 @@ async def test_a_restore_without_the_confirm_field_is_refused_and_changes_nothin
     form = {"csrf_token": CSRF, "passphrase": "", "backup": _plain_backup(data_dir)}
     resp = await client.post("/admin/restore", data=form, cookies=_cookies())
     assert resp.status == 400
-    assert "overwrites" in await resp.text()
+    assert ("Tick the box to confirm that Restore overwrites your current "
+            "settings and data.") in await resp.text()
     assert (data_dir / "settings.json").read_bytes() == before
     assert not list(data_dir.glob("pre-restore-*"))
 
@@ -178,3 +179,63 @@ async def test_the_restore_form_has_a_required_confirm_checkbox(env):
     client, data_dir, key_path = env
     html = await (await client.get("/admin/backup", cookies=_cookies())).text()
     assert 'name="confirm_restore" value="1" required' in html
+
+
+async def test_the_backup_page_carries_the_pop_up_warnings_script(env):
+    client, data_dir, key_path = env
+    html = await (await client.get("/admin/backup", cookies=_cookies())).text()
+    # The panel sends no Content-Security-Policy, so its inline script runs.
+    assert "Content-Security-Policy" not in (await client.get(
+        "/admin/backup", cookies=_cookies())).headers
+    assert "window.confirm" in html
+    assert 'data-confirm="Restore overwrites your current settings and data. Continue?"' in html
+    assert ('data-confirm="This backup has no passphrase, so it holds every key '
+            'and token in plain text. Download anyway?"') in html
+    assert 'data-confirm-when-empty="passphrase"' in html
+    assert 'id="plain-text-warning"' in html
+
+
+async def test_the_restore_warning_is_said_once_and_keeps_the_snapshot_line(env):
+    client, data_dir, key_path = env
+    html = await (await client.get("/admin/backup", cookies=_cookies())).text()
+    assert "A snapshot is saved first." in html
+    assert html.count("overwrites my current settings and data") == 0
+    assert "I understand this overwrites" not in html
+
+
+def _run_confirm_script(tmp_path, passphrase, answer):
+    import json
+    import pathlib
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    src = tmp_path / "s.js"
+    src.write_text(webui.SCRIPT.replace("<script>", "").replace("</script>", ""),
+                   encoding="utf-8")
+    harness = pathlib.Path(__file__).parent / "_confirm_harness.js"
+    out = subprocess.run([node, str(harness), str(src), passphrase, answer],
+                         capture_output=True, text=True, check=True).stdout
+    return json.loads(out)
+
+
+def test_ok_on_the_pop_up_ticks_the_box_and_lets_the_form_submit(tmp_path):
+    out = _run_confirm_script(tmp_path, "", "yes")
+    assert out["asked"] == 1 and not out["prevented"] and out["checked"]
+    # The pop-up replaces the box, so the box is hidden and not required.
+    assert out["hiddenBox"] and not out["required"]
+
+
+def test_cancel_on_the_pop_up_stops_the_submit_and_ticks_nothing(tmp_path):
+    out = _run_confirm_script(tmp_path, "", "no")
+    assert out["asked"] == 1 and out["prevented"] and not out["checked"]
+
+
+def test_a_typed_passphrase_skips_the_pop_up_and_hides_the_plain_text_note(tmp_path):
+    out = _run_confirm_script(tmp_path, "a-long-passphrase", "no")
+    assert out["asked"] == 0 and not out["prevented"]
+    assert out["warningHidden"] is True
+    # Emptying the field again is covered by the first case: shown when empty.
+    empty = _run_confirm_script(tmp_path, "", "yes")
+    assert empty["warningHidden"] is False and empty["warningAfterTyping"] is True

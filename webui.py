@@ -527,6 +527,7 @@ form h2 { margin-top: 26px; }
 form input[type="hidden"] + h2 { margin-top: 0; }
 form { background: var(--surface); padding: 20px; border-radius: 8px; margin-bottom: 20px; }
 label { display: block; margin: 12px 0 4px; font-weight: 600; color: var(--label); }
+label[hidden] { display: none; }
 input[type="text"], input[type="password"], input[type="file"], textarea, select {
   width: 100%; box-sizing: border-box; padding: 8px;
   border: 1px solid var(--border); border-radius: 4px;
@@ -999,6 +1000,30 @@ SCRIPT = """
       }
     });
   })();
+  // Pop-up warnings (Backup page): a form with data-confirm asks first. With
+  // data-confirm-when-empty, only when that field is empty. OK ticks the
+  // form's confirm box and submits; Cancel leaves the page as it was. The
+  // box is hidden here because the pop-up replaces it; without this script
+  // the box stays and the server still requires it.
+  document.querySelectorAll('form[data-confirm]').forEach(function (form) {
+    var box = form.querySelector('[data-confirm-box] input[type=checkbox]');
+    var boxLabel = form.querySelector('[data-confirm-box]');
+    var field = form.dataset.confirmWhenEmpty
+      ? form.elements[form.dataset.confirmWhenEmpty] : null;
+    if (boxLabel) boxLabel.hidden = true;
+    if (box) box.required = false;
+    form.addEventListener('submit', function (ev) {
+      if (field && field.value) return;
+      if (!window.confirm(form.dataset.confirm)) { ev.preventDefault(); return; }
+      if (box) box.checked = true;
+    });
+    if (field) {
+      var warning = document.getElementById('plain-text-warning');
+      var sync = function () { if (warning) warning.hidden = !!field.value; };
+      field.addEventListener('input', sync);
+      sync();
+    }
+  });
 })();
 </script>
 """
@@ -1887,25 +1912,25 @@ def _form_password(c: _Ctx) -> str:
 
 def _form_backup(c: _Ctx) -> str:
     return f"""
-<form method="POST" action="{_u('/admin/backup')}">
+<form method="POST" action="{_u('/admin/backup')}" data-confirm="This backup has no passphrase, so it holds every key and token in plain text. Download anyway?" data-confirm-when-empty="passphrase">
   {c.csrf}
   <h2>Download Backup</h2>
   <div class="note">ZIP of settings, the database, and the encryption key.</div>
-  <div class="note">⚠️ Unencrypted backups contain every key and token in plain text.</div>
+  <div class="note" id="plain-text-warning">⚠️ A backup without a passphrase holds every key and token in plain text.</div>
   <label>Passphrase <span class="note">recommended</span></label>
   <input type="password" name="passphrase" placeholder="Encrypts the backup">
-  <label><input type="checkbox" name="unencrypted_ok" value="1"> I understand a backup without a passphrase holds every key and token in plain text</label>
+  <label data-confirm-box><input type="checkbox" name="unencrypted_ok" value="1"> I understand a backup without a passphrase holds every key and token in plain text</label>
   <button type="submit" class="secondary">Download Backup</button>{c.marker("backup")}
 </form>
 
-<form method="POST" action="{_u('/admin/restore')}" enctype="multipart/form-data">
+<form method="POST" action="{_u('/admin/restore')}" enctype="multipart/form-data" data-confirm="Restore overwrites your current settings and data. Continue?">
   {c.csrf}
   <h2>Restore from Backup</h2>
   <input type="file" name="backup" accept=".zip,.usher-backup,{LEGACY_BACKUP_EXT}" required>
   <label>Passphrase <span class="note">if encrypted</span></label>
   <input type="password" name="passphrase" placeholder="Leave blank for plain ZIP">
-  <div class="note">Overwrites settings, the database, and the encryption key. A snapshot is saved first.</div>
-  <label><input type="checkbox" name="confirm_restore" value="1" required> I understand this overwrites my current settings and data</label>
+  <div class="note">Restore overwrites your current settings, the database, and the encryption key. A snapshot is saved first.</div>
+  <label data-confirm-box><input type="checkbox" name="confirm_restore" value="1" required> I understand and want to restore</label>
   <button type="submit" class="danger">Restore</button>{c.marker("restore")}
 </form>
 """

@@ -301,3 +301,4 @@ async def test_the_unencrypted_download_acknowledgement_says_what_is_exposed(cli
     html = await (await client.get("/admin/backup", cookies=_cookies())).text()
     assert 'name="unencrypted_ok"' in html
     assert "holds every key and token in plain text" in html
+    assert "nencrypted backup" not in html
