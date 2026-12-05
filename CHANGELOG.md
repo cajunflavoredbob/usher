@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Subtitle languages from the panel**: the Bazarr page has a Subtitle languages section that lists the languages Bazarr has enabled and adds more from a list of the others. A language a User chose shows as in use and cannot be disabled; any other can. A language you add shows on every User's Subtitles card on their next tap, with no restart. Usher sends Bazarr only its list of enabled languages and leaves its other settings and language profiles alone. With Bazarr not connected or not answering, the section says so and the rest of the page still saves.
+- **Subtitle languages from the panel**: the Bazarr page has a Subtitle languages section that lists the languages Bazarr has enabled and adds more from a list of the others. A language a User chose shows as in use and cannot be disabled; any other can. When Usher cannot check which languages Users chose, Disable is not offered and a disable is refused. Two changes made at once from two tabs both apply, and a change is refused rather than switching off an enabled language Usher cannot list. A language you add shows on every User's Subtitles card on their next tap, with no restart. Usher sends Bazarr only its list of enabled languages and leaves its other settings and language profiles alone. With Bazarr not connected or not answering, the section says so and the rest of the page still saves.
 - **Image labels**: the Docker image now carries its name, description, source and license, and an Unraid icon label pointing at the same flashlight icon as the Unraid template.
 
 ### Changed

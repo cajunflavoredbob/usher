@@ -513,6 +513,7 @@ async def test_an_empty_enabled_list_is_refused_before_any_call():
 async def test_a_refused_settings_write_raises_with_the_status():
     client = _client({"/api/system/settings":
                       lambda request: httpx.Response(406, text="bad")})
-    with pytest.raises(PermanentAPIError):
+    with pytest.raises(PermanentAPIError) as exc:
         await client.set_enabled_languages(["en"])
+    assert exc.value.status_code == 406
     await client.close()
