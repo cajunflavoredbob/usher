@@ -5,15 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Changed
-
-- **One word, Subscribe**: every Follow and Unfollow button and message is now Subscribe and Unsubscribe, and Automatic follows is now Automatic subscriptions. Subscribe on a movie tells you once when it arrives. Subscribe on a show tells you when it arrives, if it is not on the server yet, and about each new episode after. Unsubscribe removes all of it. The Requests Hub's Subscriptions button lists movies and shows together, a show once, and the separate Follows button is gone. Shows you followed before show as Subscribed, with nothing to migrate. The welcome text now says "Subscribe to it from request to Watch now". See ADR 0010.
-
 ## [0.23.1] - 2026-12-04
 
 ### Changed
+
+- **One word, Subscribe**: every Follow and Unfollow button and message is now Subscribe and Unsubscribe, and Automatic follows is now Automatic subscriptions. Subscribe on a movie tells you once when it arrives. Subscribe on a show tells you when it arrives, if it is not on the server yet, and about each new episode after. Unsubscribe removes all of it. The Requests Hub's Subscriptions button lists movies and shows together, a show once, and the separate Follows button is gone. Shows you followed before show as Subscribed, with nothing to migrate. The welcome text now says "Subscribe to it from request to Watch now".
 
 - **Telegram bot on the Settings overview**: the Telegram bot is now the first row of the Connections list and shows its last Test result like the other connections. Its Test checks the saved bot token with Telegram. The Test button, a save, Test all and the daily check all run it, and the token never shows in a result. A save that restarts Usher tests the new token first and still restarts when Telegram does not answer in time.
 - **Status column on the overview**: each row's status sits in a right-aligned column by the chevron, with the dot beside its word and the time of the last Test under it. Phones still hide the time. Test all results show the same dot before PASS, FAIL or Skipped.
