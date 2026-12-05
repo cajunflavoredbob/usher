@@ -111,6 +111,19 @@ def test_avatar_shipped_in_image():
     assert "assets/avatar.png" in dockerfile
 
 
+def test_image_icon_label_matches_the_unraid_template_icon():
+    import re
+    from pathlib import Path
+    root = Path(__file__).parent.parent
+    dockerfile = (root / "Dockerfile").read_text()
+    template = (root / "unraid-template.xml").read_text()
+    icon = re.search(r"<Icon>(.*?)</Icon>", template).group(1)
+    assert f'net.unraid.docker.icon="{icon}"' in dockerfile
+    assert 'org.opencontainers.image.title="Usher"' in dockerfile
+    assert ('org.opencontainers.image.source='
+            '"https://github.com/cajunflavoredbob/usher"') in dockerfile
+
+
 async def test_post_init_registers_profile():
     import inspect
     import bot.app as app_mod

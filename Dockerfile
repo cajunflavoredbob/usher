@@ -1,5 +1,13 @@
 FROM python:3.12-slim
 
+# Shown by registries and by Unraid's Docker tab. The icon URL matches the
+# Unraid template's <Icon>.
+LABEL org.opencontainers.image.title="Usher" \
+      org.opencontainers.image.description="Telegram front desk for a Plex server: requests, subscriptions and issue reports" \
+      org.opencontainers.image.source="https://github.com/cajunflavoredbob/usher" \
+      org.opencontainers.image.licenses="MIT" \
+      net.unraid.docker.icon="https://raw.githubusercontent.com/cajunflavoredbob/usher/main/icon.png"
+
 WORKDIR /app
 
 COPY requirements.txt .
