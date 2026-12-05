@@ -300,6 +300,44 @@ def test_gb_limit_still_counts_when_set():
     assert not big.is_low(10, 50)
 
 
+def test_size_just_under_1_tb_stays_in_gb():
+    from bot.alarms import format_size, GB, TB
+    assert format_size(TB - GB) == "1023.0 GB"
+
+
+def test_size_of_exactly_1_tb_shows_in_tb():
+    from bot.alarms import format_size, TB
+    assert format_size(TB) == "1.0 TB"
+
+
+def test_size_that_rounds_up_to_1024_gb_shows_in_tb():
+    from bot.alarms import format_size, TB
+    assert format_size(TB - 1) == "1.0 TB"
+
+
+def test_disk_line_gives_each_size_its_own_unit():
+    from bot.alarms import Disk, GB
+    d = Disk(path="/movies", label="movies", free=512 * GB, total=int(214.6 * 1024 * GB))
+    assert d.describe() == "/movies: 0% free (512.0 GB of 214.6 TB)"
+
+
+def test_big_disk_line_and_low_disk_alarm_use_tb():
+    from bot.alarms import Disk, GB, disk_problems
+    d = Disk(path="/movies", label="movies", free=int(104.3 * 1024 * GB),
+             total=int(214.6 * 1024 * GB))
+    assert d.describe() == "/movies: 49% free (104.3 TB of 214.6 TB)"
+    low = Disk(path="/movies", label="movies", free=int(10.0 * 1024 * GB),
+               total=int(214.6 * 1024 * GB))
+    assert list(disk_problems([low], 10, 0).values()) == [
+        "Low disk space on /movies: 5% free (10.0 TB of 214.6 TB)"]
+
+
+def test_disk_line_with_zero_total_shows_zero_gb():
+    from bot.alarms import Disk
+    line = Disk(path="/x", label="x", free=0, total=0).describe()
+    assert line == "/x: 100% free (0.0 GB of 0.0 GB)"
+
+
 async def test_oversized_health_keeps_free_space_and_plex_in_status(fresh_store):
     items = [_health(msg=_titles(400), source=f"Src{i}") for i in range(30)]
     ctx = _ctx(fresh_store, radarr=_arr(health=items, disks=[_disk()]))

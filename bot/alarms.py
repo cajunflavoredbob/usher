@@ -45,6 +45,7 @@ PLEX_KEY = "plex:offline"
 PLEX_OFFLINE_STRIKES = 2
 PLEX_OFFLINE_TEXT = "<b>Plex</b> server is offline"
 GB = 1024 ** 3
+TB = 1024 * GB
 _APPS = (("radarr", "Radarr"), ("sonarr", "Sonarr"))
 _SLASHES = "/" + chr(92)
 
@@ -157,6 +158,14 @@ def health_problems(service: str, items) -> dict[str, str]:
     return out
 
 
+def format_size(size: int) -> str:
+    """Binary size with one decimal: GB below 1 TB, TB from there up."""
+    gb = round(size / GB, 1)
+    if gb >= 1024:
+        return f"{size / TB:.1f} TB"
+    return f"{gb:.1f} GB"
+
+
 @dataclass
 class Disk:
     path: str
@@ -176,7 +185,7 @@ class Disk:
     def describe(self) -> str:
         name = html.escape(clip(self.path))
         return (f"{name}: {self.percent:.0f}% free "
-                f"({self.free / GB:.1f} GB of {self.total / GB:.1f} GB)")
+                f"({format_size(self.free)} of {format_size(self.total)})")
 
 
 def _norm(path: str) -> str:

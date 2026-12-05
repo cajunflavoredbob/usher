@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Image labels**: the Docker image now carries its name, description, source and license, and an Unraid icon label pointing at the same flashlight icon as the Unraid template.
 
+### Changed
+
+- **Large disks show their sizes in TB**: the status screen's Free space list and the low disk space alarm now show a size of 1 TB or more in TB, for example "104.3 TB of 214.6 TB", and keep GB below that. Each size picks its own unit. Sizes use binary units (1 TB is 1024 GB), the same as the Low disk GB setting, which stays in GB.
+
 ### Fixed
 
 - **Stuck downloads that stay on "downloading"**: a finished download that needs manual help is now caught even when Sonarr or Radarr leaves it in the downloading state with a warning. It becomes a Stuck download after 15 minutes like the others, so the Admin gets the DM and the Progress card shows its line. A warning on a download that is still in progress is not flagged.
