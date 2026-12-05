@@ -9,8 +9,8 @@ Fix's movie, or its series and one of its expected episodes; a Request's
 movie, or its series within the requested seasons), and flags those whose
 tracked download status is warning or error and whose state is importPending
 or importBlocked, or is downloading while the download itself is finished
-(the record's status is completed): the apps can leave a finished download in
-that state. Only these structured fields are used, never message text, and
+(the record's status is completed): a finished download can show up in that
+state. Only these structured fields are used, never message text, and
 failedPending and failed are left to the failed-download handling. A flagged
 download is Stuck once it has been seen flagged for 15 minutes; the
 first-seen time is stored so a restart keeps the clock. One DM per (app,
