@@ -8,8 +8,10 @@ count. A day with nothing new sends nothing, and the feature switch off sends
 nothing. The day is marked sent before the DMs go out, so a restart inside
 the hour never sends it twice (a crash mid-way can drop the rest of that
 day's DMs rather than repeat them). What is marked is the end of the window
-the Digest covered, so a change of the hour or the zone never sends the same
-hours twice or skips any.
+the Digest covered, so no hours are sent twice. Changing the hour skips
+none. Changing the zone skips none unless the new zone's day starts more
+than a day after the last window ended. Older marks are read in the current
+zone, which can be off by hours.
 
 The Notices card holds the two per-user switches: the Digest opt-in and
 automatic follows."""
@@ -166,8 +168,9 @@ async def run_digest_if_due(app, now: Optional[datetime] = None) -> int:
     """Send the Digest when the feature is on, `now` is inside the Admin's
     hour and the day just ended reaches past what the last Digest covered. It
     covers from the later of that day's start and the end of the last
-    Digest's window, so changing the hour or the zone never sends the same
-    hours twice or skips any."""
+    Digest's window, so no hours are sent twice and changing the hour skips
+    none (a zone change can skip hours only when the new zone's day starts
+    more than a day after the last window ended)."""
     now = now or now_local(zone_of(app.bot_data))
     cfg = app.bot_data["settings_store"].settings
     if not (cfg.digest_enabled and cfg.tg_notify_digest):
