@@ -41,8 +41,9 @@ def fix_ownership(data_dir: str, uid: int, gid: int) -> int:
     """chown anything under data_dir (and data_dir itself) not already owned by
     uid:gid. Returns how many entries changed. A symlinked data_dir is resolved
     first; symlinks inside it are changed, not followed. A missing data_dir
-    changes nothing. An entry that cannot be read or changed gets a warning on
-    stderr (the first few in full, then a count) and the walk goes on."""
+    changes nothing. An entry that cannot be examined or changed gets a warning
+    on stderr (the first five in full, then a count) and the walk goes on. A
+    folder that cannot be listed is skipped without one."""
     changed = 0
     failed = 0
 
