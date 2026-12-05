@@ -93,11 +93,13 @@ MYSTATS: Final = "mys"                # "📊 My stats" in the Trending list
 # Availability subscriptions
 SUBSCRIPTION_ADD: Final = "subadd"    # subadd:<media_type>:<tmdb_id>
 SUBSCRIPTION_DEL: Final = "subdel"    # subdel:<id> from /subscriptions
+SUBSCRIPTION_UNDO: Final = "subun"    # subun:<media_type>:<tmdb_id> Unsubscribe on a movie card
 
-# Follows (a standing ask for each new episode of a show)
-FOLLOW_ADD: Final = "folad"           # folad:<tmdb_id> Follow (detail card, notices)
-FOLLOW_DEL: Final = "foldl"           # foldl:<tmdb_id> Unfollow (card, notices, pings)
-FOLLOW_REMOVE: Final = "folrm"        # folrm:<id> Unfollow from the Follows list
+# Follows (a standing ask for each new episode of a show; users see them as
+# Subscribe and Unsubscribe, see ADR 0010)
+FOLLOW_ADD: Final = "folad"           # folad:<tmdb_id> Subscribe to a show (card, notices)
+FOLLOW_DEL: Final = "foldl"           # foldl:<tmdb_id> Unsubscribe from a show (card, notices, pings)
+FOLLOW_REMOVE: Final = "folrm"        # folrm:<id> Unsubscribe from the Subscriptions list
 
 # Admin provisioning (/invite, /uninvite, the Admin Hub's Shares)
 INV_LIB: Final = "invl"               # invl:<version>:<section_id> toggle

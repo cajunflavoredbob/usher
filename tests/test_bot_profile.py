@@ -115,3 +115,13 @@ async def test_post_init_registers_profile():
     import inspect
     import bot.app as app_mod
     assert "_register_profile(app)" in inspect.getsource(app_mod._post_init)
+
+
+def test_welcome_text_says_subscribe_in_its_second_line():
+    from bot.app import _BOT_DESCRIPTION, _BOT_SHORT_DESCRIPTION
+    assert _BOT_DESCRIPTION.split("\n")[2] == (
+        "• Ask for a movie or show and Subscribe to it from request to "
+        "Watch now")
+    assert _BOT_SHORT_DESCRIPTION == (
+        "Request movies and shows, subscribe to new episodes, and report "
+        "problems on this Plex server.")

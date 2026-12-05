@@ -1,17 +1,18 @@
-"""Tests for Follows: the Follow / Unfollow taps, the store rules, the
-new-content poller and its mark, the grouped Follow pings, the notice
-keyboards and the Requests Hub's Follows list."""
+"""Tests for the Follow store behind Subscribe: the Subscribe / Unsubscribe
+taps on a show, the store rules, the new-content poller and its mark, the
+grouped new-episode pings, the notice keyboards and the merged
+Subscriptions list."""
 from __future__ import annotations
 
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from seerr import MediaResult
-from bot.follows import follow_add, follow_del, follow_remove, _render_follows
+from bot.follows import follow_add, follow_del, follow_remove
 from bot.media_card import card_keyboard, send_detail_card
 from bot.new_content import poll_new_content, send_follow_pings
 from bot.requests_hub import render_requests_hub
-from bot.subscriptions import fan_out_availability
+from bot.subscriptions import _render_subscriptions, fan_out_availability
 
 from tests._handler_harness import make_ctx, make_link, make_update
 
@@ -46,7 +47,7 @@ def _btns(call):
 
 # --- Follow / Unfollow taps ---------------------------------------------------
 
-async def test_follow_tap_stores_one_row_then_shows_unfollow(fresh_store):
+async def test_subscribe_tap_stores_one_follow_row(fresh_store):
     ctx = _store_ctx(fresh_store)
     ctx.bot_data["seerr"].get_media_title.return_value = ("Show", "2008")
     upd = make_update(callback_data=f"folad:{SHOW}", user_id=USER_ID)
@@ -57,25 +58,25 @@ async def test_follow_tap_stores_one_row_then_shows_unfollow(fresh_store):
     assert await fresh_store.is_following(USER_ID, SHOW)
 
 
-async def test_follow_tap_swaps_the_button_to_unfollow(fresh_store):
+async def test_subscribe_tap_swaps_the_button_to_unsubscribe(fresh_store):
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
     ctx = _store_ctx(fresh_store)
     upd = make_update(callback_data=f"folad:{SHOW}", user_id=USER_ID)
     upd.callback_query.message.reply_markup = InlineKeyboardMarkup([
-        [InlineKeyboardButton("➕ Follow", callback_data=f"folad:{SHOW}")],
+        [InlineKeyboardButton("🔔 Subscribe", callback_data=f"folad:{SHOW}")],
         [InlineKeyboardButton("🗑 Dismiss", callback_data="rqx")]])
     await follow_add(upd, ctx)
     assert _cbs(upd.callback_query.markup_edits[0]) == [f"foldl:{SHOW}", "rqx"]
 
 
-async def test_unfollow_sets_removed_and_swaps_back(fresh_store):
+async def test_unsubscribe_sets_removed_and_swaps_back(fresh_store):
     from telegram import InlineKeyboardButton, InlineKeyboardMarkup
     await _link(fresh_store, USER_ID)
     await fresh_store.add_follow(USER_ID, SHOW, 0, "Show")
     ctx = _store_ctx(fresh_store)
     upd = make_update(callback_data=f"foldl:{SHOW}", user_id=USER_ID)
     upd.callback_query.message.reply_markup = InlineKeyboardMarkup(
-        [[InlineKeyboardButton("🔕 Unfollow", callback_data=f"foldl:{SHOW}")]])
+        [[InlineKeyboardButton("🔕 Unsubscribe", callback_data=f"foldl:{SHOW}")]])
     await follow_del(upd, ctx)
     assert not await fresh_store.is_following(USER_ID, SHOW)
     assert _cbs(upd.callback_query.markup_edits[0]) == [f"folad:{SHOW}"]
@@ -83,7 +84,7 @@ async def test_unfollow_sets_removed_and_swaps_back(fresh_store):
     assert await fresh_store.add_follow(USER_ID, SHOW, 0, "Show") is True
 
 
-async def test_follow_gated_for_unlinked():
+async def test_subscribe_gated_for_unlinked():
     ctx = make_ctx(admin_id=ADMIN_ID, link=None)
     upd = make_update(callback_data=f"folad:{SHOW}", user_id=USER_ID)
     await follow_add(upd, ctx)
@@ -107,28 +108,35 @@ async def test_store_follow_is_unique_per_user_and_show(fresh_store):
 
 # --- Detail card and notices --------------------------------------------------
 
-def test_card_keyboard_follow_button_only_for_shows_when_allowed():
+def test_card_keyboard_show_button_follows_the_viewers_state():
     show = MediaResult("tv", SHOW, "T", "2008", None)
     movie = MediaResult("movie", 5, "T", "2008", None)
     assert f"folad:{SHOW}" in _cbs(card_keyboard(show, False))
     assert f"foldl:{SHOW}" in _cbs(card_keyboard(show, True))
-    assert not any(c.startswith("fol") for c in _cbs(card_keyboard(show, None)))
+    # A viewer who may not subscribe still sees Subscribe while availability
+    # can change (the tap asks them to /link), and nothing once it cannot.
+    assert f"folad:{SHOW}" in _cbs(card_keyboard(show, None))
+    here = MediaResult("tv", SHOW, "T", "2008", None, status=5)
+    assert not any(c.startswith("fol") for c in _cbs(card_keyboard(here, None)))
     assert not any(c.startswith("fol") for c in _cbs(card_keyboard(movie, False)))
 
 
-async def test_detail_card_offers_follow_to_linked_user_only():
+async def test_detail_card_offers_subscribe_to_a_linked_user():
     show = MediaResult("tv", SHOW, "T", "2008", None)
     linked = make_ctx(admin_id=ADMIN_ID, link=make_link(telegram_id=USER_ID))
     await send_detail_card(linked, USER_ID, show)
     kb = linked.bot.send_message.call_args.kwargs["reply_markup"]
     assert f"folad:{SHOW}" in _cbs(kb)
+    # No Link, no Request remaining seasons, and an available show offers
+    # nothing to subscribe to.
     stranger = make_ctx(admin_id=ADMIN_ID, link=None)
-    await send_detail_card(stranger, USER_ID, show)
+    here = MediaResult("tv", SHOW, "T", "2008", None, status=5)
+    await send_detail_card(stranger, USER_ID, here)
     kb = stranger.bot.send_message.call_args.kwargs["reply_markup"]
     assert not any(c.startswith("fol") for c in _cbs(kb))
 
 
-async def test_group_detail_card_offers_follow_and_remaining_to_the_owner():
+async def test_group_detail_card_offers_subscribe_and_remaining_to_the_owner():
     """In a group the chat id is not the user id: the Link is looked up by
     the card's owner, so a Linked owner still gets both buttons."""
     from seerr import SeasonAvailability
@@ -146,16 +154,16 @@ async def test_group_detail_card_offers_follow_and_remaining_to_the_owner():
     assert f"rqrem:{SHOW}" in _cbs(kb)
 
 
-async def test_show_availability_notice_has_watch_now_and_follow():
+async def test_show_availability_notice_has_watch_now_and_subscribe():
     app = make_ctx(admin_id=ADMIN_ID, link=make_link(telegram_id=USER_ID)).application
     app.bot_data["seerr"].get_media_url.return_value = "https://plex.example/x"
     app.bot_data["store"].pop_subscribers.return_value = [USER_ID]
     await fan_out_availability(app, "tv", SHOW, "📺 Show", set())
     buttons = _btns(app.bot.send_message.call_args)
-    assert [b.text for b in buttons] == ["▶️ Watch now", "➕ Follow"]
+    assert [b.text for b in buttons] == ["▶️ Watch now", "🔔 Subscribe"]
 
 
-async def test_notice_shows_unfollow_when_already_following():
+async def test_notice_shows_unsubscribe_when_already_subscribed():
     app = make_ctx(admin_id=ADMIN_ID, link=make_link(telegram_id=USER_ID)).application
     app.bot_data["store"].is_following.return_value = True
     app.bot_data["store"].pop_subscribers.return_value = [USER_ID]
@@ -164,7 +172,7 @@ async def test_notice_shows_unfollow_when_already_following():
         f"foldl:{SHOW}"]
 
 
-async def test_movie_notice_has_no_follow():
+async def test_movie_notice_has_no_subscribe_button():
     app = make_ctx(admin_id=ADMIN_ID, link=make_link(telegram_id=USER_ID)).application
     app.bot_data["store"].pop_subscribers.return_value = [USER_ID]
     await fan_out_availability(app, "movie", 5, "🎬 Movie", set())
@@ -405,7 +413,7 @@ async def test_a_radarr_lookup_error_holds_the_mark_then_gives_up(
         "2026-11-14T10:00:00Z")
 
 
-# --- Follow pings -------------------------------------------------------------
+# --- New-episode pings -------------------------------------------------------------
 
 async def _polled(store, *, follows=True, records=None):
     await store.set_poller_mark("sonarr_history", "2026-11-14T09:00:00Z")
@@ -426,7 +434,7 @@ async def test_two_imports_in_one_poll_send_one_ping_with_watch_now(fresh_store)
     assert call.kwargs["chat_id"] == USER_ID
     assert "S01E01 and S01E02" in call.kwargs["text"]
     assert "Breaking Bad" in call.kwargs["text"]
-    assert [b.text for b in _btns(call)] == ["▶️ Watch now", "🔕 Unfollow"]
+    assert [b.text for b in _btns(call)] == ["▶️ Watch now", "🔕 Unsubscribe"]
 
 
 async def test_an_episode_is_never_pinged_twice(fresh_store):
@@ -454,7 +462,7 @@ async def test_a_later_episode_gets_its_own_ping(fresh_store):
     assert len(texts) == 2 and "S01E02" in texts[1] and "S01E01" not in texts[1]
 
 
-async def test_the_follow_pings_switch_off_sends_none(fresh_store):
+async def test_the_new_episode_pings_switch_off_sends_none(fresh_store):
     await _link(fresh_store, USER_ID)
     await fresh_store.add_follow(USER_ID, SHOW, 0, "Breaking Bad")
     ctx = await _polled(fresh_store, follows=False)
@@ -478,20 +486,24 @@ async def test_only_followers_of_that_show_are_pinged(fresh_store):
     assert chats == [USER_ID]
 
 
-# --- Requests Hub list --------------------------------------------------------
+# --- Requests Hub and the merged list -------------------------------------------
 
-async def test_requests_hub_has_a_follows_button():
+async def test_requests_hub_has_no_follows_button_and_no_follow_wording():
     view = await render_requests_hub(None, None)
-    assert "rqhf" in [b.callback_data for b in view.buttons]
+    assert "rqhf" not in [b.callback_data for b in view.buttons]
+    assert "rqhs" in [b.callback_data for b in view.buttons]
+    assert "follow" not in view.text.lower()
 
 
-async def test_follows_list_unfollows_own_rows_only():
+async def test_subscriptions_list_unsubscribes_own_follow_rows_only():
     ctx = make_ctx(admin_id=ADMIN_ID, link=make_link(telegram_id=USER_ID))
     store = ctx.bot_data["store"]
     store.list_follows.return_value = [(5, SHOW, "Breaking Bad")]
     upd = make_update(callback_data="folrm:5", user_id=USER_ID)
     await follow_remove(upd, ctx)
     store.remove_follow_by_id.assert_awaited_once_with(5, USER_ID)
+    store.remove_subscription_for_title.assert_awaited_once_with(
+        USER_ID, "tv", SHOW)
     text = upd.callback_query.edits[0]["text"]
     assert "Breaking Bad" in text
     assert "foldl" not in str(upd.callback_query.edits[0]["reply_markup"])
@@ -500,12 +512,22 @@ async def test_follows_list_unfollows_own_rows_only():
                          for b in row]
 
 
-async def test_empty_follows_list_hint():
+async def test_a_forged_follow_id_removes_no_availability_row():
     ctx = make_ctx(admin_id=ADMIN_ID, link=make_link(telegram_id=USER_ID))
-    upd = make_update(callback_data="rqhf", user_id=USER_ID)
-    await _render_follows(upd, ctx, upd.callback_query.message.reply_text,
-                          user_id=USER_ID)
-    assert "aren't following" in upd.callback_query.message.reply_calls[0]["text"]
+    store = ctx.bot_data["store"]
+    store.list_follows.return_value = [(5, SHOW, "Breaking Bad")]
+    await follow_remove(make_update(callback_data="folrm:99", user_id=USER_ID),
+                        ctx)
+    store.remove_subscription_for_title.assert_not_awaited()
+
+
+async def test_empty_subscriptions_list_hint_says_subscribe():
+    ctx = make_ctx(admin_id=ADMIN_ID, link=make_link(telegram_id=USER_ID))
+    upd = make_update(callback_data="rqhs", user_id=USER_ID)
+    await _render_subscriptions(upd, ctx, upd.callback_query.message.reply_text,
+                                user_id=USER_ID)
+    text = upd.callback_query.message.reply_calls[0]["text"]
+    assert "Subscribe" in text and "follow" not in text.lower()
 
 
 # --- Unlinked people get no pings ---------------------------------------------
@@ -522,7 +544,7 @@ async def test_an_unlinked_follower_gets_no_ping_and_a_relink_restores_it(
     assert await fresh_store.list_followers(SHOW) == [USER_ID]
 
 
-async def test_the_admin_without_a_link_still_gets_follow_pings(fresh_store):
+async def test_the_admin_without_a_link_still_gets_new_episode_pings(fresh_store):
     await fresh_store.add_follow(ADMIN_ID, SHOW, 0, "Breaking Bad")
     assert await fresh_store.list_followers(SHOW) == []
     assert await fresh_store.list_followers(SHOW, ADMIN_ID) == [ADMIN_ID]
@@ -530,9 +552,9 @@ async def test_the_admin_without_a_link_still_gets_follow_pings(fresh_store):
     assert ctx.application.bot.send_message.call_args.kwargs["chat_id"] == ADMIN_ID
 
 
-# --- follow pings off on the server -------------------------------------------
+# --- new-episode pings off on the server -------------------------------------------
 
-async def test_follow_toast_says_pings_are_off_when_the_switch_is_off(fresh_store):
+async def test_subscribe_toast_says_pings_are_off_when_the_switch_is_off(fresh_store):
     ctx = _store_ctx(fresh_store)
     ctx.bot_data["seerr"].get_media_title.return_value = ("Show", "2008")
     ctx.bot_data["settings_store"].settings.tg_notify_follows = False
@@ -544,16 +566,6 @@ async def test_follow_toast_says_pings_are_off_when_the_switch_is_off(fresh_stor
     upd = make_update(callback_data=f"folad:{SHOW + 1}", user_id=USER_ID)
     await follow_add(upd, ctx)
     assert "I'll ping you" in upd.callback_query.answers[0][0]
-
-
-async def test_empty_follows_list_does_not_promise_pings_when_they_are_off():
-    ctx = make_ctx(admin_id=ADMIN_ID, link=make_link(telegram_id=USER_ID))
-    ctx.bot_data["settings_store"].settings.tg_notify_follows = False
-    upd = make_update(callback_data="rqhf", user_id=USER_ID)
-    await _render_follows(upd, ctx, upd.callback_query.message.reply_text,
-                          user_id=USER_ID)
-    text = upd.callback_query.message.reply_calls[0]["text"]
-    assert "pings are off" in text and "to get a DM" not in text
 
 
 # --- pings are marked as each show's go out ------------------------------------

@@ -25,7 +25,7 @@ def _callbacks(markup):
     return [b.callback_data for row in markup.inline_keyboard for b in row]
 
 
-def test_card_offers_notify_only_when_availability_can_change():
+def test_card_offers_subscribe_only_when_availability_can_change():
     requestable = MediaResult("movie", 1, "T", "2026", None, status=None)
     available = MediaResult("movie", 2, "T", "2026", 5,
                             status=MEDIA_STATUS_AVAILABLE)
@@ -45,7 +45,7 @@ async def test_subscription_add_stores_with_title():
                                                      "TMDb 550")
     store.set_subscription_label.assert_awaited_once_with(
         USER_ID, "movie", 550, "Movie Title (2026)")
-    assert any("Added" in a[0] for a in upd.callback_query.answers)
+    assert any("Subscribed" in a[0] for a in upd.callback_query.answers)
 
 
 async def test_subscription_add_answers_before_the_title_lookup():
@@ -322,7 +322,7 @@ async def test_toast_says_dms_are_off_when_the_switch_is_off():
     upd = make_update(callback_data="subadd:movie:550", user_id=USER_ID)
     await subscription_add(upd, ctx)
     toast = upd.callback_query.answers[0][0]
-    assert "Added to your Subscriptions" in toast
+    assert "Subscribed" in toast
     assert SUBSCRIPTION_DMS_OFF in toast
     _dms(ctx, True)
     upd = make_update(callback_data="subadd:movie:551", user_id=USER_ID)

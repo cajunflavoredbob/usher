@@ -50,6 +50,7 @@ from bot.callback_prefixes import (
     DV_SIMILAR,
     PLEX_WATCHLIST_ADD,
     SUBSCRIPTION_ADD,
+    SUBSCRIPTION_UNDO,
     FOLLOW_ADD,
     RQ_REMAINING,
     FOLLOW_DEL,
@@ -806,7 +807,7 @@ async def run_relink_resume(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> b
 
 _GATE_EXEMPT_PREFIXES: Final = frozenset({
     RQ_INFO_DISMISS, DV_SIMILAR, PLEX_WATCHLIST_ADD, SUBSCRIPTION_ADD,
-    FOLLOW_ADD, FOLLOW_DEL, DIGEST_INFO,
+    SUBSCRIPTION_UNDO, FOLLOW_ADD, FOLLOW_DEL, DIGEST_INFO,
     RQ_REMAINING, RQ_ADMIN_APPROVE, RQ_ADMIN_DECLINE, RQ_ADMIN_RETRY,
     ACCESS_APPROVE, ACCESS_IGNORE, ASK_ADMIN, FOLLOWUP_ANSWER, STUCK_PING,
     STUCK_IMPORT,
@@ -894,12 +895,12 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     # callbacks are exempt from the history check because their source
     # message is not in the history or may be old, and the action is safe
     # to run anyway:
-    #  - Dismiss and Notify-me sit on detail cards, which are deliberately NOT
+    #  - Dismiss and Subscribe sit on detail cards, which are deliberately NOT
     #    recorded (recording them would evict the live pick list after three
     #    taps and brick the /request flow). Dismiss only deletes the tapped
-    #    card; Notify-me only writes a row for the tapper.
-    #  - Follow and Unfollow sit on detail cards, availability notices and
-    #    Follow pings; they only write the tapper's own Follow row.
+    #    card; Subscribe only writes a row for the tapper.
+    #  - Subscribe and Unsubscribe sit on detail cards, availability notices
+    #    and new-episode pings; they only write the tapper's own rows.
     #  - Request remaining seasons sits on detail cards and availability
     #    notices; it only opens a confirm message (recorded, with its own
     #    Send) and files nothing itself.

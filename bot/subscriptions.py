@@ -1,12 +1,14 @@
-"""Availability subscriptions: 🔔 Notify-me buttons on detail cards, the
-/subscriptions list (also opened by the Requests Hub's "Subscriptions"
-button, which edits it into the Hub message with a back row), and the
-MEDIA_AVAILABLE fan-out consumer.
+"""Subscriptions as users see them: the Subscribe button on a movie's detail
+card, the /subscriptions list (also opened by the Requests Hub's
+"Subscriptions" button, which edits it into the Hub message with a back row),
+and the MEDIA_AVAILABLE fan-out consumer.
 
-Strictly per-user: a user only ever sees their own list, unsubscribe only
-works on their own rows, and nothing anywhere shows who else (or how many
-others) subscribed to a title. Subscriptions are one-shot: consumed on the first
-availability event so re-adds and auto-fix replacements can't re-fire."""
+The list merges the two stores behind Subscribe (ADR 0010): availability
+rows and Follows, a show once. Strictly per-user: a user only ever sees their
+own list, unsubscribe only works on their own rows, and nothing anywhere
+shows who else (or how many others) subscribed to a title. The availability
+row is one-shot: consumed on the first availability event so re-adds and
+auto-fix replacements can't re-fire."""
 from __future__ import annotations
 
 import html
@@ -18,8 +20,8 @@ from telegram.ext import ContextTypes
 from seerr import SeerrClient
 from store import UserStore
 
-from bot.callback_prefixes import SUBSCRIPTION_DEL
-from bot.follows import notice_markup
+from bot.callback_prefixes import FOLLOW_REMOVE, SUBSCRIPTION_DEL
+from bot.follows import notice_markup, subscribe_show, swap_button
 from bot.hub import back_button, came_from_hub, end_markup, reply_end
 from bot.requests_hub import REQUESTS_HUB
 from bot.shared import (
@@ -42,16 +44,19 @@ SUBSCRIPTIONS_SHOWN_MAX = 60
 
 
 async def subscription_add(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """🔔 tap on a detail card. Linked users (and the admin) only: the card
-    itself is visible to anyone, but standing notifications are an
+    """Subscribe tap on a detail card. Linked users (and the admin) only: the
+    card itself is visible to anyone, but standing notifications are an
     account-holder feature and an unlinked drive-by shouldn't grow the
-    table."""
+    table. A show also gets a Follow (an old card's button lands here too)."""
     q = update.callback_query
     try:
         _, media_type, tmdb_id_s = q.data.split(":")
         tmdb_id = int(tmdb_id_s)
     except (ValueError, IndexError):
         await q.answer()
+        return
+    if media_type == "tv":
+        await subscribe_show(update, ctx, tmdb_id)
         return
     user_id = update.effective_user.id
     is_admin, token, decrypt_failed = await token_for(ctx, user_id)
@@ -67,12 +72,14 @@ async def subscription_add(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
     added = await store.add_subscription(user_id, media_type, tmdb_id,
                                          f"TMDb {tmdb_id}")
     if not added:
-        await q.answer("Already on your list. See /subscriptions.")
+        await q.answer("Already subscribed. See /subscriptions.")
+        await swap_button(q, media_type, tmdb_id, True)
         return
-    toast = "🔔 Added to your Subscriptions."
+    toast = "🔔 Subscribed. I'll DM you when it's available."
     if subscription_dms_off(ctx.bot_data):
-        toast += f" {SUBSCRIPTION_DMS_OFF}"
+        toast = f"🔔 Subscribed. {SUBSCRIPTION_DMS_OFF}"
     await q.answer(toast)
+    await swap_button(q, media_type, tmdb_id, True)
     seerr: SeerrClient = ctx.bot_data["seerr"]
     try:
         title, year = await seerr.get_media_title(media_type, tmdb_id)
@@ -80,6 +87,22 @@ async def subscription_add(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
         return
     label = f"{title} ({year})" if year else title
     await store.set_subscription_label(user_id, media_type, tmdb_id, label)
+
+
+async def subscription_undo(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Unsubscribe tap on a movie's detail card or notice."""
+    q = update.callback_query
+    try:
+        _, media_type, tmdb_id_s = q.data.split(":")
+        tmdb_id = int(tmdb_id_s)
+    except (ValueError, IndexError):
+        await q.answer()
+        return
+    store: UserStore = ctx.bot_data["store"]
+    removed = await store.remove_subscription_for_title(
+        update.effective_user.id, media_type, tmdb_id)
+    await q.answer("🔕 Unsubscribed." if removed else "You weren't subscribed.")
+    await swap_button(q, media_type, tmdb_id, False)
 
 
 async def cmd_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -106,34 +129,55 @@ async def subscriptions_hub(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
                                 user_id=update.effective_user.id, hub=REQUESTS_HUB)
 
 
+async def _merged_list(store: UserStore, user_id: int) -> list[tuple]:
+    """The user's Subscriptions as [(callback_data, media_type, title)], a
+    show once however many rows it has: availability rows first, then
+    Follows with no availability row."""
+    subs = await store.list_subscriptions(user_id)
+    follows = await store.list_follows(user_id)
+    follow_by_tmdb = {tmdb_id: follow_id for follow_id, tmdb_id, _t in follows}
+    entries: list[tuple] = []
+    covered: set[int] = set()
+    for sub_id, media_type, tmdb_id, title in subs:
+        if media_type == "tv" and tmdb_id in follow_by_tmdb:
+            # One entry for both rows; removing it clears both.
+            data = f"{FOLLOW_REMOVE}:{follow_by_tmdb[tmdb_id]}"
+            covered.add(tmdb_id)
+        else:
+            data = f"{SUBSCRIPTION_DEL}:{sub_id}"
+        entries.append((data, media_type, title))
+    for follow_id, tmdb_id, title in follows:
+        if tmdb_id not in covered:
+            entries.append((f"{FOLLOW_REMOVE}:{follow_id}", "tv", title))
+    return entries
+
+
 async def _render_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                                 reply_method, *, user_id: int, hub=None) -> None:
     """With `hub` set the empty text carries the end keyboard and the list
     gets a last row holding the back button."""
     store: UserStore = ctx.bot_data["store"]
-    subscriptions = await store.list_subscriptions(user_id)
-    if not subscriptions:
-        text = ("You have no Subscriptions. Tap 🔔 on a title's detail card "
-                "(🖼 in /request or /trending) to get a DM when it becomes "
-                "available.")
+    entries = await _merged_list(store, user_id)
+    if not entries:
+        text = ("You have no Subscriptions. Tap Subscribe on a title's "
+                "detail card (🖼 in /request or /trending) to get a DM when "
+                "it becomes available.")
         if subscription_dms_off(ctx.bot_data):
             text = f"You have no Subscriptions. {SUBSCRIPTION_DMS_OFF}"
         await reply_end(ctx, reply_method, text, hub, user_id=user_id)
         return
-    total = len(subscriptions)
+    total = len(entries)
     # Telegram caps a keyboard at 100 buttons and a message at 4096
     # characters; past that the send fails and the list can never be
     # trimmed. Show the first page and say how many more there are.
-    subscriptions = subscriptions[:SUBSCRIPTIONS_SHOWN_MAX]
+    entries = entries[:SUBSCRIPTIONS_SHOWN_MAX]
     lines = [f"🔔 Your Subscriptions ({total}):", ""]
     rows: list[list[InlineKeyboardButton]] = []
     row: list[InlineKeyboardButton] = []
-    for n, (subscription_id, media_type, _tmdb_id, title) in enumerate(
-            subscriptions, start=1):
+    for n, (data, media_type, title) in enumerate(entries, start=1):
         type_emoji = "🎬" if media_type == "movie" else "📺"
         lines.append(f"{n}. {type_emoji} {html.escape(title)}")
-        row.append(InlineKeyboardButton(
-            f"❌ {n}", callback_data=f"{SUBSCRIPTION_DEL}:{subscription_id}"))
+        row.append(InlineKeyboardButton(f"❌ {n}", callback_data=data))
         if len(row) == 4:
             rows.append(row)
             row = []
@@ -142,8 +186,8 @@ async def _render_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     if hub:
         rows.append([back_button(hub)])
     lines.append("")
-    if total > len(subscriptions):
-        lines.append(f"Showing the first {len(subscriptions)}. Remove some "
+    if total > len(entries):
+        lines.append(f"Showing the first {len(entries)}. Remove some "
                      "to see the rest.")
     lines.append("❌ = unsubscribe")
     sent = await reply_method(
@@ -155,6 +199,16 @@ async def _render_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     record_btn(ctx.application, user_id, sent)
 
 
+async def render_subscriptions_again(update: Update,
+                                     ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Re-render the list into the tapped message after a removal, keeping
+    the back row when the list was opened from the Hub."""
+    q = update.callback_query
+    hub = REQUESTS_HUB if came_from_hub(q.message, REQUESTS_HUB) else None
+    await _render_subscriptions(update, ctx, q.edit_message_text,
+                                user_id=update.effective_user.id, hub=hub)
+
+
 async def subscription_del(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
     await q.answer()
@@ -164,12 +218,11 @@ async def subscription_del(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
         return
     user_id = update.effective_user.id
     store: UserStore = ctx.bot_data["store"]
-    # Owner-scoped delete: a forged id belonging to someone else is a no-op.
+    # Owner-scoped: a forged id belonging to someone else is a no-op. A show
+    # with no Follow row here has none to clear (the merged list sends a
+    # show with both rows through the Follow callback).
     await store.remove_subscription(subscription_id, user_id)
-    # Keep the back row when the tapped list carried it (opened from the Hub).
-    hub = REQUESTS_HUB if came_from_hub(q.message, REQUESTS_HUB) else None
-    await _render_subscriptions(update, ctx, q.edit_message_text, user_id=user_id,
-                                hub=hub)
+    await render_subscriptions_again(update, ctx)
 
 
 async def fan_out_availability(app, media_type: str, tmdb_id: int,

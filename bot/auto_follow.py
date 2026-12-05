@@ -1,4 +1,4 @@
-"""Automatic follows: a daily job, Tautulli only.
+"""Automatic subscriptions (the Follow job): a daily job, Tautulli only.
 
 For each Linked user who is also a Tautulli user (matched by Plex username),
 shows with 2 or more distinct episodes watched in the last 30 days get a
@@ -63,7 +63,7 @@ async def _notify(app, chat_id: int, tmdb_id: int, title: str) -> None:
     await app.bot.send_message(
         chat_id=chat_id, parse_mode="HTML", disable_web_page_preview=True,
         text=(f"➕ You've been watching <b>{html.escape(title)}</b>, so I "
-              "started following it. I'll ping you for each new episode. "
+              "subscribed you to it. I'll ping you for each new episode. "
               "You can switch this off under Account, 🔔 Notices."),
         reply_markup=InlineKeyboardMarkup([row]))
 
@@ -73,7 +73,7 @@ async def _notify_many(app, chat_id: int, added: list) -> None:
     Unfollow button for each title shown."""
     shown = added[:SUMMARY_TITLES_MAX]
     lines = [f"➕ You've been watching these {len(added)} shows, so I "
-             "started following them. I'll ping you for each new episode.",
+             "subscribed you to them. I'll ping you for each new episode.",
              ""]
     rows: list = []
     for n, (tmdb_id, title) in enumerate(shown, start=1):
@@ -83,8 +83,8 @@ async def _notify_many(app, chat_id: int, added: list) -> None:
         rows[-1].append(follow_button(tmdb_id, True, str(n)))
     if len(added) > len(shown):
         lines.append(f"…and {len(added) - len(shown)} more, under "
-                     "Requests, 📺 Follows.")
-    lines += ["", "🔕 = unfollow. You can switch automatic follows off "
+                     "Requests, 🔔 Subscriptions.")
+    lines += ["", "🔕 = unsubscribe. You can switch automatic subscriptions off "
               "under Account, 🔔 Notices."]
     await app.bot.send_message(
         chat_id=chat_id, parse_mode="HTML", disable_web_page_preview=True,

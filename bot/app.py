@@ -88,6 +88,7 @@ from bot.callback_prefixes import (
     REQUESTS_FOLLOWS,
     REQUESTS_WEEK,
     SUBSCRIPTION_DEL,
+    SUBSCRIPTION_UNDO,
     UNINV_GO,
     UNINV_KEEP,
     RQ_INFO_DISMISS,
@@ -166,14 +167,15 @@ from bot.digest import (DIGEST_FIRST_DELAY_S, DIGEST_INTERVAL_S,
                         account_notices, digest_info, digest_job,
                         notice_toggle)
 from bot.coming_week import coming_week_hub
-from bot.follows import follow_add, follow_del, follow_remove, follows_hub
+from bot.follows import follow_add, follow_del, follow_remove
 from bot.auto_follow import (AUTO_FOLLOW_FIRST_DELAY_S,
                              AUTO_FOLLOW_INTERVAL_S, auto_follow_job)
 from bot.subtitle_fetch import sync_subtitle_fetch_job
 from bot.new_content import (NEW_CONTENT_FIRST_DELAY_S, NEW_CONTENT_INTERVAL_S,
                              poll_new_content)
 from bot.subscriptions import (cmd_subscriptions, subscription_add,
-                               subscription_del, subscriptions_hub)
+                               subscription_del, subscription_undo,
+                               subscriptions_hub)
 from bot.request_flow import (_RQ_KEYS, _request_conversation,
                               remaining_seasons_ask, remaining_seasons_send,
                               request_info_dismiss)
@@ -471,8 +473,8 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             "(/link, /unlink, /issue, /requests, /trending and /subscriptions "
             "still work when typed.)\n"
             "(/mystats shows your watch stats when this server has them.)\n"
-            "Requests also holds follows and what's coming this week; "
-            "/account holds Notices (daily digest, automatic follows).",
+            "Requests also holds what's coming this week; "
+            "/account holds Notices (daily digest, automatic subscriptions).",
             parse_mode="Markdown",
         )
         return
@@ -499,8 +501,8 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         "still work when typed.)",
         "(/invite, /uninvite and /status still work when typed.)",
         "(/mystats shows your watch stats when Tautulli is linked.)",
-        "Requests also holds follows and what's coming this week; /account "
-        "holds Notices (daily digest, automatic follows); /admin also holds "
+        "Requests also holds what's coming this week; /account "
+        "holds Notices (daily digest, automatic subscriptions); /admin also holds "
         "Now playing (via Status), Broadcast and Downloads.",
     ]
     await update.effective_message.reply_text(
@@ -661,6 +663,8 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
                                          pattern=fr"^{SUBSCRIPTION_ADD}:"))
     app.add_handler(CallbackQueryHandler(subscription_del,
                                          pattern=fr"^{SUBSCRIPTION_DEL}:"))
+    app.add_handler(CallbackQueryHandler(subscription_undo,
+                                         pattern=fr"^{SUBSCRIPTION_UNDO}:"))
     # Follow callbacks (detail card, availability notices, Follow pings, and
     # the Requests Hub's Follows list).
     app.add_handler(CallbackQueryHandler(follow_add,
@@ -726,7 +730,8 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
                                          pattern=fr"^{REQUESTS_TRENDING}$"))
     app.add_handler(CallbackQueryHandler(subscriptions_hub,
                                          pattern=fr"^{REQUESTS_SUBSCRIPTIONS}$"))
-    app.add_handler(CallbackQueryHandler(follows_hub,
+    # The old Follows button opens the merged Subscriptions list.
+    app.add_handler(CallbackQueryHandler(subscriptions_hub,
                                          pattern=fr"^{REQUESTS_FOLLOWS}$"))
     app.add_handler(CallbackQueryHandler(
         coming_week_hub, pattern=fr"^{REQUESTS_WEEK}(:[01]:[0-9]+)?$"))
@@ -914,7 +919,7 @@ async def _register_commands(app: Application) -> None:
 _BOT_DESCRIPTION = (
     "Hi, I'm your Usher, the front desk for this Plex server.\n"
     "\n"
-    "• Ask for a movie or show and follow it from request to Watch now\n"
+    "• Ask for a movie or show and Subscribe to it from request to Watch now\n"
     "• Get told when new episodes of your shows land\n"
     "• Report a bad file, and often fix it yourself\n"
     "• Ask the Admin for access if you're new\n"
@@ -922,7 +927,7 @@ _BOT_DESCRIPTION = (
     "Tap Start, then /account to link your Plex sign-in."
 )
 _BOT_SHORT_DESCRIPTION = (
-    "Request movies and shows, follow new episodes, and report problems "
+    "Request movies and shows, subscribe to new episodes, and report problems "
     "on this Plex server."
 )
 _AVATAR_PATH = Path(__file__).resolve().parent.parent / "assets" / "avatar.png"

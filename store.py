@@ -1253,6 +1253,35 @@ class UserStore:
 
         return await self._run(_do)
 
+    async def has_subscription(self, telegram_id: int, media_type: str,
+                               tmdb_id: int) -> bool:
+        """Whether the user has an availability subscription for the title."""
+
+        def _do() -> bool:
+            with self._conn() as c:
+                return c.execute(
+                    "SELECT 1 FROM availability_subs WHERE telegram_id = ? "
+                    "AND media_type = ? AND tmdb_id = ?",
+                    (telegram_id, media_type, tmdb_id)).fetchone() is not None
+
+        return await self._run(_do)
+
+    async def remove_subscription_for_title(self, telegram_id: int,
+                                            media_type: str,
+                                            tmdb_id: int) -> bool:
+        """Delete the user's availability subscription for a title, found by
+        the title instead of the row id (the Unsubscribe button on a card)."""
+
+        def _do() -> bool:
+            with self._conn() as c:
+                cur = c.execute(
+                    "DELETE FROM availability_subs WHERE telegram_id = ? "
+                    "AND media_type = ? AND tmdb_id = ?",
+                    (telegram_id, media_type, tmdb_id))
+                return cur.rowcount > 0
+
+        return await self._run(_do)
+
     async def pop_subscribers(self, media_type: str, tmdb_id: int,
                               admin_id: Optional[int] = None) -> list[int]:
         """Telegram ids subscribed to a title who currently have a Link (or

@@ -1,6 +1,6 @@
 """The Requests Hub's "Coming this week": episodes airing (Sonarr) and
 movies releasing (Radarr) in the next 7 days, sorted by day, 10 to a page,
-with an "Only what I follow" filter for users who can Follow.
+with an "Only my subscriptions" filter for users who can Subscribe.
 
 The callback is `rqhw` from the Hub, then `rqhw:<only>:<page>` for the
 filter toggle and Prev/Next. A service that is not set up is left out; with
@@ -90,12 +90,12 @@ def _render_text(entries: list[dict], page: int, only: bool,
     chunk = entries[page * WEEK_PAGE_SIZE:(page + 1) * WEEK_PAGE_SIZE]
     head = "🗓 <b>Coming this week</b>"
     if only:
-        head += " (only what you follow)"
+        head += " (only your subscriptions)"
     lines = [head, ""]
     if not chunk:
         lines.append("Nothing on the calendar for the next 7 days."
                      if not only else
-                     "None of the shows you follow air in the next 7 days.")
+                     "None of the shows you are subscribed to air in the next 7 days.")
     last_day = None
     for e in chunk:
         if e["day"] != last_day:
@@ -133,7 +133,7 @@ def _keyboard(page: int, pages: int, only: bool,
         rows.append(nav)
     if can_filter:
         rows.append([InlineKeyboardButton(
-            "📺 Show everything" if only else "📺 Only what I follow",
+            "📺 Show everything" if only else "📺 Only my subscriptions",
             callback_data=f"{REQUESTS_WEEK}:{0 if only else 1}:0")])
     rows.append([back_button(REQUESTS_HUB)])
     return InlineKeyboardMarkup(rows)
@@ -198,7 +198,7 @@ async def coming_week_hub(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         try:
             ids = await bot_data["store"].list_follow_ids(user_id)
         except Exception:
-            logger.warning("Follows lookup failed", exc_info=True)
+            logger.warning("Subscriptions lookup failed", exc_info=True)
             ids = []
         # Sonarr v3 series carry no TMDb id, so match on TVDb as well.
         tmdb = {t for t, _ in ids if t}

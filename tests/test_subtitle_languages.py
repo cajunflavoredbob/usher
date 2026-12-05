@@ -191,7 +191,7 @@ async def test_card_explains_itself_and_offers_each_enabled_language(fresh_store
     ctx = _ctx(fresh_store, [EN, FR, _lang("xx", "Off", enabled=False)])
     upd = await _open(ctx)
     assert ("I'll fetch subtitles in these languages for everything you "
-            "request, follow or subscribe to.") in _text(upd)
+            "request or subscribe to.") in _text(upd)
     assert _flat(upd) == [
         ("English", f"{SUBTITLE_TOGGLE}:en"),
         ("French", f"{SUBTITLE_TOGGLE}:fr"),

@@ -160,16 +160,16 @@ async def test_a_long_first_batch_lists_the_first_titles_and_a_count(fresh_store
     assert sum(len(r) for r in call.kwargs["reply_markup"].inline_keyboard) == 25
 
 
-async def test_unfollow_on_a_summary_keeps_the_number_and_other_buttons():
+async def test_unsubscribe_on_a_summary_keeps_the_number_and_other_buttons():
     from unittest.mock import MagicMock
     from telegram import InlineKeyboardMarkup
-    from bot.follows import _swap_button, follow_button
+    from bot.follows import follow_button, swap_button
     q = MagicMock()
     q.message.reply_markup = InlineKeyboardMarkup(
         [[follow_button(1, True, "1"), follow_button(2, True, "2")]])
     q.edit_message_reply_markup = AsyncMock()
-    await _swap_button(q, 2, False)
+    await swap_button(q, "tv", 2, False)
     rows = q.edit_message_reply_markup.call_args.kwargs[
         "reply_markup"].inline_keyboard
     assert [(b.text, b.callback_data) for b in rows[0]] == [
-        ("🔕 1", "foldl:1"), ("➕ 2", "folad:2")]
+        ("🔕 1", "foldl:1"), ("🔔 2", "folad:2")]

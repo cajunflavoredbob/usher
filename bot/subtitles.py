@@ -35,7 +35,7 @@ MAX_SUBTITLE_LANGUAGES = 20
 _CODE = re.compile(SUBTITLE_CODE_PATTERN)
 
 _EXPLAIN = ("I'll fetch subtitles in these languages for everything you "
-            "request, follow or subscribe to.")
+            "request or subscribe to.")
 
 
 async def _enabled_languages(bazarr) -> Optional[list[tuple[str, str]]]:

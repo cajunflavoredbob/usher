@@ -176,15 +176,16 @@ async def _notices_card(store, telegram_id: int, bot_data):
     digest_state = _onoff(prefs["digest"]) if digest_live else "off on this server"
     follow_state = (_onoff(prefs["auto_follow"]) if follow_live
                     else "off on this server")
-    follow_text = ("Follow shows you have been watching, so you hear about "
-                   "new episodes.")
+    follow_text = ("Subscribe to shows you have been watching, so you hear "
+                   "about new episodes.")
     if follow_live and follow_pings_off(bot_data):
-        follow_text = f"Follow shows you have been watching. {FOLLOW_PINGS_OFF}"
+        follow_text = (f"Subscribe to shows you have been watching. "
+                       f"{FOLLOW_PINGS_OFF}")
     text = (
         "🔔 <b>Notices</b>\n\n"
         f"Daily digest: <b>{digest_state}</b>. A daily message "
         "listing what was added to the server.\n"
-        f"Automatic follows: <b>{follow_state}</b>. {follow_text}")
+        f"Automatic subscriptions: <b>{follow_state}</b>. {follow_text}")
     rows = []
     if digest_live:
         rows.append([InlineKeyboardButton(
@@ -192,7 +193,7 @@ async def _notices_card(store, telegram_id: int, bot_data):
             callback_data=f"{NOTICE_TOGGLE}:digest")])
     if follow_live:
         rows.append([InlineKeyboardButton(
-            f"➕ Automatic follows: {_onoff(prefs['auto_follow'])}",
+            f"➕ Automatic subscriptions: {_onoff(prefs['auto_follow'])}",
             callback_data=f"{NOTICE_TOGGLE}:auto")])
     rows.append([back_button("account")])
     return text, InlineKeyboardMarkup(rows)

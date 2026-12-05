@@ -20,8 +20,8 @@ from seerr import (
     MediaResult,
 )
 
-from bot.callback_prefixes import DV_SIMILAR, RQ_INFO_DISMISS, SUBSCRIPTION_ADD
-from bot.follows import follow_button, follow_state
+from bot.callback_prefixes import DV_SIMILAR, RQ_INFO_DISMISS
+from bot.follows import subscribe_button, subscribe_state
 from bot.remaining import remaining_button, requestable_seasons
 from bot.shared import record_card_owner, subscription_dms_off
 from bot.watchlist import watchlist_allowed, watchlist_button
@@ -68,21 +68,26 @@ def card_keyboard(r: MediaResult,
                   remaining: bool = False,
                   watchlist: bool = False,
                   dms_off: bool = False) -> InlineKeyboardMarkup:
-    """Dismiss always; 🔔 Notify-me only when availability could still
-    change (an already-available or blocklisted title would never fire);
-    Follow or Unfollow for a show when `following` is given (None = the
-    viewer may not follow, so no button); Request remaining seasons for a
-    show when `remaining` says a season is left to request; Plex watchlist
-    when `watchlist` says the viewer has a Link; More like this always. With
-    `dms_off` (the Admin turned Subscription DMs off) the bell says so."""
+    """Dismiss always; one Subscribe or Unsubscribe button. `following` is
+    the viewer's state: True = subscribed, False = not, None = the viewer may
+    not subscribe. A show offers it to a Linked viewer, and to anyone while
+    availability could still change (their tap asks them to /link). A movie
+    offers it only while availability could still change (an
+    already-available or blocklisted title would never fire). Request
+    remaining seasons for a show when `remaining` says a season is left to
+    request; Plex watchlist when `watchlist` says the viewer has a Link; More
+    like this always. With `dms_off` (the Admin turned Subscription DMs off)
+    the movie's Subscribe says so."""
     rows = []
-    if (r.status or 0) not in (MEDIA_STATUS_AVAILABLE, MEDIA_STATUS_BLOCKLISTED):
-        rows.append([InlineKeyboardButton(
-            "🔔 Notify me (DMs off on this server)" if dms_off
-            else "🔔 Notify me when available",
-            callback_data=f"{SUBSCRIPTION_ADD}:{r.media_type}:{r.tmdb_id}")])
-    if r.media_type == "tv" and following is not None:
-        rows.append([follow_button(r.tmdb_id, following)])
+    can_change = (r.status or 0) not in (MEDIA_STATUS_AVAILABLE,
+                                         MEDIA_STATUS_BLOCKLISTED)
+    if r.media_type == "tv":
+        if following is not None or can_change:
+            rows.append([subscribe_button("tv", r.tmdb_id, bool(following))])
+    elif can_change or following:
+        rows.append([subscribe_button(
+            "movie", r.tmdb_id, bool(following),
+            label_note=" (DMs off on this server)" if dms_off else "")])
     if r.media_type == "tv" and remaining:
         rows.append([remaining_button(r.tmdb_id)])
     if watchlist:
@@ -101,11 +106,11 @@ async def send_detail_card(ctx, chat_id: int, r: MediaResult,
     the user the card is for: in a group the button gate only lets that user
     tap it (cards are not in the button history)."""
     caption = build_card_caption(r)
-    following = None
-    remaining = False
     viewer_id = owner_id if owner_id is not None else chat_id
+    remaining = False
+    following = await subscribe_state(ctx.bot_data, viewer_id, r.media_type,
+                                      r.tmdb_id)
     if r.media_type == "tv":
-        following = await follow_state(ctx.bot_data, viewer_id, r.tmdb_id)
         # Only a Linked user (or the Admin) may request, so only they get it.
         if following is not None:
             left = await requestable_seasons(ctx.bot_data["seerr"], r.tmdb_id)

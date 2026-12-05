@@ -244,7 +244,7 @@ async def test_notices_card_says_auto_follow_is_off_without_tautulli(fresh_store
     ctx = _ctx(fresh_store)
     upd = make_update(callback_data="accnt", user_id=1)
     await account_notices(upd, ctx)
-    assert "Automatic follows: <b>off on this server</b>" in upd.callback_query.edits[-1]["text"]
+    assert "Automatic subscriptions: <b>off on this server</b>" in upd.callback_query.edits[-1]["text"]
     assert "ntg:auto" not in _buttons(upd)
     assert "ntg:digest" in _buttons(upd)
     await notice_toggle(make_update(callback_data="ntg:auto", user_id=1), ctx)

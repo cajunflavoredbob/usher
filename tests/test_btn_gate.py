@@ -309,7 +309,7 @@ async def test_gate_no_callback_query_passes_through():
 
 
 async def test_gate_admits_bell_tap_with_recorded_pick_list():
-    """Detail cards are never recorded, so the Notify-me button must pass."""
+    """Detail cards are never recorded, so the Subscribe button must pass."""
     app = _make_app()
     record_btn(app, 42, _make_message(1001))
     upd = _make_update(42, 5555, data="subadd:movie:550")

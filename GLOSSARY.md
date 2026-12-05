@@ -102,7 +102,7 @@ An Admin setting, off by default, that makes the bot run Mark Failed once by its
 A language a Linked user has chosen for subtitles. A User may choose several. Chosen on the Account Hub's Subtitles card, from the languages enabled in Bazarr. Unlink deletes them.
 
 **Tracked title**:
-A movie or show a User Requested, Follows or has a Subscription to, whatever their notice settings. The Subtitle fetch covers Tracked titles.
+A movie or show a User Requested or has a Subscription to, whatever their notice settings. The Subtitle fetch covers Tracked titles.
 
 **Subtitle fetch**:
 Usher asking Bazarr ahead of time for the missing Subtitle languages of every Tracked title, so subtitles are usually there before the User presses play. Only the Admin's Bazarr connection and its "Fetch subtitles for tracked titles" setting turn it on.
@@ -117,16 +117,15 @@ _Avoid_: Redownload, which deletes the video
 A Linked user's ask for a movie or show, made in Seerr as that user.
 
 **Subscription**:
-A one-shot ask to be told when a title becomes available.
-_Avoid_: watch, availability watch
-
-**Follow**:
-A Linked user's standing ask to be told about each new episode of a show, until they Unfollow (a Subscription is one-shot). New episodes of a show arrive as one ping with a Watch now button.
-_Avoid_: watch, track
+A Linked user's ask to be told about a title. For a movie, once when it arrives. For a show, when it arrives and about each new episode after, until they Unsubscribe. The button is Subscribe, and Users see no other word for it. New episodes of a show arrive as one ping with a Watch now button.
+_Avoid_: Follow and Unfollow (in anything a User sees), watch, availability watch, track
 
 **Digest**:
-The daily message listing what was added to the server the day before, grouped as movies then shows with their new episode count, sent at the Admin's chosen hour to Linked users who opted in. An empty day sends nothing.
+A message listing the new movies and new shows added to the server since the last Digest of its frequency. New episodes or seasons of shows already on the server are left out, because Subscriptions cover them. An empty period sends nothing.
 _Avoid_: newsletter, summary
+
+**Coming soon**:
+A message listing the titles Requested on this server that have not arrived yet, so a User can Subscribe to the ones they want. It never says who Requested a title.
 
 ## Chat
 

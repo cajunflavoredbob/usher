@@ -1,5 +1,5 @@
 """Tests for the Requests Hub's "Coming this week": the 7-day window from
-Sonarr and Radarr, each entry's day, the Only-what-I-follow filter, paging
+Sonarr and Radarr, each entry's day, the Only-my-subscriptions filter, paging
 and the cases where a service is missing or failing."""
 from __future__ import annotations
 
@@ -39,6 +39,7 @@ def _ctx(*, sonarr=None, radarr=None, linked=True, follows=()):
         get=AsyncMock(return_value=make_link(telegram_id=USER_ID)
                       if linked else None),
         is_following=AsyncMock(return_value=False),
+        has_subscription=AsyncMock(return_value=False),
         list_follow_ids=AsyncMock(return_value=[
             (t, v) for t, v in follows]))
     ctx.bot_data.update(store=store, sonarr=sonarr, radarr=radarr)
@@ -91,7 +92,7 @@ async def test_movie_with_two_release_dates_in_the_window_appears_twice():
     assert "in cinemas" in edit["text"] and "on disc" in edit["text"]
 
 
-async def test_only_what_i_follow_keeps_followed_shows_alone():
+async def test_only_my_subscriptions_keeps_subscribed_shows_alone():
     sonarr = _sonarr([_ep("Followed", 1, TODAY), _ep("Other", 2, TODAY)])
     radarr = _radarr([_movie("Film", 10, inCinemas=_iso(TODAY))])
     ctx = _ctx(sonarr=sonarr, radarr=radarr, follows=[(1, 0)])

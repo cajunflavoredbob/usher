@@ -10,7 +10,6 @@ from telegram import InlineKeyboardButton
 
 from bot.callback_prefixes import (
     REQUESTS_BEHALF,
-    REQUESTS_FOLLOWS,
     REQUESTS_MINE,
     REQUESTS_NEW,
     REQUESTS_SUBSCRIPTIONS,
@@ -30,14 +29,12 @@ async def render_requests_hub(update, ctx) -> HubView:
         InlineKeyboardButton("🔥 Trending", callback_data=REQUESTS_TRENDING),
         InlineKeyboardButton("🔔 Subscriptions",
                              callback_data=REQUESTS_SUBSCRIPTIONS),
-        InlineKeyboardButton("📺 Follows", callback_data=REQUESTS_FOLLOWS),
         InlineKeyboardButton("🗓 Coming this week",
                              callback_data=REQUESTS_WEEK),
     ]
     text = ("🎬 <b>Requests</b>\nAsk for a movie or show, check on your "
             "requests, browse what's trending, see your "
-            "Subscriptions and the shows you follow, or what's coming "
-            "this week.")
+            "Subscriptions, or what's coming this week.")
     user = getattr(update, "effective_user", None)
     if user is not None and admin_view(update, ctx):
         buttons.append(InlineKeyboardButton("👥 Request for someone",
