@@ -134,7 +134,7 @@ The menu under Account, 🔔 Notifications. It lists Subscriptions and Digest, h
 _Avoid_: Notices
 
 **Digest**:
-A message listing the new movies and new shows added to the server since the last Digest of its frequency. New episodes or seasons of shows already on the server are left out, because Subscriptions cover them. An empty period sends nothing.
+A message listing the new movies and new shows added to the server since the last Digest of its frequency. New episodes or seasons of shows already on the server are left out, because Subscriptions cover them. An empty period sends nothing. The Admin sets when it goes: Digest and Coming soon share three schedule slots, Daily (an hour), Weekly (a day of the week and an hour) and Monthly (the start, middle or end of the month, meaning the 1st, the 15th or the last day, and an hour), each with its own on/off, plus an on/off for the Digest and one for Coming soon.
 _Avoid_: newsletter, summary
 
 **Time zone**:

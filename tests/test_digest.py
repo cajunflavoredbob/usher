@@ -36,11 +36,11 @@ async def _link(store, telegram_id):
         plex_username=f"p{telegram_id}")
 
 
-def _ctx(store, *, enabled=True, hour=18, dm=True, url="https://plex.example/x"):
+def _ctx(store, *, enabled=True, hour=18, daily=True, url="https://plex.example/x"):
     ctx = make_ctx(admin_id=ADMIN_ID)
     ctx.bot_data["store"] = store
     cfg = ctx.bot_data["settings_store"].settings
-    cfg.digest_enabled, cfg.digest_hour, cfg.tg_notify_digest = enabled, hour, dm
+    cfg.digest_enabled, cfg.daily_hour, cfg.daily_on = enabled, hour, daily
     ctx.bot_data["seerr"].get_media_url.return_value = url
     return ctx
 
@@ -129,7 +129,7 @@ async def test_the_feature_switch_off_sends_nothing(fresh_store):
     await _link(fresh_store, 1)
     await fresh_store.set_pref(1, "digest", True)
     await _seed(fresh_store)
-    for kwargs in ({"enabled": False}, {"dm": False}):
+    for kwargs in ({"enabled": False}, {"daily": False}):
         ctx = _ctx(fresh_store, **kwargs)
         assert await run_digest_if_due(ctx.application, NOW) == 0
         assert _sends(ctx) == []
@@ -141,7 +141,7 @@ async def test_the_job_runs_only_in_the_configured_hour_and_once_a_day(fresh_sto
     await _seed(fresh_store)
     ctx = _ctx(fresh_store, hour=7)
     assert await run_digest_if_due(ctx.application, NOW) == 0  # hour 18 != 7
-    ctx.bot_data["settings_store"].settings.digest_hour = 18
+    ctx.bot_data["settings_store"].settings.daily_hour = 18
     assert await run_digest_if_due(ctx.application, NOW) == 1
     later = NOW.replace(minute=45)
     assert await run_digest_if_due(ctx.application, later) == 0  # same day
@@ -190,10 +190,13 @@ async def test_digest_info_refuses_a_stranger_but_serves_the_admin():
 
 # --- panel settings ---------------------------------------------------------------
 
-def test_digest_settings_default_off_at_18_and_round_trip():
-    s = Settings.from_dict({})
-    assert (s.digest_enabled, s.digest_hour, s.tg_notify_digest) == (False, 18, True)
-    s = Settings.from_dict({"digest_enabled": True, "digest_hour": 7,
-                            "tg_notify_digest": False})
-    assert (s.digest_enabled, s.digest_hour, s.tg_notify_digest) == (True, 7, False)
-    assert Settings.from_dict({"digest_hour": 30}).digest_hour == 18
+def test_digest_settings_round_trip():
+    s = Settings.from_dict({"digest_schedule_migrated": True,
+                            "digest_enabled": False, "daily_hour": 7,
+                            "daily_on": False})
+    assert (s.digest_enabled, s.daily_hour, s.daily_on) == (False, 7, False)
+    s = Settings.from_dict(s.to_dict())
+    assert (s.digest_enabled, s.daily_hour, s.daily_on) == (False, 7, False)
+    bad = Settings.from_dict({"digest_schedule_migrated": True,
+                              "daily_hour": 30})
+    assert bad.daily_hour == 18

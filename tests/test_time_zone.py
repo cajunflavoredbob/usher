@@ -288,7 +288,7 @@ async def test_the_messages_page_has_a_time_zone_dropdown_with_the_container_def
 
 async def test_saving_a_zone_keeps_it_selected_and_says_it_is_in_use(client):
     r = await _post(client, "/admin/messages", {
-        "digest_hour": "6", "time_zone": "America/Chicago"})
+        "daily_hour": "6", "time_zone": "America/Chicago"})
     assert r.status == 200
     assert client.store.settings.time_zone == "America/Chicago"
     html = await (await _get(client, "/admin/messages")).text()
@@ -305,14 +305,14 @@ async def test_a_saved_name_in_another_letter_case_is_selected_under_its_listed_
 
 async def test_a_name_posted_in_another_letter_case_is_saved_under_its_listed_name(client):
     r = await _post(client, "/admin/messages", {
-        "digest_hour": "6", "time_zone": "asia/tokyo"})
+        "daily_hour": "6", "time_zone": "asia/tokyo"})
     assert r.status == 200
     assert client.store.settings.time_zone == "Asia/Tokyo"
 
 
 async def test_a_name_that_is_not_in_the_list_is_refused(client):
     r = await _post(client, "/admin/messages", {
-        "digest_hour": "6", "time_zone": "posix/Asia/Tokyo"})
+        "daily_hour": "6", "time_zone": "posix/Asia/Tokyo"})
     assert r.status == 400
     assert client.store.settings.time_zone == ""
 
@@ -327,13 +327,13 @@ async def test_an_unknown_saved_zone_is_said_to_be_unknown_not_unchosen(client):
 
 async def test_choosing_the_container_default_clears_the_saved_zone(client):
     client.store.settings.time_zone = "Europe/Paris"
-    await _post(client, "/admin/messages", {"digest_hour": "6", "time_zone": ""})
+    await _post(client, "/admin/messages", {"daily_hour": "6", "time_zone": ""})
     assert client.store.settings.time_zone == ""
 
 
 async def test_an_unknown_zone_is_refused_and_nothing_is_saved(client):
     r = await _post(client, "/admin/messages", {
-        "digest_hour": "6", "time_zone": "Mars/Olympus"})
+        "daily_hour": "6", "time_zone": "Mars/Olympus"})
     assert r.status == 400
     assert "Pick a time zone from the list." in await r.text()
     assert client.store.settings.time_zone == ""

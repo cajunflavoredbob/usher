@@ -21,7 +21,9 @@ PAGES = ("telegram", "messages", "alarms", "retries")
 OWN = {
     "telegram": {"telegram_bot_token", "admin_telegram_id",
                  "usher_public_url"},
-    "messages": {"digest_enabled", "digest_hour", *webui._NOTIFY_FLAGS},
+    "messages": {*webui._DIGEST_FLAGS, "daily_hour", "weekly_hour",
+                 "monthly_hour", "weekly_day", "monthly_when",
+                 *webui._NOTIFY_FLAGS},
     "alarms": {"alarm_health", "alarm_disk", "alarm_plex", "alarm_stuck",
                "low_disk_percent", "low_disk_gb"},
     "retries": {"auto_retry_failed", "auto_retry_tries"},
@@ -31,7 +33,7 @@ CHANGES = {
     "telegram": {"telegram_bot_token": "222:other",
                  "admin_telegram_id": "9999",
                  "usher_public_url": "https://usher.example.com"},
-    "messages": {"digest_hour": "6"},   # every checkbox left off
+    "messages": {"daily_hour": "6"},   # every checkbox left off
     "alarms": {"low_disk_percent": "20", "low_disk_gb": "50"},
     "retries": {"auto_retry_tries": "2"},
 }
@@ -88,11 +90,11 @@ def _row(html, key):
 async def test_a_page_save_changes_only_its_own_fields(client, page):
     s = client.store.settings
     # Distinctive saved values everywhere, so a stray write shows.
-    s.low_disk_percent, s.low_disk_gb, s.digest_hour = 7, 33, 5
+    s.low_disk_percent, s.low_disk_gb, s.daily_hour = 7, 33, 5
     s.auto_retry_tries, s.auto_retry_failed = 4, False
     s.alarm_plex = s.alarm_stuck = False
     s.tg_notify_follows = False
-    s.digest_enabled = True
+    s.digest_enabled = False
     s.usher_public_url = "https://old.example.com"
     before = {k: v for k, v in s.to_dict().items() if k != "admin"}
     r = await _post(client, f"/admin/{page}", CHANGES[page])
@@ -107,7 +109,7 @@ async def test_a_page_save_changes_only_its_own_fields(client, page):
 @pytest.mark.parametrize("page", PAGES)
 async def test_a_page_save_never_clears_a_checkbox_on_another_page(client, page):
     s = client.store.settings
-    for flag in (*webui._NOTIFY_FLAGS, "digest_enabled", "alarm_health",
+    for flag in (*webui._NOTIFY_FLAGS, *webui._DIGEST_FLAGS, "alarm_health",
                  "alarm_disk", "alarm_plex", "alarm_stuck",
                  "auto_retry_failed"):
         setattr(s, flag, True)
@@ -124,37 +126,75 @@ async def test_a_page_save_never_clears_a_checkbox_on_another_page(client, page)
 
 # Messages to Users
 
-async def test_the_messages_page_saves_switches_and_the_digest(client):
+async def test_the_messages_page_saves_every_digest_field(client):
     r = await _post(client, "/admin/messages", {
-        "tg_notify_issues": "on", "digest_enabled": "on", "digest_hour": "8"})
+        "tg_notify_issues": "on", "digest_enabled": "on", "daily_on": "on",
+        "daily_hour": "8", "weekly_day": "2", "weekly_hour": "9",
+        "monthly_when": "end", "monthly_hour": "10"})
     assert r.status == 200
     s = client.store.settings
     assert s.tg_notify_issues is True and s.tg_notify_follows is False
-    assert (s.digest_enabled, s.digest_hour) == (True, 8)
+    assert (s.digest_enabled, s.coming_soon_enabled) == (True, False)
+    assert (s.daily_on, s.weekly_on, s.monthly_on) == (True, False, False)
+    assert (s.daily_hour, s.weekly_day, s.weekly_hour) == (8, 2, 9)
+    assert (s.monthly_when, s.monthly_hour) == ("end", 10)
 
 
+@pytest.mark.parametrize("field,label", [
+    ("daily_hour", "Daily hour"), ("weekly_hour", "Weekly hour"),
+    ("monthly_hour", "Monthly hour")])
 @pytest.mark.parametrize("bad", ["24", "-1", "x"])
-async def test_the_messages_page_refuses_a_bad_digest_hour(client, bad):
-    r = await _post(client, "/admin/messages", {"digest_hour": bad})
+async def test_the_messages_page_refuses_a_bad_hour(client, field, label, bad):
+    r = await _post(client, "/admin/messages", {field: bad})
     assert r.status == 400
-    assert "Digest hour must be a whole number from 0 to 23." in await r.text()
-    assert client.store.settings.digest_hour == 18
+    assert f"{label} must be a whole number from 0 to 23." in await r.text()
+    assert getattr(client.store.settings, field) == 18
+
+
+@pytest.mark.parametrize("field,bad", [("weekly_day", "7"),
+                                       ("weekly_day", "x"),
+                                       ("monthly_when", "last")])
+async def test_the_messages_page_refuses_a_bad_day(client, field, bad):
+    before = getattr(client.store.settings, field)
+    r = await _post(client, "/admin/messages", {field: bad})
+    assert r.status == 400
+    assert getattr(client.store.settings, field) == before
 
 
 async def test_a_bad_messages_save_keeps_what_was_typed(client):
     r = await _post(client, "/admin/messages", {
-        "tg_notify_issues": "on", "digest_hour": "99"})
+        "tg_notify_issues": "on", "daily_hour": "99"})
     html = await r.text()
     assert r.status == 400
-    assert 'name="digest_hour" value="99"' in html
+    assert 'name="daily_hour" value="99"' in html
     assert 'name="tg_notify_issues" checked' in html
     assert 'name="tg_notify_follows" checked' not in html
 
 
-async def test_a_missing_digest_hour_keeps_the_saved_hour(client):
-    client.store.settings.digest_hour = 5
+async def test_a_missing_hour_keeps_the_saved_hour(client):
+    client.store.settings.daily_hour = 5
     r = await _post(client, "/admin/messages", {"tg_notify_issues": "on"})
-    assert r.status == 200 and client.store.settings.digest_hour == 5
+    assert r.status == 200 and client.store.settings.daily_hour == 5
+
+
+async def test_the_messages_page_shows_every_digest_field(client):
+    s = client.store.settings
+    s.weekly_day, s.monthly_when, s.weekly_hour = 3, "middle", 7
+    html = await (await _get(client, "/admin/messages")).text()
+    for name in ("digest_enabled", "coming_soon_enabled", "daily_on",
+                 "weekly_on", "monthly_on"):
+        assert f'name="{name}" checked' in html
+    assert 'name="daily_hour" value="18"' in html
+    assert 'name="weekly_hour" value="7"' in html
+    assert 'name="monthly_hour" value="18"' in html
+    assert '<option value="3" selected>Thursday</option>' in html
+    assert '<option value="middle" selected>Middle (the 15th)</option>' in html
+
+
+async def test_the_old_digest_notification_class_is_not_on_the_page(client):
+    html = await (await _get(client, "/admin/messages")).text()
+    assert "tg_notify_digest" not in html
+    assert "Digest DMs" not in html
 
 
 # Alarms
@@ -281,23 +321,23 @@ async def test_the_overview_counts_every_alarm_including_the_stuck_one(client):
 
 async def test_the_overview_counts_the_user_notifications(client):
     s = client.store.settings
-    s.digest_enabled = True
     html = await (await _get(client, "/admin")).text()
-    assert "8 of 8 on" in _row(html, "messages")
+    assert "11 of 11 on" in _row(html, "messages")
     s.tg_notify_requester = False
-    s.tg_notify_digest = False
     html = await (await _get(client, "/admin")).text()
-    assert "6 of 8 on" in _row(html, "messages")
+    assert "10 of 11 on" in _row(html, "messages")
 
 
-async def test_the_messages_row_counts_the_digest_switch_too(client):
+@pytest.mark.parametrize("flag", ["digest_enabled", "coming_soon_enabled",
+                                  "daily_on", "weekly_on", "monthly_on"])
+async def test_the_messages_row_counts_each_digest_switch(client, flag):
     s = client.store.settings
-    s.digest_enabled = False
+    setattr(s, flag, False)
     html = await (await _get(client, "/admin")).text()
-    assert "7 of 8 on" in _row(html, "messages")
-    s.digest_enabled = True
+    assert "10 of 11 on" in _row(html, "messages")
+    setattr(s, flag, True)
     html = await (await _get(client, "/admin")).text()
-    assert "8 of 8 on" in _row(html, "messages")
+    assert "11 of 11 on" in _row(html, "messages")
 
 
 async def test_the_failed_requests_row_summarises_the_retry_setting(client):

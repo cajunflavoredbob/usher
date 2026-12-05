@@ -97,14 +97,6 @@ async def test_menu_hides_what_the_server_has_off(fresh_store, kwargs, gone):
     assert "off on this server" not in text
 
 
-async def test_menu_hides_digest_while_its_message_class_is_silenced(fresh_store):
-    await _link(fresh_store)
-    ctx = _ctx(fresh_store)
-    ctx.bot_data["settings_store"].settings.tg_notify_digest = False
-    _, buttons = await _open_menu(ctx)
-    assert NOTIFY_DIGEST not in [c for _, c in buttons]
-
-
 async def test_menu_keeps_subscriptions_while_either_message_class_is_on(fresh_store):
     await _link(fresh_store)
     for kwargs in ({"subs_dm": False}, {"pings": False}):

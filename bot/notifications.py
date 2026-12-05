@@ -26,7 +26,7 @@ def subscriptions_live(bot_data) -> bool:
 
 def digest_live(bot_data) -> bool:
     cfg = bot_data["settings_store"].settings
-    return bool(cfg.digest_enabled and cfg.tg_notify_digest)
+    return bool(cfg.digest_enabled)
 
 
 def auto_subscribe_live(bot_data) -> bool:

@@ -43,11 +43,11 @@ def test_a_plain_network_error_still_raises():
         app_mod._run_polling(app)
 
 
-def test_digest_hour_zero_renders_as_zero():
-    page = webui._topic_page("messages", Settings(digest_hour=0),
+def test_daily_hour_zero_renders_as_zero():
+    page = webui._topic_page("messages", Settings(daily_hour=0),
                                 webhook_url="http://x/webhook/seerr",
                                 csrf_token="t")
-    assert 'name="digest_hour" value="0"' in page
+    assert 'name="daily_hour" value="0"' in page
 
 
 async def test_any_form_read_error_is_a_400():

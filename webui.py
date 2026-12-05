@@ -93,6 +93,7 @@ from settings import (
     DEFAULT_BAZARR_SEARCHES_PER_PASS,
     DEFAULT_DAILY_AUTOFIX_LIMIT,
     DEFAULT_FOLLOWUP_DELAY_DAYS,
+    MONTHLY_WHEN,
     PBKDF2_ITERATIONS,
     Settings,
     SettingsStore,
@@ -1204,8 +1205,17 @@ OLD_TAB_PAGES = {
 _NOTIFY_FLAGS = (
     "tg_notify_requester", "tg_notify_admin_requests",
     "tg_notify_admin_failed", "tg_notify_issues", "tg_notify_subscriptions",
-    "tg_notify_follows", "tg_notify_digest",
+    "tg_notify_follows",
 )
+# The Digest and Coming soon switches and the three schedule slots' switches.
+_DIGEST_FLAGS = ("digest_enabled", "coming_soon_enabled", "daily_on",
+                 "weekly_on", "monthly_on")
+_DIGEST_HOURS = (("daily_hour", "Daily hour"), ("weekly_hour", "Weekly hour"),
+                 ("monthly_hour", "Monthly hour"))
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+             "Saturday", "Sunday")
+_MONTHLY_LABELS = {"start": "Start (the 1st)", "middle": "Middle (the 15th)",
+                   "end": "End (the last day)"}
 _ALARM_FLAGS = ("alarm_health", "alarm_disk", "alarm_plex", "alarm_stuck")
 
 
@@ -1312,9 +1322,9 @@ def _count_on(s: Settings, flags) -> int:
 
 
 def _status_messages(s: Settings) -> _Status:
-    # Every switch on the page counts: the seven notification classes and
-    # the Digest's own on/off.
-    flags = (*_NOTIFY_FLAGS, "digest_enabled")
+    # Every switch on the page counts: the six notification classes, the
+    # Digest and Coming soon switches and the three schedule slots' switches.
+    flags = (*_NOTIFY_FLAGS, *_DIGEST_FLAGS)
     return _Status(f"{_count_on(s, flags)} of {len(flags)} on", "plain")
 
 
@@ -1581,6 +1591,18 @@ def _zone_options(selected: str) -> str:
     return "".join(rows)
 
 
+def _weekday_options(selected: str) -> str:
+    return "".join(
+        f'<option value="{i}"{" selected" if str(i) == str(selected) else ""}>'
+        f"{name}</option>" for i, name in enumerate(_WEEKDAYS))
+
+
+def _monthly_options(selected: str) -> str:
+    return "".join(
+        f'<option value="{key}"{" selected" if key == selected else ""}>'
+        f"{_MONTHLY_LABELS[key]}</option>" for key in MONTHLY_WHEN)
+
+
 def _form_messages(c: _Ctx) -> str:
     v = c.v
     return f"""
@@ -1594,18 +1616,30 @@ def _form_messages(c: _Ctx) -> str:
   <label class="inline-check"><input type="checkbox" name="tg_notify_issues"{v.checked("tg_notify_issues")}> Ticket DMs</label>
   <label class="inline-check"><input type="checkbox" name="tg_notify_subscriptions"{v.checked("tg_notify_subscriptions")}> Subscription DMs</label>
   <label class="inline-check"><input type="checkbox" name="tg_notify_follows"{v.checked("tg_notify_follows")}> Follow pings (new episodes)</label>
-  <label class="inline-check"><input type="checkbox" name="tg_notify_digest"{v.checked("tg_notify_digest")}> Digest DMs</label>
 
   <h2>Time zone</h2>
   <label>Time zone <span class="note">{_esc(_zone_note(v.s.time_zone))}</span></label>
   <select name="time_zone">{_zone_options(v.text("time_zone"))}</select>
-  <div class="note">The Digest hour and day, the days in Coming this week, the dates on Tickets and Requests, and the times shown on this panel use this zone. A change applies right away.</div>
+  <div class="note">The Digest and Coming soon hours and days, the days in Coming this week, the dates on Tickets and Requests, and the times shown on this panel use this zone. A change applies right away.</div>
 
-  <h2>Digest</h2>
-  <div class="note">A daily DM to each user who opted in (Account, Notifications, Digest) listing what was added to the server the day before. A day with nothing new sends nothing.</div>
-  <label class="inline-check"><input type="checkbox" name="digest_enabled"{v.checked("digest_enabled")}> Send the daily Digest</label>
-  <label>Digest hour <span class="note">0 to 23, in the time zone above</span></label>
-  <input type="text" name="digest_hour" value="{_esc(v.text("digest_hour"))}" inputmode="numeric" pattern="[0-9]+" required>
+  <h2>Digest and Coming soon</h2>
+  <div class="note">The Digest lists what was added to the server. Coming soon lists what was Requested and has not arrived. Both go to the Users who ticked them, on the schedule below. Nothing new sends nothing.</div>
+  <label class="inline-check"><input type="checkbox" name="digest_enabled"{v.checked("digest_enabled")}> Send the Digest</label>
+  <label class="inline-check"><input type="checkbox" name="coming_soon_enabled"{v.checked("coming_soon_enabled")}> Send Coming soon</label>
+  <div class="note">Hours are 0 to 23, in the time zone above.</div>
+  <label class="inline-check"><input type="checkbox" name="daily_on"{v.checked("daily_on")}> Daily</label>
+  <label>Daily hour</label>
+  <input type="text" name="daily_hour" value="{_esc(v.text("daily_hour"))}" inputmode="numeric" pattern="[0-9]+" required>
+  <label class="inline-check"><input type="checkbox" name="weekly_on"{v.checked("weekly_on")}> Weekly</label>
+  <label>Weekly day</label>
+  <select name="weekly_day">{_weekday_options(v.text("weekly_day"))}</select>
+  <label>Weekly hour</label>
+  <input type="text" name="weekly_hour" value="{_esc(v.text("weekly_hour"))}" inputmode="numeric" pattern="[0-9]+" required>
+  <label class="inline-check"><input type="checkbox" name="monthly_on"{v.checked("monthly_on")}> Monthly</label>
+  <label>Monthly day</label>
+  <select name="monthly_when">{_monthly_options(v.text("monthly_when"))}</select>
+  <label>Monthly hour</label>
+  <input type="text" name="monthly_hour" value="{_esc(v.text("monthly_hour"))}" inputmode="numeric" pattern="[0-9]+" required>
 
   <div class="btn-row divided">
     <button type="submit">Save</button>{c.marker("messages")}
@@ -2802,25 +2836,40 @@ async def telegram_post(request: web.Request) -> web.Response:
 
 
 async def messages_post(request: web.Request) -> web.Response:
-    """Messages to Users: the notification switches and the Digest."""
+    """Messages to Users: the notification switches, the Digest and Coming
+    soon switches and the three schedule slots."""
     store: SettingsStore = request.app["settings_store"]
     form = await request.post()
     csrf_resp = _csrf_check_or_403(request, form)
     if csrf_resp is not None:
         return csrf_resp
     s = store.settings
-    hour, err = _whole_number(form, s, "digest_hour", "Digest hour", 0, 23)
+    hours = {}
+    for name, label in _DIGEST_HOURS:
+        hours[name], err = _whole_number(form, s, name, label, 0, 23)
+        if err:
+            return _topic_error(request, "messages", err, form)
+    day, err = _whole_number(form, s, "weekly_day", "Weekly day", 0, 6)
     if err:
         return _topic_error(request, "messages", err, form)
+    when = form.get("monthly_when")
+    if when is None:
+        when = s.monthly_when
+    elif when not in MONTHLY_WHEN:
+        return _topic_error(request, "messages",
+                            "Monthly day must be start, middle or end.", form)
     zone = str(form.get("time_zone") or "").strip()
     if zone:
         zone = canonical_zone(zone) or ""
         if not zone:
             return _topic_error(request, "messages",
                                 "Pick a time zone from the list.", form)
-    s.digest_hour = hour
+    for name, value in hours.items():
+        setattr(s, name, value)
+    s.weekly_day, s.monthly_when = day, when
     s.time_zone = zone
-    s.digest_enabled = form.get("digest_enabled") is not None
+    for flag in _DIGEST_FLAGS:
+        setattr(s, flag, form.get(flag) is not None)
     for flag in _NOTIFY_FLAGS:
         setattr(s, flag, form.get(flag) is not None)
     return await _save_and_render(request, topic="messages")

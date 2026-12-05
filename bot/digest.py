@@ -168,9 +168,9 @@ async def run_digest_if_due(app, now: Optional[datetime] = None) -> int:
     more than a day after the last window ended)."""
     now = now or now_local(zone_of(app.bot_data))
     cfg = app.bot_data["settings_store"].settings
-    if not (cfg.digest_enabled and cfg.tg_notify_digest):
+    if not (cfg.digest_enabled and cfg.daily_on):
         return 0
-    if now.hour != cfg.digest_hour:
+    if now.hour != cfg.daily_hour:
         return 0
     store = app.bot_data["store"]
     _start, end = _day_window(now)

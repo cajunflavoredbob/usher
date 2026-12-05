@@ -32,7 +32,7 @@ SAVE_ROUTES = {
     "sabnzbd": {"sabnzbd_url": "http://192.0.2.10:8080"},
     "telegram": {"telegram_bot_token": "123:abc",
                  "admin_telegram_id": "4242"},
-    "messages": {"digest_hour": "6"},
+    "messages": {"daily_hour": "6"},
     "alarms": {"low_disk_percent": "20"},
     "retries": {"auto_retry_tries": "2"},
     "radarr": {"radarr_url": "http://192.0.2.10:7878"},
@@ -174,7 +174,7 @@ async def test_feature_rows_show_a_short_summary(client):
                    html, re.S).group(1)
     af = re.search(r'<a class="row" data-key="autofix" href="./admin/autofix">(.*?)</a>',
                    html, re.S).group(1)
-    assert "8 of 8 on" in tg
+    assert "11 of 11 on" in tg
     assert "Movies only" in af
     tk = re.search(r'<a class="row" data-key="tickets" href="./admin/tickets">(.*?)</a>',
                    html, re.S).group(1)
@@ -186,7 +186,7 @@ async def test_feature_rows_show_a_short_summary(client):
     s.tg_notify_requester = False
     s.sonarr_url, s.sonarr_api_key = "http://192.0.2.10:8989", "k"
     html = await (await _get(client, "/admin")).text()
-    assert "7 of 8 on" in html
+    assert "10 of 11 on" in html
     assert "Movies and episodes" in html
 
 
@@ -269,7 +269,7 @@ async def test_the_old_webhook_save_route_is_gone(client):
 async def test_the_telegram_and_autofix_pages_still_hold_today_fields(client):
     for page, names in (
             ("telegram", ("telegram_bot_token", "usher_public_url")),
-            ("messages", ("tg_notify_issues", "digest_hour")),
+            ("messages", ("tg_notify_issues", "daily_hour")),
             ("alarms", ("alarm_disk", "alarm_stuck", "low_disk_gb")),
             ("retries", ("auto_retry_failed", "auto_retry_tries"))):
         html = await (await _get(client, f"/admin/{page}")).text()
@@ -340,8 +340,9 @@ async def test_saving_one_page_never_changes_another_pages_fields(client, page):
         "sabnzbd": {"sabnzbd_url", "sabnzbd_api_key", "sabnzbd_boost"},
         "telegram": {
             "telegram_bot_token", "admin_telegram_id", "usher_public_url"},
-        "messages": {"digest_hour", "digest_enabled", "time_zone",
-                     *webui._NOTIFY_FLAGS},
+        "messages": {"daily_hour", "weekly_hour", "monthly_hour",
+                     "weekly_day", "monthly_when", "time_zone",
+                     *webui._DIGEST_FLAGS, *webui._NOTIFY_FLAGS},
         "alarms": {"low_disk_percent", "low_disk_gb", *webui._ALARM_FLAGS},
         "retries": {"auto_retry_tries", "auto_retry_failed"},
         "radarr": {"radarr_url", "radarr_api_key"},
@@ -362,7 +363,7 @@ async def test_saving_one_page_never_changes_another_pages_fields(client, page):
     s.radarr_url, s.radarr_api_key = "http://192.0.2.10:7878", "rk"
     s.sonarr_url, s.sonarr_api_key = "http://192.0.2.10:8989", "sk"
     s.daily_autofix_limit, s.autofix_allow_all = 8, True
-    s.low_disk_percent, s.digest_hour, s.followup_delay_days = 7, 5, 2
+    s.low_disk_percent, s.daily_hour, s.followup_delay_days = 7, 5, 2
     s.autoclose_days, s.alarm_plex = 9, False
     before = _snapshot(s)
     r = await _post(client, f"/admin/{page}", SAVE_ROUTES[page])
@@ -374,15 +375,15 @@ async def test_saving_one_page_never_changes_another_pages_fields(client, page):
 
 async def test_a_bad_save_keeps_what_the_admin_typed_and_says_what_is_wrong(client):
     r = await _post(client, "/admin/messages", {
-        "digest_hour": "99", "tg_notify_issues": "on"})
+        "daily_hour": "99", "tg_notify_issues": "on"})
     html = await r.text()
     assert r.status == 400
-    assert "Digest hour must be a whole number from 0 to 23." in html
-    assert 'name="digest_hour" value="99"' in html
+    assert "Daily hour must be a whole number from 0 to 23." in html
+    assert 'name="daily_hour" value="99"' in html
     assert 'name="tg_notify_issues" checked' in html
     assert 'name="tg_notify_follows" checked' not in html
     # Nothing was saved.
-    assert client.store.settings.digest_hour != 99
+    assert client.store.settings.daily_hour != 99
 
 
 async def test_a_bad_seerr_save_keeps_typed_urls_but_never_echoes_secrets(client):

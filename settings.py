@@ -13,6 +13,7 @@ session-secret loader used by the webui.
 from __future__ import annotations
 
 import asyncio
+import calendar
 import json
 import logging
 import os
@@ -34,6 +35,20 @@ logger = logging.getLogger("usher.settings")
 
 PBKDF2_ITERATIONS = 600_000
 SALT_BYTES = 16
+
+
+# The Monthly slot's choices, in the order the panel lists them.
+MONTHLY_WHEN = ("start", "middle", "end")
+
+
+def monthly_send_day(when: str, year: int, month: int) -> int:
+    """The day of the month a Monthly slot sends: start is the 1st, middle is
+    the 15th, end is the month's last day."""
+    if when == "middle":
+        return 15
+    if when == "end":
+        return calendar.monthrange(year, month)[1]
+    return 1
 
 
 def _code_list(values) -> list[str]:
@@ -134,11 +149,24 @@ class Settings:
     tg_notify_issues: bool = True          # Ticket reported/comment/resolved DMs
     tg_notify_subscriptions: bool = True   # Subscription fan-out
     tg_notify_follows: bool = True         # Follow pings (new episodes)
-    tg_notify_digest: bool = True          # the daily Digest DM class
-    # The Digest feature: off until the Admin turns it on. digest_hour is the
-    # hour of the day (0 to 23, in the Admin's time zone) it is sent.
-    digest_enabled: bool = False
-    digest_hour: int = 18
+    # The Digest and Coming soon: each has one on/off, and both share three
+    # schedule slots (Daily, Weekly, Monthly), each with its own on/off.
+    # Hours are 0 to 23 in the Admin's time zone. weekly_day is 0 for Monday
+    # to 6 for Sunday. monthly_when is "start" (the 1st), "middle" (the 15th)
+    # or "end" (the last day of the month).
+    digest_enabled: bool = True
+    coming_soon_enabled: bool = True
+    daily_on: bool = True
+    daily_hour: int = 18
+    weekly_on: bool = True
+    weekly_day: int = 6
+    weekly_hour: int = 18
+    monthly_on: bool = True
+    monthly_when: str = "start"
+    monthly_hour: int = 18
+    # True once the one-time move from the single Digest hour has run (see
+    # from_dict). A new install starts with it set.
+    digest_schedule_migrated: bool = True
     # The IANA zone name (such as America/Chicago) the Digest, the episode
     # days in Coming this week, the panel's tested times, Played and older
     # Request or Ticket dates, Share Expiry dates and the backup names use
@@ -231,6 +259,36 @@ class Settings:
             except (TypeError, ValueError):
                 return default
             return v if v >= 0 else default
+        def _hour(key: str, default: int) -> int:
+            v = _threshold(key, default)
+            return v if v <= 23 else default
+        def _flag(key: str) -> bool:
+            return bool(data.get(key, True))
+        if data.get("digest_schedule_migrated"):
+            old_hour = 18
+        else:
+            # One time, for a file written before the schedule settings: the
+            # Digest goes on and the old single hour carries into all three
+            # slots. The saved file then holds the mark, so a later switch-off
+            # sticks.
+            old_hour = _hour("digest_hour", 18)
+        digest_schedule = dict(
+            digest_enabled=(_flag("digest_enabled")
+                            if data.get("digest_schedule_migrated") else True),
+            coming_soon_enabled=_flag("coming_soon_enabled"),
+            daily_on=_flag("daily_on"),
+            daily_hour=_hour("daily_hour", old_hour),
+            weekly_on=_flag("weekly_on"),
+            weekly_day=(_threshold("weekly_day", 6)
+                        if _threshold("weekly_day", 6) <= 6 else 6),
+            weekly_hour=_hour("weekly_hour", old_hour),
+            monthly_on=_flag("monthly_on"),
+            monthly_when=(data.get("monthly_when")
+                          if data.get("monthly_when") in MONTHLY_WHEN
+                          else "start"),
+            monthly_hour=_hour("monthly_hour", old_hour),
+            digest_schedule_migrated=True,
+        )
         return cls(
             telegram_bot_token=data.get("telegram_bot_token", "") or "",
             admin_telegram_id=admin_tg_id,
@@ -264,10 +322,7 @@ class Settings:
             tg_notify_issues=bool(data.get("tg_notify_issues", True)),
             tg_notify_subscriptions=bool(data.get("tg_notify_subscriptions", True)),
             tg_notify_follows=bool(data.get("tg_notify_follows", True)),
-            tg_notify_digest=bool(data.get("tg_notify_digest", True)),
-            digest_enabled=bool(data.get("digest_enabled", False)),
-            digest_hour=(_threshold("digest_hour", 18)
-                         if _threshold("digest_hour", 18) <= 23 else 18),
+            **digest_schedule,
             time_zone=str(data.get("time_zone") or "").strip(),
             auto_retry_failed=bool(data.get("auto_retry_failed", True)),
             auto_retry_tries=(_threshold("auto_retry_tries", 3)
@@ -330,6 +385,7 @@ class SettingsStore:
                 data = json.loads(self.path.read_text())
                 logger.info("Loaded settings from %s", self.path)
                 s = Settings.from_dict(data)
+                migrated = not data.get("digest_schedule_migrated")
             except Exception:
                 # An existing-but-unreadable file is an anomaly, not a fresh
                 # install: it usually means an unsafe shutdown truncated the
@@ -346,6 +402,11 @@ class SettingsStore:
                 s = self._seed_from_env()
                 self._write(s)
                 logger.info("Seeded settings from env vars -> %s", self.path)
+            else:
+                if migrated:
+                    # Save the mark so the one-time Digest migration never
+                    # runs again and a later switch-off sticks.
+                    self._write(s)
         else:
             s = self._seed_from_env()
             self._write(s)
