@@ -1,7 +1,8 @@
 """Subscriptions as users see them: the Subscribe button on a movie's detail
 card, the one Subscriptions page (typed /subscriptions or /follows, the
 Account, Notifications button and old Requests Hub buttons all show it, with
-the Automatic subscriptions switch and a back row), and the MEDIA_AVAILABLE
+the Automatic subscriptions switch when the server has a watch stats
+connection, and a back row), and the MEDIA_AVAILABLE
 fan-out consumer.
 
 The list merges the two stores behind Subscribe (ADR 0010): availability
