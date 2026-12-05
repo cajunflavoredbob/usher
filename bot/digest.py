@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -25,28 +25,28 @@ from telegram.ext import ContextTypes
 from bot.callback_prefixes import DIGEST_INFO, NOTICE_TOGGLE
 from bot.hub import back_button
 from bot.media_card import send_detail_card
-from const import db_time
-from local_time import now_local
 from bot.shared import (
     FOLLOW_PINGS_OFF, NOT_LINKED_MSG, edit_or_send, follow_pings_off,
-    record_btn, watch_now_button)
+    record_btn, watch_now_button, zone_of)
+from const import db_time, parse_db_time
+from local_time import now_local
 
 logger = logging.getLogger("usher")
 
 DIGEST_INTERVAL_S = 10 * 60
 DIGEST_FIRST_DELAY_S = 120
 DIGEST_SENT_MARK = "digest_sent"
+# The least time between two Digests, so a change of zone cannot send one
+# twice in a day (a zone's day shifts by up to a day) while a real new day
+# always clears it.
+DIGEST_MIN_GAP = timedelta(hours=12)
 # Entries listed (and given a button) in one Digest; the rest are counted.
 DIGEST_ENTRIES_MAX = 30
 
 
-def _zone_name(app) -> str:
-    """The Admin's saved time zone, read now so a change needs no restart."""
-    return app.bot_data["settings_store"].settings.time_zone
-
-
 def _day_window(now: datetime) -> tuple[str, str]:
-    """The previous local calendar day as UTC database times [start, end)."""
+    """The previous local calendar day (in `now`'s zone, the system's when
+    `now` is naive) as UTC database times [start, end)."""
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
     start = today - timedelta(days=1)
     return db_time(start), db_time(today)
@@ -108,7 +108,7 @@ async def _build(seerr, rows: list[tuple]
 async def send_digest(app, now: Optional[datetime] = None) -> int:
     """Send the previous day's Digest to every opted-in Linked user. Returns
     how many DMs went out; an empty day sends nothing."""
-    now = now or now_local(_zone_name(app))
+    now = now or now_local(zone_of(app.bot_data))
     store = app.bot_data["store"]
     start, end = _day_window(now)
     rows = await store.list_new_content_between(start, end)
@@ -134,20 +134,33 @@ async def send_digest(app, now: Optional[datetime] = None) -> int:
     return sent
 
 
+def _sent_recently(mark: Optional[str], now: datetime) -> bool:
+    """Whether the mark (the UTC time of the last send, or a date written by
+    an earlier version, taken as that day in `now`'s zone) rules out sending
+    at `now`."""
+    if not mark:
+        return False
+    try:
+        last = parse_db_time(mark)
+    except ValueError:
+        return mark == now.date().isoformat()
+    return abs(now.astimezone(timezone.utc) - last) < DIGEST_MIN_GAP
+
+
 async def run_digest_if_due(app, now: Optional[datetime] = None) -> int:
     """Send the Digest when the feature is on and `now` is inside the
-    Admin's hour and today's has not gone out yet."""
-    now = now or now_local(_zone_name(app))
+    Admin's hour and none went out in the last 12 hours (so a change of zone
+    neither repeats a day nor skips one)."""
+    now = now or now_local(zone_of(app.bot_data))
     cfg = app.bot_data["settings_store"].settings
     if not (cfg.digest_enabled and cfg.tg_notify_digest):
         return 0
     if now.hour != cfg.digest_hour:
         return 0
     store = app.bot_data["store"]
-    today = now.date().isoformat()
-    if await store.get_poller_mark(DIGEST_SENT_MARK) == today:
+    if _sent_recently(await store.get_poller_mark(DIGEST_SENT_MARK), now):
         return 0
-    await store.set_poller_mark(DIGEST_SENT_MARK, today)
+    await store.set_poller_mark(DIGEST_SENT_MARK, db_time(now))
     return await send_digest(app, now)
 
 

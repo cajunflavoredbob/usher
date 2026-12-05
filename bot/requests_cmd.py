@@ -34,6 +34,7 @@ from bot.shared import (
     edit_or_send,
     force_end_flow_conversations,
     format_age,
+    zone_of,
     prompt_plex_relink,
     record_btn,
     require_seerr,
@@ -130,7 +131,7 @@ async def _render_requests(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         emoji, status_label = _STATUS_LABELS.get(req.status, ("❓", "unknown"))
         type_emoji = "🎬" if req.media_type == "movie" else "📺"
         line = f"#{req.id} {type_emoji} {html.escape(media_label)} - {emoji} {status_label}"
-        age = format_age(req.created_at)
+        age = format_age(req.created_at, zone_of(ctx.bot_data))
         if age:
             line += f" - {age}"
         if is_admin and req.requested_by != "?":

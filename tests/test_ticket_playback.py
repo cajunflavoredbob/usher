@@ -54,6 +54,7 @@ def _payload():
 async def test_dm_shows_playback_lines():
     tau = _tau()
     app = _app(tau, _issue())
+    app.bot_data["settings_store"].settings.time_zone = "UTC"  # the play is 00:00 UTC
     await handle_seerr_reported(app, _payload())
     text = app.bot.send_message.call_args.kwargs["text"]
     assert "Living Room" in text and "Roku" in text

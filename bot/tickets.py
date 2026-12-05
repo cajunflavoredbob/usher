@@ -90,6 +90,7 @@ from bot.shared import (
     edit_or_send,
     admin_view,
     format_age,
+    zone_of,
     format_media_label,
     record_btn,
     require_seerr,
@@ -226,7 +227,7 @@ async def tickets_hub_list(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
                 season=ticket.problem_season if ticket.media_type == "tv" else None,
                 episode=ticket.problem_episode,
             )
-        age = format_age(ticket.created_at)
+        age = format_age(ticket.created_at, zone_of(ctx.bot_data))
         line = f"#{ticket.id} {emoji} {media_label} - {age}"
         if is_admin and ticket.created_by:
             line += f" - {ticket.created_by}"
@@ -393,7 +394,7 @@ async def _build_ticket_detail(
         resolved = ticket.status == ISSUE_STATUS_RESOLVED
         type_emoji, type_name = ISSUE_TYPES.get(ticket.issue_type, ("❓", "Other"))
         reporter = ticket.created_by or ""
-        age = format_age(ticket.created_at) if ticket.created_at else ""
+        age = format_age(ticket.created_at, zone_of(ctx.bot_data)) if ticket.created_at else ""
         description = (ticket.description or "").strip()
         comments = ticket.comments or []
         if ticket.media_type in ("movie", "tv") and ticket.tmdb_id:
@@ -441,7 +442,7 @@ async def _build_ticket_detail(
         else:
             lines.append("<b>Replies:</b>")
         for c in shown:
-            age_c = format_age(c.created_at) if c.created_at else ""
+            age_c = format_age(c.created_at, zone_of(ctx.bot_data)) if c.created_at else ""
             head = f"<b>{html.escape(c.author or '?')}</b>"
             if age_c:
                 head += f" · {age_c}"

@@ -2,6 +2,7 @@
 and Coming this week read it, and the panel's dropdown and save."""
 from __future__ import annotations
 
+import time
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -9,12 +10,15 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+import conn_status
 import local_time
-from bot import coming_week, digest
+import webui
+from bot import coming_week, digest, playback, shared
 from bot.callback_prefixes import REQUESTS_WEEK
 from settings import Settings
 
 from tests._handler_harness import make_ctx, make_link, make_update
+from tests.test_digest import _ctx, _link, _sends
 from tests.test_settings_overview import _get, _post, client  # noqa: F401
 
 
@@ -29,20 +33,78 @@ def test_an_empty_or_unknown_name_gives_the_container_zone(name):
     assert local_time.local_zone(name) == local_time.container_zone()
 
 
-def test_the_container_zone_follows_a_valid_TZ_and_survives_a_bad_one(monkeypatch):
+def test_the_container_zone_follows_a_valid_TZ(monkeypatch):
     monkeypatch.setenv("TZ", "Asia/Tokyo")
     assert local_time.container_zone() == ZoneInfo("Asia/Tokyo")
     assert local_time.container_zone_label() == "Asia/Tokyo"
-    monkeypatch.setenv("TZ", "Nowhere/Bad")
-    assert local_time.container_zone() is not None
-    assert isinstance(local_time.container_zone_label(), str)
 
 
-def test_the_label_names_the_zone_in_effect(monkeypatch):
-    monkeypatch.setenv("TZ", "Asia/Tokyo")
-    assert local_time.zone_label("Europe/Paris") == "Europe/Paris"
-    assert local_time.zone_label("bogus") == "Asia/Tokyo"
-    assert local_time.zone_label("") == "Asia/Tokyo"
+@pytest.mark.parametrize("tz", [None, "", "Nowhere/Bad"])
+def test_with_TZ_unset_or_bad_the_system_rules_apply_date_by_date(monkeypatch, tz):
+    if tz is None:
+        monkeypatch.delenv("TZ", raising=False)
+    else:
+        monkeypatch.setenv("TZ", tz)
+    assert local_time.container_zone() is None
+    assert local_time.local_zone("bogus") is None
+    assert local_time.container_zone_label() == (
+        datetime.now().astimezone().tzname() or "UTC")
+
+
+@pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs time.tzset")
+def test_the_system_zone_keeps_daylight_saving_per_date(monkeypatch):
+    # A POSIX rule is not a zone name, so container_zone() is None and the
+    # system's rules apply: winter and summer instants get different offsets.
+    monkeypatch.setenv("TZ", "CST6CDT,M3.2.0,M11.1.0")
+    time.tzset()
+    try:
+        zone = local_time.container_zone()
+        assert zone is None
+        winter = datetime(2026, 1, 15, 12, tzinfo=timezone.utc)
+        summer = datetime(2026, 7, 15, 12, tzinfo=timezone.utc)
+        assert (winter.astimezone(zone).utcoffset()
+                != summer.astimezone(zone).utcoffset())
+        assert coming_week._day_of_episode(
+            "2026-07-15T04:30:00Z", zone) == date(2026, 7, 14)
+        assert coming_week._day_of_episode(
+            "2026-01-15T05:30:00Z", zone) == date(2026, 1, 14)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_zone_for_reads_the_saved_name_and_None_means_the_system():
+    s = Settings.from_dict({"time_zone": "Europe/Paris"})
+    assert local_time.zone_for(s) == ZoneInfo("Europe/Paris")
+    assert local_time.zone_for(Settings.from_dict({})) == local_time.container_zone()
+
+
+def test_a_name_matches_its_listed_spelling_without_regard_to_case():
+    assert local_time.canonical_zone(" asia/tokyo ") == "Asia/Tokyo"
+    assert local_time.canonical_zone("posix/Asia/Tokyo") is None
+    assert local_time.canonical_zone("") is None
+    assert local_time.is_known_zone("EUROPE/PARIS")
+
+
+def test_the_zone_list_is_read_once(monkeypatch):
+    calls = []
+    real = local_time.available_timezones
+    monkeypatch.setattr(local_time, "available_timezones",
+                        lambda: calls.append(1) or real())
+    local_time._names.cache_clear()
+    try:
+        local_time.zone_names()
+        local_time.zone_names()
+        assert len(calls) == 1
+    finally:
+        monkeypatch.undo()
+        local_time._names.cache_clear()
+
+
+def test_a_date_is_the_day_in_the_chosen_zone():
+    at = datetime(2026, 11, 14, 2, 0, tzinfo=timezone.utc)
+    assert local_time.date_text(at, ZoneInfo("America/Chicago")) == "2026-11-13"
+    assert local_time.date_text(at, ZoneInfo("Asia/Tokyo")) == "2026-11-14"
 
 
 def test_the_setting_is_read_from_the_file_and_defaults_to_empty():
@@ -56,8 +118,8 @@ def test_the_setting_is_read_from_the_file_and_defaults_to_empty():
 async def test_the_digest_job_asks_for_now_in_the_saved_zone(monkeypatch):
     seen = []
 
-    def fake_now(name=""):
-        seen.append(name)
+    def fake_now(zone=None):
+        seen.append(zone)
         return datetime(2026, 11, 14, 3, 0, tzinfo=timezone.utc)
 
     monkeypatch.setattr(digest, "now_local", fake_now)
@@ -67,13 +129,75 @@ async def test_the_digest_job_asks_for_now_in_the_saved_zone(monkeypatch):
     await digest.run_digest_if_due(ctx.application)
     cfg.time_zone = "Europe/Paris"  # a later save, no restart
     await digest.run_digest_if_due(ctx.application)
-    assert seen == ["Pacific/Auckland", "Europe/Paris"]
+    assert seen == [ZoneInfo("Pacific/Auckland"), ZoneInfo("Europe/Paris")]
 
 
 def test_the_digest_window_is_the_previous_day_in_the_chosen_zone():
     now = datetime(2026, 11, 14, 18, 0, tzinfo=ZoneInfo("America/Chicago"))
     start, end = digest._day_window(now)
     assert (start, end) == ("2026-11-13 06:00:00", "2026-11-14 06:00:00")
+
+
+async def test_the_digest_runs_in_the_saved_zone_end_to_end(fresh_store, monkeypatch):
+    instant = datetime(2026, 11, 15, 5, 5, tzinfo=timezone.utc)  # 18:05 in Auckland
+    monkeypatch.setattr(digest, "now_local", lambda zone=None: instant.astimezone(zone))
+    await _link(fresh_store, 1)
+    await fresh_store.set_pref(1, "digest", True)
+    # Inside Auckland's previous day (UTC 2026-11-13 11:00 to 11-14 11:00) ...
+    await fresh_store.add_new_content("radarr:1", "movie", 550, "Fight Club",
+                                      added_at="2026-11-13 20:00:00")
+    # ... and inside the previous UTC day only.
+    await fresh_store.add_new_content("radarr:2", "movie", 680, "Pulp Fiction",
+                                      added_at="2026-11-14 12:00:00")
+    ctx = _ctx(fresh_store)
+    ctx.bot_data["settings_store"].settings.time_zone = "Pacific/Auckland"
+    assert await digest.run_digest_if_due(ctx.application) == 1
+    text = _sends(ctx)[0].kwargs["text"]
+    assert "Fight Club" in text and "Pulp Fiction" not in text
+
+
+async def _digest_at(store, zone, instant, title, added_at):
+    await store.add_new_content(f"r:{title}", "movie", ord(title), title,
+                                added_at=added_at)
+    ctx = _ctx(store)
+    ctx.bot_data["settings_store"].settings.time_zone = zone
+    return await digest.run_digest_if_due(
+        ctx.application, instant.astimezone(ZoneInfo(zone)))
+
+
+async def test_moving_the_zone_from_Auckland_to_Chicago_does_not_skip_a_day(fresh_store):
+    await _link(fresh_store, 1)
+    await fresh_store.set_pref(1, "digest", True)
+    # 18:05 on 11-15 in Auckland, then 18:05 on 11-15 in Chicago, 19 hours later.
+    assert await _digest_at(fresh_store, "Pacific/Auckland",
+                            datetime(2026, 11, 15, 5, 5, tzinfo=timezone.utc),
+                            "A", "2026-11-14 00:00:00") == 1
+    assert await _digest_at(fresh_store, "America/Chicago",
+                            datetime(2026, 11, 16, 0, 5, tzinfo=timezone.utc),
+                            "B", "2026-11-14 12:00:00") == 1
+
+
+async def test_moving_the_zone_from_Chicago_to_Auckland_does_not_send_twice(fresh_store):
+    await _link(fresh_store, 1)
+    await fresh_store.set_pref(1, "digest", True)
+    assert await _digest_at(fresh_store, "America/Chicago",
+                            datetime(2026, 11, 15, 0, 5, tzinfo=timezone.utc),
+                            "A", "2026-11-13 12:00:00") == 1
+    # 18:05 on 11-15 in Auckland is only 5 hours after the last Digest.
+    assert await _digest_at(fresh_store, "Pacific/Auckland",
+                            datetime(2026, 11, 15, 5, 5, tzinfo=timezone.utc),
+                            "B", "2026-11-14 00:00:00") == 0
+
+
+async def test_a_date_mark_from_an_earlier_version_still_blocks_that_day(fresh_store):
+    await _link(fresh_store, 1)
+    await fresh_store.set_pref(1, "digest", True)
+    await fresh_store.add_new_content("r:1", "movie", 550, "Fight Club",
+                                      added_at="2026-11-13 12:00:00")
+    await fresh_store.set_poller_mark(digest.DIGEST_SENT_MARK, "2026-11-14")
+    ctx = _ctx(fresh_store)
+    now = datetime(2026, 11, 14, 18, 5, tzinfo=timezone.utc)
+    assert await digest.run_digest_if_due(ctx.application, now) == 0
 
 
 # --- Coming this week -----------------------------------------------------------
@@ -86,7 +210,15 @@ def test_an_episode_day_follows_the_chosen_zone():
         raw, ZoneInfo("Asia/Tokyo")) == date(2026, 11, 14)
 
 
-async def test_the_week_starts_today_in_the_saved_zone():
+async def test_the_week_starts_today_in_the_saved_zone(monkeypatch):
+    frozen = datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)  # 11-15 02:00 on Kiritimati
+
+    class _Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen.astimezone(tz) if tz else frozen.replace(tzinfo=None)
+
+    monkeypatch.setattr(coming_week, "datetime", _Frozen)
     ctx = make_ctx(admin_id=999)
     store = SimpleNamespace(
         get=AsyncMock(return_value=make_link(telegram_id=42)),
@@ -96,8 +228,7 @@ async def test_the_week_starts_today_in_the_saved_zone():
     ctx.bot_data["settings_store"].settings.time_zone = "Pacific/Kiritimati"
     upd = make_update(callback_data=REQUESTS_WEEK, user_id=42)
     await coming_week.coming_week_hub(upd, ctx)
-    start = sonarr.get_calendar.await_args.args[0]
-    assert start == datetime.now(ZoneInfo("Pacific/Kiritimati")).date().isoformat()
+    assert sonarr.get_calendar.await_args.args[0] == "2026-11-15"
 
 
 # --- the panel -------------------------------------------------------------------
@@ -120,6 +251,35 @@ async def test_saving_a_zone_keeps_it_selected_and_says_it_is_in_use(client):
     assert "In use: America/Chicago" in html
 
 
+async def test_a_saved_name_in_another_letter_case_is_selected_under_its_listed_name(client):
+    client.store.settings.time_zone = "asia/tokyo"
+    html = await (await _get(client, "/admin/messages")).text()
+    assert '<option value="Asia/Tokyo" selected>' in html
+    assert "In use: Asia/Tokyo" in html
+
+
+async def test_a_name_posted_in_another_letter_case_is_saved_under_its_listed_name(client):
+    r = await _post(client, "/admin/messages", {
+        "digest_hour": "6", "time_zone": "asia/tokyo"})
+    assert r.status == 200
+    assert client.store.settings.time_zone == "Asia/Tokyo"
+
+
+async def test_a_name_that_is_not_in_the_list_is_refused(client):
+    r = await _post(client, "/admin/messages", {
+        "digest_hour": "6", "time_zone": "posix/Asia/Tokyo"})
+    assert r.status == 400
+    assert client.store.settings.time_zone == ""
+
+
+async def test_an_unknown_saved_zone_is_said_to_be_unknown_not_unchosen(client):
+    client.store.settings.time_zone = "Mars/Olympus"
+    html = await (await _get(client, "/admin/messages")).text()
+    assert "because the saved zone is not known" in html
+    assert "because none is chosen" not in html
+    assert '<option value="" selected>' in html
+
+
 async def test_choosing_the_container_default_clears_the_saved_zone(client):
     client.store.settings.time_zone = "Europe/Paris"
     await _post(client, "/admin/messages", {"digest_hour": "6", "time_zone": ""})
@@ -137,7 +297,6 @@ async def test_an_unknown_zone_is_refused_and_nothing_is_saved(client):
 # --- the panel's "tested" times --------------------------------------------------
 
 def test_a_tested_time_uses_the_chosen_zone():
-    import conn_status
     at = int(datetime(2026, 11, 14, 3, 30, tzinfo=timezone.utc).timestamp())
     now = at + 60
     item = {"at": at, "source": "admin"}
@@ -145,3 +304,54 @@ def test_a_tested_time_uses_the_chosen_zone():
         item, now, ZoneInfo("America/Chicago")) == "tested today 21:30"
     assert conn_status.when_text(
         item, now, ZoneInfo("Asia/Tokyo")) == "tested today 12:30"
+
+
+def test_the_panels_tested_time_reads_the_saved_zone():
+    s = Settings.from_dict({})
+    s.seerr_url, s.seerr_api_key = "http://192.0.2.10:5056", "k"
+    at = int(time.time())
+    conn_status.record(s.test_results, "seerr", url=s.seerr_url, secret="k",
+                       ok=True, detail="Connected", now=at)
+    for zone in ("America/Chicago", "Asia/Tokyo"):
+        s.time_zone = zone
+        shown = webui._connection_status(s, "seerr").when
+        assert f"{datetime.fromtimestamp(at, ZoneInfo(zone)):%H:%M}" in shown
+
+
+# --- the other dates Usher shows ------------------------------------------------
+
+def test_the_played_date_is_the_day_in_the_chosen_zone():
+    row = {"date": int(datetime(2026, 11, 14, 2, 0, tzinfo=timezone.utc).timestamp())}
+    chicago = playback._format(row, {}, ZoneInfo("America/Chicago"))
+    tokyo = playback._format(row, {}, ZoneInfo("Asia/Tokyo"))
+    assert "<b>Played:</b> 2026-11-13" in chicago
+    assert "<b>Played:</b> 2026-11-14" in tokyo
+
+
+def test_an_old_request_shows_its_date_in_the_chosen_zone():
+    iso = "2026-10-01T02:00:00Z"
+    assert shared.format_age(iso, ZoneInfo("America/Chicago")) == "2026-09-30"
+    assert shared.format_age(iso, ZoneInfo("Asia/Tokyo")) == "2026-10-01"
+
+
+def test_zone_of_reads_the_live_setting():
+    ctx = make_ctx(admin_id=1)
+    ctx.bot_data["settings_store"].settings.time_zone = "Europe/Paris"
+    assert shared.zone_of(ctx.bot_data) == ZoneInfo("Europe/Paris")
+    assert shared.zone_of({}) is None
+
+
+async def test_the_backup_file_name_uses_the_saved_zone(client, monkeypatch):
+    frozen = datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)
+
+    class _Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frozen.astimezone(tz) if tz else frozen.replace(tzinfo=None)
+
+    monkeypatch.setattr(webui, "datetime", _Frozen)
+    client.store.settings.time_zone = "Pacific/Kiritimati"
+    r = await _post(client, "/admin/backup",
+                    {"passphrase": "", "unencrypted_ok": "1"})
+    assert r.status == 200
+    assert "20261115-020000" in r.headers["Content-Disposition"]

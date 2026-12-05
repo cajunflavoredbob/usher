@@ -1,9 +1,17 @@
-"""The time zone Usher uses for every local time it shows or schedules.
+"""The time zone Usher uses for the local times it shows or schedules: the
+Digest hour and day, the days in Coming this week, the "tested" times on the
+panel, the "Played" date on a Ticket and an old age's fallback date, and the
+backup file names.
 
 The Admin picks one in the panel (settings `time_zone`). When none is saved,
-or the saved name is empty or unknown, the container's own zone is used.
-Callers pass the saved name at the moment they need it, so a change applies
-without a restart.
+or the saved name is unknown, the container's own zone is used. A zone here is
+a `tzinfo`, or None for "the system's own rules, date by date" (what the
+`astimezone()` and `fromtimestamp()` calls do when given no zone). Callers read
+the saved name at the moment they need it, so a change applies without a
+restart.
+
+Not on the chosen zone, on purpose: log timestamps and the dates Usher sends
+to Tautulli, which stay in the container's own zone and UTC.
 """
 from __future__ import annotations
 
@@ -14,49 +22,74 @@ from typing import Optional
 from zoneinfo import ZoneInfo, available_timezones
 
 
-@lru_cache(maxsize=None)
+@lru_cache(maxsize=1024)
 def _named(name: str) -> Optional[ZoneInfo]:
+    """The zone `name` (already stripped) names, or None when it is empty,
+    malformed or unknown."""
     try:
         return ZoneInfo(name)
     except Exception:  # unknown, malformed or no tz database
         return None
 
 
-def container_zone() -> tzinfo:
-    """The container's own zone: the TZ variable when it names a known
-    zone, else the system's local offset."""
+@lru_cache(maxsize=1)
+def _names() -> dict[str, str]:
+    """Every zone name, keyed by its lower-case form."""
+    return {n.lower(): n for n in available_timezones()}
+
+
+def container_zone() -> Optional[tzinfo]:
+    """The container's own zone: the TZ variable when it names a known zone,
+    else None, so the system's rules apply to each date (daylight saving
+    included)."""
     env = os.environ.get("TZ", "").strip()
-    named = _named(env) if env else None
-    if named is not None:
-        return named
-    return datetime.now().astimezone().tzinfo or ZoneInfo("UTC")
+    return _named(env) if env else None
 
 
 def container_zone_label() -> str:
+    """The name of the container's own zone, for the panel."""
     zone = container_zone()
-    return getattr(zone, "key", None) or (zone.tzname(None) or "UTC")
+    if zone is not None:
+        return getattr(zone, "key", None) or "UTC"
+    return datetime.now().astimezone().tzname() or "UTC"
 
 
-def local_zone(name: str = "") -> tzinfo:
+def local_zone(name: str = "") -> Optional[tzinfo]:
     """The Admin's chosen zone, or the container's when `name` is empty or
     unknown."""
-    named = _named(name.strip()) if name and name.strip() else None
+    named = _named((name or "").strip())
     return named if named is not None else container_zone()
 
 
-def zone_label(name: str = "") -> str:
-    """The name of the zone `local_zone(name)` returns."""
-    named = _named(name.strip()) if name and name.strip() else None
-    return name.strip() if named is not None else container_zone_label()
+def zone_for(settings) -> Optional[tzinfo]:
+    """The zone to use for these settings: the one place that reads
+    `time_zone`."""
+    return local_zone(settings.time_zone)
+
+
+def canonical_zone(name: str) -> Optional[str]:
+    """The listed spelling of a zone name (matched without regard to case),
+    or None when `name` is not in `zone_names()`."""
+    return _names().get((name or "").strip().lower())
 
 
 def is_known_zone(name: str) -> bool:
-    return bool(name) and _named(name) is not None
+    """Whether `name` is one of the listed zone names (any letter case)."""
+    return canonical_zone(name) is not None
 
 
 def zone_names() -> list[str]:
-    return sorted(available_timezones())
+    """Every zone name the panel's dropdown lists, sorted."""
+    return sorted(_names().values())
 
 
-def now_local(name: str = "") -> datetime:
-    return datetime.now(local_zone(name))
+def now_local(zone: Optional[tzinfo] = None) -> datetime:
+    """The current time in `zone`; with no zone, a naive datetime on the
+    system's own clock."""
+    return datetime.now(zone)
+
+
+def date_text(when: datetime, zone: Optional[tzinfo] = None) -> str:
+    """The calendar date of the aware instant `when` in `zone`, as YYYY-MM-DD
+    (the system's zone when none)."""
+    return when.astimezone(zone).strftime("%Y-%m-%d")

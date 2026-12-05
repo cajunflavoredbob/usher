@@ -148,7 +148,7 @@ def when_text(item: dict, now: Optional[float] = None,
               zone: Optional[tzinfo] = None) -> str:
     """"tested today 08:12", "tested yesterday" or "tested 3 days ago", worded
     as "tested by Usher ..." when Usher's daily check ran it. Days and clock
-    times are in `zone` (the container's when left out)."""
+    times are in `zone` (the system's own when left out)."""
     now = time.time() if now is None else now
     then = datetime.fromtimestamp(item["at"], zone)
     today = datetime.fromtimestamp(now, zone).date()

@@ -12,7 +12,7 @@ import logging
 import re
 import time
 from contextvars import ContextVar
-from datetime import datetime, timezone
+from datetime import datetime, timezone, tzinfo
 from typing import Callable, Final, Optional
 
 import telegram
@@ -60,6 +60,7 @@ from bot.callback_prefixes import (
     TK_REPLY,
 )
 from const import RELINK_RESUME_TTL_S
+from local_time import date_text, zone_for
 
 logger = logging.getLogger("usher")
 
@@ -132,7 +133,16 @@ BTN_TTL_SECONDS = 6 * 3600  # 6h before a button-bearing message's buttons expir
 _FORMAT_AGE_WARNED: set[str] = set()
 
 
-def format_age(created_at_iso: str) -> str:
+def zone_of(bot_data) -> Optional[tzinfo]:
+    """The Admin's time zone from the live settings (None for the system's
+    own), read now so a change needs no restart."""
+    store = bot_data.get("settings_store")
+    return zone_for(store.settings) if store is not None else None
+
+
+def format_age(created_at_iso: str, zone: Optional[tzinfo] = None) -> str:
+    """"5m ago", "3d ago", or after a week the date in `zone` (the system's
+    when left out); "?" when the timestamp cannot be read."""
     try:
         created = datetime.fromisoformat(created_at_iso.replace("Z", "+00:00"))
     # TypeError/AttributeError: a JSON-null timestamp arriving as None must
@@ -159,7 +169,7 @@ def format_age(created_at_iso: str) -> str:
         return f"{secs // 3600}h ago"
     if secs < 7 * 86400:
         return f"{secs // 86400}d ago"
-    return created.strftime("%Y-%m-%d")
+    return date_text(created, zone)
 
 
 def format_status(summary: dict[str, str]) -> str:

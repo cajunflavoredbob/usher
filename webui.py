@@ -50,6 +50,7 @@ import time
 import uuid
 import zipfile
 from dataclasses import dataclass, field
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from typing import Awaitable, Callable, NamedTuple, Optional
@@ -85,7 +86,7 @@ from former_name import LEGACY_BACKUP_EXT
 from fsutil import atomic_write_bytes
 from procutil import restart_pending, schedule_clean_exit
 from backup_crypto import is_wrapped, unwrap, wrap
-from local_time import (container_zone_label, is_known_zone, local_zone,
+from local_time import (canonical_zone, container_zone_label, zone_for,
                         zone_names)
 from settings import (
     DEFAULT_AUTOCLOSE_DAYS,
@@ -1257,7 +1258,7 @@ def _connection_status(s: Settings, key: str, *,
         if key in s.test_results:
             return _Status("Not tested since the change", "warning")
         return _Status("Not tested yet", "set")
-    when = conn_status.when_text(item, zone=local_zone(s.time_zone))
+    when = conn_status.when_text(item, zone=zone_for(s))
     if item["ok"]:
         return _Status("OK", "ok", when)
     return _Status("Failed", "failed", when)
@@ -1559,16 +1560,19 @@ def _form_telegram(c: _Ctx) -> str:
 
 def _zone_note(saved: str) -> str:
     """Which zone is in effect, and where it came from."""
-    if is_known_zone(saved.strip()):
-        return f"In use: {saved.strip()}"
+    saved = saved.strip()
+    known = canonical_zone(saved)
+    if known:
+        return f"In use: {known}"
+    why = ("the saved zone is not known" if saved else "none is chosen")
     return (f"In use: {container_zone_label()}, the container's own zone, "
-            "because none is chosen")
+            f"because {why}")
 
 
 def _zone_options(selected: str) -> str:
     """Dropdown options: the container's zone first (saved as empty), then
     every named zone."""
-    selected = selected.strip()
+    selected = canonical_zone(selected) or ""
     rows = [f'<option value=""{"" if selected else " selected"}>'
             f"Same as the container ({_esc(container_zone_label())})</option>"]
     for name in zone_names():
@@ -1595,7 +1599,7 @@ def _form_messages(c: _Ctx) -> str:
   <h2>Time zone</h2>
   <label>Time zone <span class="note">{_esc(_zone_note(v.s.time_zone))}</span></label>
   <select name="time_zone">{_zone_options(v.text("time_zone"))}</select>
-  <div class="note">Every time Usher shows or schedules, such as the Digest hour and the days in Coming this week, uses this zone. A change applies right away.</div>
+  <div class="note">The Digest hour and day, the days in Coming this week, the dates on Tickets and Requests, and the times shown on this panel use this zone. A change applies right away.</div>
 
   <h2>Digest</h2>
   <div class="note">A daily DM to each user who opted in (Account, Notices) listing what was added to the server the day before. A day with nothing new sends nothing.</div>
@@ -2809,9 +2813,11 @@ async def messages_post(request: web.Request) -> web.Response:
     if err:
         return _topic_error(request, "messages", err, form)
     zone = str(form.get("time_zone") or "").strip()
-    if zone and not is_known_zone(zone):
-        return _topic_error(request, "messages",
-                            "Pick a time zone from the list.", form)
+    if zone:
+        zone = canonical_zone(zone) or ""
+        if not zone:
+            return _topic_error(request, "messages",
+                                "Pick a time zone from the list.", form)
     s.digest_hour = hour
     s.time_zone = zone
     s.digest_enabled = form.get("digest_enabled") is not None
@@ -3532,7 +3538,8 @@ async def backup_download(request: web.Request) -> web.Response:
         ext = "zip"
         ctype = "application/zip"
 
-    ts = time.strftime("%Y%m%d-%H%M%S")
+    ts = datetime.now(zone_for(request.app["settings_store"].settings)).strftime(
+        "%Y%m%d-%H%M%S")
     audit("backup_download", user=_current_user(request) or "-",
           ip=client_ip(request), wrapped=bool(passphrase))
     return web.Response(
@@ -3675,7 +3682,8 @@ async def _restore_upload_locked(request: web.Request) -> web.Response:
         return _restore_error(request, f"Invalid backup: {exc}")
 
     # Snapshot current files before overwriting so a failed restore is recoverable.
-    ts = time.strftime("%Y%m%d-%H%M%S")
+    ts = datetime.now(zone_for(request.app["settings_store"].settings)).strftime(
+        "%Y%m%d-%H%M%S")
     backup_dir = data_dir / f"pre-restore-{ts}"
     n = 1
     while backup_dir.exists():

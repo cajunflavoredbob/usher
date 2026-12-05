@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import html
 import logging
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, tzinfo
 from typing import Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -22,8 +22,8 @@ from bot.callback_prefixes import REQUESTS_WEEK
 from bot.follows import follow_state
 from bot.hub import back_button
 from bot.requests_hub import REQUESTS_HUB
-from bot.shared import edit_or_send, force_end_flow_conversations, record_btn
-from local_time import local_zone
+from bot.shared import (
+    edit_or_send, force_end_flow_conversations, record_btn, zone_of)
 
 logger = logging.getLogger("usher")
 
@@ -34,9 +34,9 @@ _MOVIE_DATES = (("inCinemas", "in cinemas"), ("digitalRelease", "digital"),
                 ("physicalRelease", "on disc"))
 
 
-def _day_of_episode(raw, zone=None) -> Optional[date]:
+def _day_of_episode(raw, zone: Optional[tzinfo] = None) -> Optional[date]:
     """Calendar day of an `airDateUtc` timestamp in the Admin's time zone
-    (`zone`, or the container's when left out)."""
+    (`zone`, or the system's own when left out)."""
     if not raw:
         return None
     try:
@@ -44,7 +44,7 @@ def _day_of_episode(raw, zone=None) -> Optional[date]:
     except ValueError:
         return None
     if dt.tzinfo is not None:
-        dt = dt.astimezone(zone or local_zone())
+        dt = dt.astimezone(zone)
     return dt.date()
 
 
@@ -57,11 +57,12 @@ def _day_of_release(raw) -> Optional[date]:
 
 
 def collect_entries(episodes: list[dict], movies: list[dict],
-                    start: date, end: date, zone=None) -> list[dict]:
+                    start: date, end: date,
+                    zone: Optional[tzinfo] = None) -> list[dict]:
     """Calendar rows inside [start, end], sorted by day then title:
     {day, kind, title, detail, tmdb_id}. A movie with several release
     dates in the window appears once per date. Episode days are in `zone`
-    (the container's when left out)."""
+    (the system's own when left out)."""
     out: list[dict] = []
     for ep in episodes:
         day = _day_of_episode(ep.get("airDateUtc"), zone) or \
@@ -169,7 +170,7 @@ async def coming_week_hub(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         record_btn(ctx.application, user_id, sent)
         return
 
-    zone = local_zone(bot_data["settings_store"].settings.time_zone)
+    zone = zone_of(bot_data)
     start = datetime.now(zone).date()
     # Today and the six days after it. The services read `end` as midnight
     # at the start of that date, so ask for the day after the last one.

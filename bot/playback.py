@@ -13,8 +13,10 @@ import datetime
 import asyncio
 import html
 import logging
+from datetime import tzinfo
 from typing import Optional
 
+from bot.shared import zone_of
 from tautulli import find_user_by_plex_username, find_user_for_share
 
 logger = logging.getLogger("usher." + __name__)
@@ -61,7 +63,8 @@ def play_time(row: dict) -> Optional[int]:
     return _int(row.get("date")) or None
 
 
-def _format(row: dict, stream: dict) -> list[str]:
+def _format(row: dict, stream: dict,
+            zone: Optional[tzinfo] = None) -> list[str]:
     def get(key):
         v = stream.get(key)
         return v if v not in (None, "") else row.get(key)
@@ -87,7 +90,7 @@ def _format(row: dict, stream: dict) -> list[str]:
     if when:
         try:
             parts.append("<b>Played:</b> " + datetime.datetime.fromtimestamp(
-                when, datetime.timezone.utc).strftime("%Y-%m-%d"))
+                when, zone).strftime("%Y-%m-%d"))
         except (OverflowError, OSError, ValueError):
             pass
     return parts
@@ -132,7 +135,7 @@ async def _playback_lines(bot_data, issue) -> list[str]:
             rating_key=rating_key, media_type=getattr(issue, "media_type", ""),
             season=getattr(issue, "problem_season", None),
             episode=getattr(issue, "problem_episode", None))
-        return _format(*play) if play else []
+        return _format(*play, zone_of(bot_data)) if play else []
     except Exception:
         logger.debug("Tautulli playback lookup failed", exc_info=True)
         return []
