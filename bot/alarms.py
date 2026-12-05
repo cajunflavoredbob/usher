@@ -159,8 +159,9 @@ def health_problems(service: str, items) -> dict[str, str]:
 
 
 def format_size(size: int) -> str:
-    """Binary size with one decimal: GB below 1 TB, TB from there up."""
+    """GB until the size rounds to 1024.0 GB, TB from there up, one decimal."""
     gb = round(size / GB, 1)
+    # Pick the unit on the rounded GB, so a size just under 1 TB never prints as 1024.0 GB.
     if gb >= 1024:
         return f"{size / TB:.1f} TB"
     return f"{gb:.1f} GB"

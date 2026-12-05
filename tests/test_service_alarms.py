@@ -316,18 +316,18 @@ def test_size_that_rounds_up_to_1024_gb_shows_in_tb():
 
 
 def test_disk_line_gives_each_size_its_own_unit():
-    from bot.alarms import Disk, GB
-    d = Disk(path="/movies", label="movies", free=512 * GB, total=int(214.6 * 1024 * GB))
+    from bot.alarms import Disk, GB, TB
+    d = Disk(path="/movies", label="movies", free=512 * GB, total=int(214.6 * TB))
     assert d.describe() == "/movies: 0% free (512.0 GB of 214.6 TB)"
 
 
 def test_big_disk_line_and_low_disk_alarm_use_tb():
-    from bot.alarms import Disk, GB, disk_problems
-    d = Disk(path="/movies", label="movies", free=int(104.3 * 1024 * GB),
-             total=int(214.6 * 1024 * GB))
+    from bot.alarms import Disk, GB, TB, disk_problems
+    d = Disk(path="/movies", label="movies", free=int(104.3 * TB),
+             total=int(214.6 * TB))
     assert d.describe() == "/movies: 49% free (104.3 TB of 214.6 TB)"
-    low = Disk(path="/movies", label="movies", free=int(10.0 * 1024 * GB),
-               total=int(214.6 * 1024 * GB))
+    low = Disk(path="/movies", label="movies", free=int(10.0 * TB),
+               total=int(214.6 * TB))
     assert list(disk_problems([low], 10, 0).values()) == [
         "Low disk space on /movies: 5% free (10.0 TB of 214.6 TB)"]
 
