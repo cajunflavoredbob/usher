@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Usher runs as a non-root user in Docker**: the container starts as root only to give `/data` to `PUID:PGID` (default `99:100`, Unraid's nobody and users), then runs Usher as that user. The first start after an upgrade changes the owner of existing files in `/data` that another user owns, without changing their permissions. Starting with `--user`, or setting `PUID=0`, skips the drop. The Unraid template and the compose file have PUID and PGID settings.
+- **Usher runs as a non-root user in Docker**: the container starts as root only to give `/data` to `PUID:PGID`, then runs Usher as that user. The defaults are `99:100`, which are Unraid's nobody and users. The first start after an upgrade changes the owner of existing files in `/data` that another user owns, without changing their permissions. A file that cannot be changed gets a warning and Usher starts anyway. Starting with `--user`, or setting `PUID=0`, skips the drop. Paths set by `STORE_PATH`, `ENCRYPTION_KEY_PATH` and `PLEX_CLIENT_ID_PATH` outside `/data` are not changed. The Unraid template and the compose file have PUID and PGID settings.
 
 ## [0.24.0] - 2026-12-05
 

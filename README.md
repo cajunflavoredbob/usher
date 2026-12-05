@@ -73,9 +73,11 @@ Then do [First-run setup](#first-run-setup).
 
 ### Running as a non-root user
 
-The container no longer runs the bot as root. It starts as root only long enough to give `/data` to the user named by `PUID` and `PGID` (default `99` and `100`, Unraid's `nobody` and `users`), then runs Usher as that user. Add `-e PUID=1000 -e PGID=1000` to the `docker run` command to use another user.
+The container no longer runs Usher as root. It starts as root only long enough to give `/data` to the user named by `PUID` and `PGID`, then runs Usher as that user. The defaults are `99` and `100`, which are Unraid's `nobody` and `users`. Add `-e PUID=1000 -e PGID=1000` to the `docker run` command to use another user.
 
-**Upgrading:** the first start after the upgrade changes the owner of any file in `/data` that another user owns, such as files an earlier Usher version wrote as root, so settings, the database and the encryption key keep working. File permissions are not changed. Later starts change nothing when the owner already matches. If you start the container with `--user` (or `user:` in compose), Usher skips that step and `/data` must already belong to that user. Setting `PUID=0` keeps the old behaviour of running as root and logs a warning.
+**Upgrading:** the first start after the upgrade changes the owner of any file in `/data` that another user owns. That covers files an earlier Usher version wrote as root, so settings, the database and the encryption key keep working. File permissions are not changed. Later starts change nothing when the owner already matches. If a file cannot be changed, Usher prints a warning with its path and starts anyway. If you start the container with `--user` or `user:` in compose, Usher skips that step and `/data` must already belong to that user. Setting `PUID=0` keeps the old behaviour of running as root and logs a warning.
+
+`STORE_PATH`, `ENCRYPTION_KEY_PATH` and `PLEX_CLIENT_ID_PATH` pointing outside the data folder are not fixed, so their folders must already belong to `PUID:PGID`.
 
 ## Install (Unraid)
 
@@ -83,7 +85,7 @@ Usher is not in Community Applications; the repo ships `unraid-template.xml` ins
 
 1. Docker tab, **Template Repositories**, add `https://github.com/cajunflavoredbob/usher` and save.
 2. **Add Container**, pick **usher** from the template list.
-3. Set **App Data** (e.g. `/mnt/user/appdata/usher`) and the **Web UI / Webhook Port** (default `8765`). Start the container. The advanced view has **PUID** and **PGID** (default `99` and `100`); leave them unless your appdata belongs to another user. On the first start after an upgrade, Usher changes the owner of existing files in App Data to that user.
+3. Set **App Data** (e.g. `/mnt/user/appdata/usher`) and the **Web UI / Webhook Port** (default `8765`). Start the container. The advanced view has **PUID** and **PGID**, which default to `99` and `100`. Leave them unless your appdata belongs to another user. On the first start after an upgrade, Usher changes the owner of existing files in App Data to that user.
 4. Do [First-run setup](#first-run-setup).
 
 ## Install (docker compose, from source)
