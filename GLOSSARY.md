@@ -133,6 +133,10 @@ _Avoid_: Follow and Unfollow in anything a User sees, watch, availability watch,
 The menu under Account's Notifications button. It lists Subscriptions and Digest, hides whatever the server has off, and says there is nothing to set when it has everything off. The Subscriptions page is one list of a User's Subscriptions with a remove button each, and holds the Automatic subscriptions switch when the server has a watch stats connection. The Digest page has a tick for each frequency the Admin has on, each with its schedule in plain words, and every User starts with Weekly ticked. Coming soon gets an entry once its page is built.
 _Avoid_: Notices
 
+**Tick**:
+A User's choice of one Digest frequency, made on the Digest page: Daily, Weekly or Monthly, each on or off. It is the User's own, apart from the Admin's switch, which turns a frequency on or off for everyone.
+_Avoid_: switch, for a User's choice
+
 **Digest**:
 A message listing the new movies and new shows added to the server since the last Digest of its slot. New episodes or seasons of shows already on the server are left out, because Subscriptions cover them. An empty period sends nothing. A slot's first send covers its natural length: 1 day, 7 days or one month. Only Linked users get it, and only those who ticked that slot. The Admin sets when it goes: Digest and Coming soon share three slots: Daily at an hour, Weekly on a day of the week at an hour, and Monthly at the start, middle or end of the month, meaning the 1st, the 15th or the last day, at an hour. Each slot has its own on/off, and the Digest and Coming soon each have one too.
 _Avoid_: newsletter, summary

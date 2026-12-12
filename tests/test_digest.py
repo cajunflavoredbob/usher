@@ -106,8 +106,9 @@ async def test_every_linked_user_starts_on_weekly_only(fresh_store):
 async def test_a_user_row_from_before_the_ticks_reads_as_weekly_only(
         tmp_db_path, fresh_token_crypto):
     import sqlite3
+    from contextlib import closing
     from store import UserStore
-    with sqlite3.connect(tmp_db_path) as c:
+    with closing(sqlite3.connect(tmp_db_path)) as c, c:
         c.execute("CREATE TABLE user_prefs (telegram_id INTEGER PRIMARY KEY, "
                   "digest INTEGER NOT NULL DEFAULT 0, "
                   "auto_follow INTEGER NOT NULL DEFAULT 1)")
@@ -125,6 +126,15 @@ async def test_a_mapping_without_a_plex_sign_in_gets_no_digest(fresh_store):
     await _link(fresh_store, 4)
     with fresh_store._conn() as c:
         c.execute("UPDATE user_mapping SET plex_token_enc = NULL")
+    assert await fresh_store.list_digest_users("weekly") == []
+
+
+@pytest.mark.parametrize("stored", ["not a token", ""])
+async def test_a_mapping_whose_token_is_unusable_gets_no_digest(
+        fresh_store, stored):
+    await _link(fresh_store, 6)
+    with fresh_store._conn() as c:
+        c.execute("UPDATE user_mapping SET plex_token_enc = ?", (stored,))
     assert await fresh_store.list_digest_users("weekly") == []
 
 
@@ -193,6 +203,18 @@ async def test_a_slot_runs_only_in_its_hour_and_once_per_hour(fresh_store):
     again = _ctx(fresh_store)
     assert await run_digest_if_due(again.application, later) == 0
     assert len(_sends(ctx)) == 1
+
+
+async def test_a_new_style_mark_at_local_midnight_is_judged_by_its_hour(
+        fresh_store):
+    await _link(fresh_store, 1)
+    await fresh_store.add_new_content("r:a", "movie", 1, "Alpha",
+                                      added_at="2026-11-15 10:00:00")
+    await fresh_store.set_poller_mark("digest_sent_weekly",
+                                      "2026-11-15 00:00:00")
+    ctx = _ctx(fresh_store)
+    assert await run_digest_if_due(ctx.application, SUNDAY) == 1
+    assert "Alpha" in _sends(ctx)[0].kwargs["text"]
 
 
 async def test_the_sent_mark_is_set_before_the_dms_go_out(fresh_store):
@@ -389,3 +411,12 @@ def test_digest_settings_round_trip():
     bad = Settings.from_dict({"digest_schedule_migrated": True,
                               "daily_hour": 30})
     assert bad.daily_hour == 18
+
+
+async def test_an_old_bare_date_mark_for_today_does_not_send_again(fresh_store):
+    await _link(fresh_store, 1)
+    await _daily_only(fresh_store, 1)
+    await _seed(fresh_store)
+    await fresh_store.set_poller_mark("digest_sent", "2026-11-14")
+    ctx = _ctx(fresh_store)
+    assert await run_digest_if_due(ctx.application, NOW) == 0

@@ -33,7 +33,7 @@ from sabnzbd import SabnzbdClient
 from plex_server import PlexServerClient
 from tautulli import TautulliClient
 from sonarr import SonarrClient
-from store import TokenCrypto, UserStore
+from store import DIGEST_TICKS, TokenCrypto, UserStore
 from webhook import attach_webhook, start_http_server
 from webui import attach_webui, set_token_rejected
 from _version import __version__ as USHER_VERSION
@@ -719,7 +719,7 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(CallbackQueryHandler(account_notices,
                                          pattern=fr"^{ACCOUNT_NOTICES}$"))
     app.add_handler(CallbackQueryHandler(
-        notice_toggle, pattern=fr"^{NOTICE_TOGGLE}:(digest|digest_daily|digest_weekly|digest_monthly|auto)$"))
+        notice_toggle, pattern=fr"^{NOTICE_TOGGLE}:({'|'.join(('digest', *DIGEST_TICKS.values(), 'auto'))})$"))
     # The Notifications menu's Subscriptions button, and the old Requests Hub
     # Subscriptions and Follows buttons (still in old chats): one page.
     app.add_handler(CallbackQueryHandler(

@@ -12,6 +12,7 @@ from telegram.ext import ContextTypes
 
 from bot.callback_prefixes import NOTICE_TOGGLE, NOTIFY_DIGEST, NOTIFY_SUBS
 from bot.digest import SLOTS, is_linked, schedule_line, slot_on
+from store import DIGEST_TICKS
 from bot.hub import HubView, back_button, end_markup, register_hub, show_hub
 from bot.shared import (edit_or_send, follow_pings_off, record_btn,
                         subscription_dms_off, zone_of)
@@ -100,7 +101,7 @@ async def _show_digest_page(update, ctx) -> None:
 
 
 async def notify_digest(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Notifications menu "Digest": the page with its switch. The menu opens
+    """Notifications menu "Digest": the page with a tick for each frequency the Admin has on. The menu opens
     instead when the server has the Digest off or the user is not linked."""
     await update.callback_query.answer()
     if digest_live(ctx.bot_data) and await is_linked(
@@ -111,13 +112,13 @@ async def notify_digest(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def notice_toggle(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """A switch tap: ntg:auto (Automatic subscriptions), ntg:digest_daily,
+    """A switch or tick tap: ntg:auto (Automatic subscriptions), ntg:digest_daily,
     ntg:digest_weekly or ntg:digest_monthly (a Digest frequency tick), or
     ntg:digest (an old Notices card's Digest switch, which only opens the
-    Digest page). An unlinked user, an unknown switch, or a Digest the server
+    Digest page). An unlinked user, an unknown toggle, or a Digest the server
     has off opens the menu and changes nothing. A tick for a frequency the
     Admin has off changes nothing and redraws the Digest page. Otherwise the
-    switch flips and its page is redrawn: the Subscriptions page, or the
+    switch or tick flips and its page is redrawn: the Subscriptions page, or the
     Digest page. Without a watch stats connection the Automatic
     subscriptions tap flips nothing and redraws the Subscriptions page."""
     from bot.subscriptions import render_subscriptions_again
@@ -125,7 +126,7 @@ async def notice_toggle(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await q.answer()
     uid = update.effective_user.id
     name = q.data.split(":", 1)[1]
-    ticks = {f"digest_{slot}": slot for slot in SLOTS}
+    ticks = {col: slot for slot, col in DIGEST_TICKS.items()}
     if (name not in ("auto", "digest", *ticks) or not await is_linked(ctx, uid)
             or (name != "auto" and not digest_live(ctx.bot_data))):
         await show_hub(update, ctx, NOTIFICATIONS_HUB)

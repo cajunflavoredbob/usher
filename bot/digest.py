@@ -115,9 +115,9 @@ def _mark_date(mark: str) -> Optional[date]:
 
 def _sent_end(mark: Optional[str], now: datetime) -> Optional[datetime]:
     """The UTC time a mark says the slot's last period ended, or None when
-    there is no usable mark. An older Daily mark (a date, or the UTC time of a
-    send) says the Digest went out that day in `now`'s zone, so that day's
-    start is the end."""
+    there is no usable mark. A bare-date mark (older Daily) is read as local
+    midnight of that date in `now`'s zone. A UTC time, with or without
+    "covered ", is itself the end."""
     if not mark:
         return None
     if mark.startswith(COVERED_PREFIX):
@@ -136,17 +136,18 @@ def _sent_end(mark: Optional[str], now: datetime) -> Optional[datetime]:
     return midnight.astimezone(timezone.utc)
 
 
-def _sent_this_hour(sent: Optional[datetime], now: datetime) -> bool:
-    """Whether the mark falls in the same local hour as `now`, or is today's
-    local midnight (what an older version's Daily mark holds after sending
-    today), so a restart inside the send hour does not send again."""
+def _sent_this_hour(sent: Optional[datetime], now: datetime,
+                    bare_date: bool = False) -> bool:
+    """Whether the mark falls in the same local hour as `now`, or is an older
+    version's mark for today (`bare_date`: a bare date or a "covered " mark,
+    which hold that day's local midnight), so a restart inside the send hour
+    does not send again. A new-style timestamp mark is judged by its hour."""
     if sent is None:
         return False
     local = sent.astimezone(now.tzinfo)
     if local.date() != now.date():
         return False
-    return local.hour == now.hour or (local.hour, local.minute,
-                                      local.second) == (0, 0, 0)
+    return local.hour == now.hour or bare_date
 
 
 def _group(rows: list[tuple]) -> tuple[list[tuple], list[tuple]]:
@@ -246,8 +247,11 @@ async def run_digest_if_due(app, now: Optional[datetime] = None) -> int:
     for slot in SLOTS:
         if not slot_on(cfg, slot) or not _is_due(cfg, slot, now):
             continue
-        sent_end = _sent_end(await store.get_poller_mark(SLOT_MARKS[slot]), now)
-        if _sent_this_hour(sent_end, now):
+        mark = await store.get_poller_mark(SLOT_MARKS[slot])
+        sent_end = _sent_end(mark, now)
+        old_style = bool(mark) and (mark.startswith(COVERED_PREFIX)
+                                    or _mark_date(mark) is not None)
+        if _sent_this_hour(sent_end, now, bare_date=old_style):
             continue
         await store.set_poller_mark(SLOT_MARKS[slot], db_time(now))
         start = sent_end or _natural_start(slot, now)

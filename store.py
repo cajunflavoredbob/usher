@@ -41,6 +41,15 @@ logger = logging.getLogger("usher." + __name__)
 
 T = TypeVar("T")
 
+# The Digest ticks by slot name, and a User's notification preferences with
+# their defaults (1 on, 0 off): Weekly is the one Digest tick a new User
+# starts with. The table's columns, the default row and a Linked User with no
+# row all come from here.
+DIGEST_TICKS = {"daily": "digest_daily", "weekly": "digest_weekly",
+                "monthly": "digest_monthly"}
+PREF_DEFAULTS = {"auto_follow": 1, "digest_daily": 0, "digest_weekly": 1,
+                 "digest_monthly": 0}
+
 # Fix history is kept this long, and the repeat check looks back the same
 # window: shortening one without the other would blind the retry warning.
 AUTOFIX_HISTORY_DAYS = 30
@@ -693,14 +702,18 @@ class UserStore:
             # on) and `digest`, the old Digest opt-in that nothing reads
             # now. No row = the defaults.
             c.execute(
-                """
+                f"""
                 CREATE TABLE IF NOT EXISTS user_prefs (
                     telegram_id INTEGER PRIMARY KEY,
                     digest INTEGER NOT NULL DEFAULT 0,
-                    auto_follow INTEGER NOT NULL DEFAULT 1,
-                    digest_daily INTEGER NOT NULL DEFAULT 0,
-                    digest_weekly INTEGER NOT NULL DEFAULT 1,
-                    digest_monthly INTEGER NOT NULL DEFAULT 0
+                    auto_follow INTEGER NOT NULL
+                        DEFAULT {PREF_DEFAULTS["auto_follow"]},
+                    digest_daily INTEGER NOT NULL
+                        DEFAULT {PREF_DEFAULTS["digest_daily"]},
+                    digest_weekly INTEGER NOT NULL
+                        DEFAULT {PREF_DEFAULTS["digest_weekly"]},
+                    digest_monthly INTEGER NOT NULL
+                        DEFAULT {PREF_DEFAULTS["digest_monthly"]}
                 )
                 """
             )
@@ -917,9 +930,9 @@ class UserStore:
         "user_prefs": [
             # The Digest frequency ticks. A row made before them reads as
             # Weekly only, as a new user does.
-            ("digest_daily",   "ALTER TABLE user_prefs ADD COLUMN digest_daily INTEGER NOT NULL DEFAULT 0"),
-            ("digest_weekly",  "ALTER TABLE user_prefs ADD COLUMN digest_weekly INTEGER NOT NULL DEFAULT 1"),
-            ("digest_monthly", "ALTER TABLE user_prefs ADD COLUMN digest_monthly INTEGER NOT NULL DEFAULT 0"),
+            *[(name, f"ALTER TABLE user_prefs ADD COLUMN {name} "
+                     f"INTEGER NOT NULL DEFAULT {PREF_DEFAULTS[name]}")
+              for name in DIGEST_TICKS.values()],
         ],
         "pending_title_languages": [
             # When the title was last tried (0 for never): the least
@@ -1857,10 +1870,8 @@ class UserStore:
         return await self._run(_do)
 
     # The Digest frequency ticks, by slot name, and their columns.
-    _DIGEST_TICKS = {"daily": "digest_daily", "weekly": "digest_weekly",
-                     "monthly": "digest_monthly"}
-    _PREF_NAMES = ("auto_follow", "digest_daily", "digest_weekly",
-                   "digest_monthly")
+    _DIGEST_TICKS = DIGEST_TICKS
+    _PREF_NAMES = tuple(PREF_DEFAULTS)
 
     async def get_prefs(self, telegram_id: int) -> dict:
         """{'auto_follow', 'digest_daily', 'digest_weekly', 'digest_monthly'}
@@ -1868,11 +1879,10 @@ class UserStore:
         def _do() -> dict:
             with self._conn() as c:
                 row = c.execute(
-                    "SELECT auto_follow, digest_daily, digest_weekly, "
-                    "digest_monthly FROM user_prefs WHERE telegram_id = ?",
-                    (telegram_id,)).fetchone()
+                    f"SELECT {', '.join(self._PREF_NAMES)} FROM user_prefs "
+                    "WHERE telegram_id = ?", (telegram_id,)).fetchone()
             if row is None:
-                row = (1, 0, 1, 0)
+                row = tuple(PREF_DEFAULTS.values())
             return dict(zip(self._PREF_NAMES, map(bool, row)))
         return await self._run(_do)
 
@@ -1890,22 +1900,23 @@ class UserStore:
 
     async def list_digest_users(self, slot: str) -> list[int]:
         """Telegram ids of Linked users who ticked the Digest's `slot`
-        ("daily", "weekly" or "monthly"); Linked means a Plex sign-in is held.
-        A Linked user with no saved row has
-        the default ticks (Weekly)."""
+        ("daily", "weekly" or "monthly"); Linked means a Plex sign-in is held
+        that decrypts to a non-empty token. A Linked user with no saved row
+        has the default ticks (Weekly)."""
         column = self._DIGEST_TICKS[slot]
-        default = 1 if slot == "weekly" else 0
-        def _do() -> list[int]:
+        default = PREF_DEFAULTS[column]
+        def _do() -> list[tuple]:
             with self._conn() as c:
-                return [r[0] for r in c.execute(
+                return c.execute(
                     f"""
-                    SELECT m.telegram_id FROM user_mapping m
+                    SELECT m.telegram_id, m.plex_token_enc FROM user_mapping m
                     LEFT JOIN user_prefs p ON p.telegram_id = m.telegram_id
                     WHERE COALESCE(p.{column}, {default}) = 1
                       AND m.plex_token_enc IS NOT NULL
                     ORDER BY m.telegram_id
-                    """).fetchall()]
-        return await self._run(_do)
+                    """).fetchall()
+        return [tid for tid, raw in await self._run(_do)
+                if self._decrypt_field(raw)[0]]
 
     async def mark_pinged(self, ids: list[int]) -> None:
         def _do() -> None:
