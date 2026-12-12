@@ -3,7 +3,7 @@ runs and what it covers), the per-user frequency ticks, and the Admin's panel
 settings."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
@@ -145,7 +145,7 @@ async def test_a_mapping_whose_token_is_unusable_gets_no_digest(
     assert await fresh_store.list_digest_users("weekly") == []
 
 
-async def test_digest_lists_the_periods_new_titles_one_line_each(fresh_store):
+async def test_digest_lists_the_periods_new_movie_and_show_and_not_older_ones(fresh_store):
     await _link(fresh_store, 1)
     await _daily_only(fresh_store, 1)
     await _seed(fresh_store)
@@ -166,7 +166,7 @@ async def test_each_title_has_watch_now_or_a_details_button(fresh_store):
     urls = {"movie": "https://plex.example/m", "tv": None}
     ctx.bot_data["seerr"].get_media_url.side_effect = (
         lambda media_type, tmdb_id: urls[media_type])
-    _popularity(ctx, {550: 9})  # the movie ranks first
+    _stub_popularity(ctx, {550: 9})  # the movie ranks first
     await run_digest_if_due(ctx.application, NOW)
     rows = _sends(ctx)[0].kwargs["reply_markup"].inline_keyboard
     assert [(b.url, b.callback_data) for b in rows[0][:1]] == [
@@ -181,7 +181,7 @@ async def test_a_new_show_has_a_subscribe_button_and_a_movie_does_not(
     await _daily_only(fresh_store, 1)
     await _seed(fresh_store)
     ctx = _ctx(fresh_store)
-    _popularity(ctx, {550: 9})  # the movie ranks first
+    _stub_popularity(ctx, {550: 9})  # the movie ranks first
     await run_digest_if_due(ctx.application, NOW)
     rows = _sends(ctx)[0].kwargs["reply_markup"].inline_keyboard
     assert len(rows[0]) == 1  # the movie
@@ -218,15 +218,65 @@ async def test_a_show_whose_files_are_not_all_inside_the_period_is_left_out(
     assert "Breaking Bad" not in _sends(ctx)[0].kwargs["text"]
 
 
-async def test_a_file_added_exactly_at_the_start_counts(fresh_store):
+@pytest.mark.parametrize("second, counts", [(0, True), (1, False)])
+async def test_a_file_counts_up_to_ten_minutes_before_the_first_row(
+        fresh_store, second, counts):
     await _link(fresh_store, 1)
     await _daily_only(fresh_store, 1)
-    await _seed(fresh_store)
+    await _seed(fresh_store)  # the show's first row is 2026-11-14 12:00:00
     ctx = _ctx(fresh_store)
     ctx.bot_data["sonarr"].get_episode_file_dates.return_value = [
-        datetime(2026, 11, 13, 18, 5, tzinfo=timezone.utc)]
+        datetime(2026, 11, 14, 11, 50, 0, tzinfo=timezone.utc)
+        - timedelta(seconds=second)]
+    await run_digest_if_due(ctx.application, NOW)
+    assert ("Breaking Bad" in _sends(ctx)[0].kwargs["text"]) is counts
+
+
+async def test_a_show_keeps_the_first_real_tvdb_id_among_its_rows(fresh_store):
+    await _link(fresh_store, 1)
+    await _daily_only(fresh_store, 1)
+    await fresh_store.add_new_content("t:1", "episode", 1396, "Breaking Bad",
+                                      1, 1, tvdb_id=0, added_at=RECENT)
+    await fresh_store.add_new_content("s:2", "episode", 1396, "Breaking Bad",
+                                      1, 2, tvdb_id=81189, added_at=RECENT)
+    ctx = _ctx(fresh_store)
     await run_digest_if_due(ctx.application, NOW)
     assert "Breaking Bad" in _sends(ctx)[0].kwargs["text"]
+    ctx.bot_data["sonarr"].get_series_by_tvdb.assert_awaited_once_with(81189)
+
+
+async def test_a_file_imported_just_before_the_start_of_a_row_just_after_it_counts(
+        fresh_store):
+    await _link(fresh_store, 1)
+    await _daily_only(fresh_store, 1)
+    # The period starts 2026-11-13 18:05:00; the webhook row lands 2 s after
+    # it, the file was imported 2 s before it.
+    await fresh_store.add_new_content("s:1", "episode", 1396, "Breaking Bad",
+                                      1, 1, tvdb_id=81189,
+                                      added_at="2026-11-13 18:05:02")
+    ctx = _ctx(fresh_store)
+    ctx.bot_data["sonarr"].get_episode_file_dates.return_value = [
+        datetime(2026, 11, 13, 18, 4, 58, tzinfo=timezone.utc)]
+    await run_digest_if_due(ctx.application, NOW)
+    assert "Breaking Bad" in _sends(ctx)[0].kwargs["text"]
+
+
+async def test_a_show_whose_first_rows_were_in_an_earlier_period_is_not_listed_again(
+        fresh_store):
+    await _link(fresh_store, 1)
+    await _daily_only(fresh_store, 1)
+    await fresh_store.add_new_content("s:1", "episode", 1396, "Breaking Bad",
+                                      1, 1, tvdb_id=81189,
+                                      added_at="2026-11-10 12:00:00")
+    await fresh_store.add_new_content("s:2", "episode", 1396, "Breaking Bad",
+                                      1, 2, tvdb_id=81189, added_at=RECENT)
+    await fresh_store.add_new_content("r:1", "movie", 550, "Fight Club",
+                                      added_at=RECENT)
+    ctx = _ctx(fresh_store)
+    # Sonarr's files all fall in the period (the 10 Nov file was replaced).
+    await run_digest_if_due(ctx.application, NOW)
+    text = _sends(ctx)[0].kwargs["text"]
+    assert "Breaking Bad" not in text and "Fight Club" in text
 
 
 async def test_a_show_with_no_tvdb_id_or_no_sonarr_or_a_failing_lookup_is_left_out(
@@ -289,6 +339,19 @@ async def test_a_show_subscribed_by_availability_row_is_left_out(fresh_store):
     assert "Breaking Bad" not in text and "Fight Club" in text
 
 
+async def test_a_subscription_pinged_on_arrival_still_leaves_the_title_out(
+        fresh_store):
+    await _link(fresh_store, 1)
+    await _daily_only(fresh_store, 1)
+    await _seed(fresh_store)
+    await fresh_store.add_subscription(1, "movie", 550, "Fight Club")
+    assert await fresh_store.pop_subscribers("movie", 550) == [1]  # pinged
+    ctx = _ctx(fresh_store)
+    await run_digest_if_due(ctx.application, NOW)
+    text = _sends(ctx)[0].kwargs["text"]
+    assert "Fight Club" not in text and "Breaking Bad" in text
+
+
 async def test_a_movie_subscription_does_not_hide_a_show_with_the_same_id(
         fresh_store):
     await _link(fresh_store, 1)
@@ -329,6 +392,26 @@ async def test_requests_are_read_across_pages(fresh_store):
     assert "Fight Club" not in _sends(ctx)[0].kwargs["text"]
 
 
+async def test_a_failure_on_a_later_requests_page_keeps_the_pages_read(
+        fresh_store, caplog):
+    await _link(fresh_store, 1)
+    await _daily_only(fresh_store, 1)
+    await _seed(fresh_store)
+    ctx = _ctx(fresh_store)
+
+    def page(**kw):
+        if kw["skip"] == 0:
+            return ([RequestListItem(id=1, status=2, media_type="movie",
+                                     tmdb_id=550)], 2)
+        raise RuntimeError("down")
+    ctx.bot_data["seerr"].list_requests.side_effect = page
+    with caplog.at_level("WARNING", logger="usher"):
+        await run_digest_if_due(ctx.application, NOW)
+    text = _sends(ctx)[0].kwargs["text"]
+    assert "Fight Club" not in text and "Breaking Bad" in text
+    assert "Requests" in caplog.text
+
+
 async def test_a_failed_requests_lookup_still_sends_leaving_out_subscriptions(
         fresh_store):
     await _link(fresh_store, 1)
@@ -344,7 +427,7 @@ async def test_a_failed_requests_lookup_still_sends_leaving_out_subscriptions(
 
 # --- order and cap ---------------------------------------------------------------------
 
-def _popularity(ctx, numbers):
+def _stub_popularity(ctx, numbers):
     """Make the title lookup answer each TMDb id's popularity number."""
     async def lookup(media_type, tmdb_id):
         return MediaResult(media_type, tmdb_id, "t", "", None,
@@ -359,7 +442,7 @@ async def test_titles_are_ordered_by_popularity_then_title(fresh_store):
         await fresh_store.add_new_content(f"r:{i}", "movie", i, name,
                                           added_at=RECENT)
     ctx = _ctx(fresh_store)
-    _popularity(ctx, {1: 5.0, 2: 5.0, 3: 90.5, 4: 7.0})
+    _stub_popularity(ctx, {1: 5.0, 2: 5.0, 3: 90.5, 4: 7.0})
     await run_digest_if_due(ctx.application, NOW)
     text = _sends(ctx)[0].kwargs["text"]
     order = [text.index(n) for n in ("Zulu", "Mike", "alpha", "Bravo")]
@@ -371,7 +454,7 @@ async def test_movies_and_shows_are_ranked_together(fresh_store):
     await _daily_only(fresh_store, 1)
     await _seed(fresh_store)
     ctx = _ctx(fresh_store)
-    _popularity(ctx, {550: 10, 1396: 50})
+    _stub_popularity(ctx, {550: 10, 1396: 50})
     await run_digest_if_due(ctx.application, NOW)
     text = _sends(ctx)[0].kwargs["text"]
     assert text.index("Breaking Bad") < text.index("Fight Club")
@@ -442,7 +525,7 @@ async def test_the_count_leaves_out_what_the_user_already_subscribes_to(
     assert "and 2 more" in _sends(ctx)[0].kwargs["text"]
 
 
-async def test_a_users_cap_defaults_to_ten_and_rejects_other_numbers(
+async def test_a_users_cap_defaults_to_ten_and_rejects_a_number_that_is_not_5_10_or_20(
         fresh_store):
     assert await fresh_store.get_title_cap(1) == 10
     await fresh_store.set_title_cap(1, 20)

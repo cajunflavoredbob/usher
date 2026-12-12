@@ -6,11 +6,13 @@ on its day for Weekly and Monthly) it sends each Linked user who ticked that
 slot the new titles from the new_content table (the same table the Follow
 pings read, filled by bot.new_content) since the slot's previous send. A movie
 is listed when its first import falls in the period. A show is listed only
-when every episode file Sonarr holds for it was added within the period, so
-new episodes or a new season of a show already on the server are never listed
-(a show Sonarr cannot be asked about is left out). Each user's message leaves
-out the titles they Subscribe to or Requested themselves, ranks the rest by
-TMDb popularity (highest first, ties by title), lists up to the user's cap and
+when its earliest row ever falls in the period and every episode file Sonarr
+holds for it was added no more than IMPORT_GRACE before that row and before the
+period ends, so new episodes or a new season of a show already on the server
+are never listed (a show Sonarr cannot be asked about is left out). Each
+user's message leaves out the titles they Subscribe to (a movie already pinged
+on arrival too) or Requested themselves, ranks the rest by TMDb popularity
+(highest first, ties by title), lists up to the user's titles per message and
 counts the rest as "and N more". A slot's first send covers
 its natural length: 1 day, 7 days, or one calendar month back from now. A
 period with nothing new sends nothing, and a slot sends nothing while the
@@ -60,6 +62,10 @@ COVERED_PREFIX = "covered "
 # A user's own Requests are read this many at a time, at most this many pages.
 REQUESTS_PAGE = 100
 REQUESTS_PAGES_MAX = 20
+# A show's first row is stamped when the import webhook arrives, a little
+# after Sonarr dated the file, so a file may be this much older than its
+# earliest row and still count as added with it.
+IMPORT_GRACE = timedelta(minutes=10)
 
 _WEEKDAYS = ("Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays",
              "Saturdays", "Sundays")
@@ -177,10 +183,11 @@ def _label(prefix: str, title: str) -> str:
     return f"{prefix} {title}"
 
 
-async def _show_is_new(sonarr, tvdb_id: int, start: datetime,
+async def _show_is_new(sonarr, tvdb_id: int, first_row: datetime,
                        end: datetime) -> bool:
-    """True when every episode file Sonarr holds for the show was added in
-    [start, end). False when there is no such file, a file's date is missing,
+    """True when every episode file Sonarr holds for the show was added from
+    IMPORT_GRACE before `first_row` (the time of the show's earliest row ever)
+    up to `end`. False when there is no such file, a file's date is missing,
     Sonarr is not linked, the show has no TVDb id on record, Sonarr does not
     know it, or any lookup fails."""
     if sonarr is None or not tvdb_id:
@@ -194,7 +201,8 @@ async def _show_is_new(sonarr, tvdb_id: int, start: datetime,
         logger.warning("Digest show check failed (tvdb=%s)", tvdb_id,
                        exc_info=True)
         return False
-    return bool(dates) and all(d is not None and start <= d < end
+    earliest = first_row - IMPORT_GRACE
+    return bool(dates) and all(d is not None and earliest <= d < end
                                for d in dates)
 
 
@@ -208,8 +216,7 @@ async def _popularity(seerr, media_type: str, tmdb_id: int) -> float:
         logger.warning("Digest popularity lookup failed (type=%s tmdb=%s)",
                        media_type, tmdb_id, exc_info=True)
         return 0.0
-    value = getattr(result, "popularity", 0.0)
-    return float(value) if isinstance(value, (int, float)) else 0.0
+    return result.popularity if result is not None else 0.0
 
 
 async def _new_titles(app, rows: list[tuple], start: datetime,
@@ -219,16 +226,23 @@ async def _new_titles(app, rows: list[tuple], start: datetime,
     whose every episode file was added in the period."""
     sonarr = app.bot_data.get("sonarr")
     seerr = app.bot_data.get("seerr")
+    store = app.bot_data["store"]
     movies: dict[int, str] = {}
     shows: dict[int, tuple[str, int]] = {}
     for media_type, tmdb_id, title, _season, _episode, tvdb_id in rows:
         if media_type == "movie":
             movies.setdefault(tmdb_id, title)
         else:
-            shows.setdefault(tmdb_id, (title, tvdb_id or 0))
+            name, seen = shows.get(tmdb_id, (title, 0))
+            shows[tmdb_id] = (name, seen or tvdb_id or 0)
     found = [("movie", i, t) for i, t in movies.items()]
     for tmdb_id, (title, tvdb_id) in shows.items():
-        if await _show_is_new(sonarr, tvdb_id, start, end):
+        first = await store.first_episode_added_at(tmdb_id)
+        if first is None:
+            continue
+        first_row = parse_db_time(first)
+        if start <= first_row < end and await _show_is_new(
+                sonarr, tvdb_id, first_row, end):
             found.append(("tv", tmdb_id, title))
     out = [Title(media_type, tmdb_id, title,
                  await _popularity(seerr, media_type, tmdb_id))
@@ -238,16 +252,21 @@ async def _new_titles(app, rows: list[tuple], start: datetime,
 
 
 async def _requested_titles(seerr, seerr_id: int) -> set[tuple]:
-    """The titles the user Requested themselves, {(media_type, tmdb_id)}."""
+    """The titles the user Requested themselves, {(media_type, tmdb_id)}.
+    A failed page is logged and the pages already read are returned."""
     out: set[tuple] = set()
     skip = 0
-    for _ in range(REQUESTS_PAGES_MAX):
-        items, total = await seerr.list_requests(
-            take=REQUESTS_PAGE, skip=skip, requested_by=seerr_id)
-        out |= {(i.media_type, i.tmdb_id) for i in items}
-        skip += len(items)
-        if not items or skip >= total:
-            break
+    try:
+        for _ in range(REQUESTS_PAGES_MAX):
+            items, total = await seerr.list_requests(
+                take=REQUESTS_PAGE, skip=skip, requested_by=seerr_id)
+            out |= {(i.media_type, i.tmdb_id) for i in items}
+            skip += len(items)
+            if not items or skip >= total:
+                break
+    except Exception:
+        logger.warning("Digest Requests lookup failed after %d read "
+                       "(seerr_id=%s)", skip, seerr_id, exc_info=True)
     return out
 
 
@@ -260,11 +279,7 @@ async def _left_out(app, telegram_id: int) -> set[tuple]:
     seerr = app.bot_data.get("seerr")
     link = await store.get(telegram_id)
     if seerr is not None and link is not None and link.seerr_id:
-        try:
-            out |= await _requested_titles(seerr, link.seerr_id)
-        except Exception:
-            logger.warning("Digest Requests lookup failed for telegram_id=%d",
-                           telegram_id, exc_info=True)
+        out |= await _requested_titles(seerr, link.seerr_id)
     return out
 
 

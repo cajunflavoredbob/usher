@@ -531,6 +531,20 @@ class UserStore:
                 ON availability_subs(media_type, tmdb_id)
                 """
             )
+            # A title's Subscription pinged the user on arrival. The
+            # availability row is deleted then, so this keeps the record
+            # (the Digest leaves such a title out).
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS availability_pinged (
+                    telegram_id INTEGER NOT NULL,
+                    media_type TEXT NOT NULL,
+                    tmdb_id INTEGER NOT NULL,
+                    pinged_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    PRIMARY KEY (telegram_id, media_type, tmdb_id)
+                )
+                """
+            )
             c.execute(
                 """
                 CREATE TABLE IF NOT EXISTS request_watches (
@@ -1357,8 +1371,9 @@ class UserStore:
         are the Admin, who may have none), deleting their rows in the same
         transaction (one-shot semantics: re-adds, auto-fix replacements, and
         per-episode rescans can re-fire MEDIA_AVAILABLE, and a consumed
-        subscription must not fire twice). An unlinked person's rows are
-        kept, unsent, so a re-link brings them back."""
+        subscription must not fire twice) and recording each as pinged in
+        availability_pinged. An unlinked person's rows are kept, unsent, so
+        a re-link brings them back."""
 
         def _do() -> list[int]:
             with self._conn() as c:
@@ -1371,6 +1386,11 @@ class UserStore:
                     """,
                     (media_type, tmdb_id, admin_id),
                 ).fetchall()
+                c.executemany(
+                    "INSERT OR IGNORE INTO availability_pinged "
+                    "(telegram_id, media_type, tmdb_id) VALUES (?, ?, ?)",
+                    [(r[0], media_type, tmdb_id) for r in rows],
+                )
                 c.executemany(
                     "DELETE FROM availability_subs "
                     "WHERE media_type = ? AND tmdb_id = ? AND telegram_id = ?",
@@ -1879,6 +1899,18 @@ class UserStore:
                     """, (start, end)).fetchall()
         return await self._run(_do)
 
+    async def first_episode_added_at(self, tmdb_id: int) -> Optional[str]:
+        """The earliest added_at (UTC 'YYYY-MM-DD HH:MM:SS') of any episode
+        row ever recorded for the show, or None when it has none."""
+        def _do() -> Optional[str]:
+            with self._conn() as c:
+                row = c.execute(
+                    "SELECT MIN(added_at) FROM new_content "
+                    "WHERE media_type = 'episode' AND tmdb_id = ?",
+                    (tmdb_id,)).fetchone()
+            return row[0] if row else None
+        return await self._run(_do)
+
     # The Digest frequency ticks, by slot name, and their columns.
     _DIGEST_TICKS = DIGEST_TICKS
     _PREF_NAMES = tuple(PREF_DEFAULTS)
@@ -1933,18 +1965,23 @@ class UserStore:
 
     async def list_subscribed_titles(self, telegram_id: int) -> set[tuple]:
         """The titles the user Subscribes to, as {(media_type, tmdb_id)} with
-        media_type "movie" or "tv": their availability rows and their active
+        media_type "movie" or "tv": their availability rows, the titles
+        whose Subscription already pinged them on arrival, and their active
         Follows (a show)."""
         def _do() -> set[tuple]:
             with self._conn() as c:
                 subs = c.execute(
                     "SELECT media_type, tmdb_id FROM availability_subs "
                     "WHERE telegram_id = ?", (telegram_id,)).fetchall()
+                pinged = c.execute(
+                    "SELECT media_type, tmdb_id FROM availability_pinged "
+                    "WHERE telegram_id = ?", (telegram_id,)).fetchall()
                 follows = c.execute(
                     "SELECT tmdb_id FROM follows "
                     "WHERE telegram_id = ? AND removed = 0",
                     (telegram_id,)).fetchall()
             return ({(t, i) for t, i in subs}
+                    | {(t, i) for t, i in pinged}
                     | {("tv", i) for (i,) in follows})
         return await self._run(_do)
 

@@ -33,7 +33,7 @@ from sabnzbd import SabnzbdClient
 from plex_server import PlexServerClient
 from tautulli import TautulliClient
 from sonarr import SonarrClient
-from store import DIGEST_TICKS, TITLE_CAPS, TokenCrypto, UserStore
+from store import DIGEST_TICKS, TokenCrypto, UserStore
 from webhook import attach_webhook, start_http_server
 from webui import attach_webui, set_token_rejected
 from _version import __version__ as USHER_VERSION
@@ -169,7 +169,8 @@ from bot.subtitles import (account_subtitles, subtitle_none, subtitle_toggle,
                            subtitles_page)
 from bot.digest import (DIGEST_FIRST_DELAY_S, DIGEST_INTERVAL_S,
                         digest_info, digest_job)
-from bot.notifications import account_notices, notice_toggle, notify_digest
+from bot.notifications import (CAP_TOGGLES, account_notices, notice_toggle,
+                               notify_digest)
 from bot.coming_week import coming_week_hub
 from bot.follows import follow_add, follow_del, follow_remove
 from bot.auto_follow import (AUTO_FOLLOW_FIRST_DELAY_S,
@@ -719,7 +720,7 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(CallbackQueryHandler(account_notices,
                                          pattern=fr"^{ACCOUNT_NOTICES}$"))
     app.add_handler(CallbackQueryHandler(
-        notice_toggle, pattern=fr"^{NOTICE_TOGGLE}:({'|'.join(('digest', *DIGEST_TICKS.values(), 'auto', *(f'cap_{n}' for n in TITLE_CAPS)))})$"))
+        notice_toggle, pattern=fr"^{NOTICE_TOGGLE}:({'|'.join(('digest', *DIGEST_TICKS.values(), 'auto', *CAP_TOGGLES))})$"))
     # The Notifications menu's Subscriptions button, and the old Requests Hub
     # Subscriptions and Follows buttons (still in old chats): one page.
     app.add_handler(CallbackQueryHandler(

@@ -19,6 +19,10 @@ from bot.shared import (edit_or_send, follow_pings_off, record_btn,
                         subscription_dms_off, zone_of)
 
 NOTIFICATIONS_HUB = "notifications"
+# The ntg: names of the titles-per-message buttons, and the number each saves:
+# the one place they are built (the page's buttons, the handler and its
+# pattern in bot.app all read it).
+CAP_TOGGLES = {f"cap_{n}": n for n in TITLE_CAPS}
 
 
 def subscriptions_live(bot_data) -> bool:
@@ -98,8 +102,8 @@ async def _show_digest_page(update, ctx) -> None:
         callback_data=f"{NOTICE_TOGGLE}:digest_{slot}")]
         for slot in SLOTS if slot_on(cfg, slot)]
     caps = [InlineKeyboardButton(f"{'✅ ' if n == cap else ''}{n}",
-                                 callback_data=f"{NOTICE_TOGGLE}:cap_{n}")
-            for n in TITLE_CAPS]
+                                 callback_data=f"{NOTICE_TOGGLE}:{name}")
+            for name, n in CAP_TOGGLES.items()]
     markup = InlineKeyboardMarkup(rows + [caps, [back_button(NOTIFICATIONS_HUB)]])
     sent = await edit_or_send(update.callback_query, text, reply_markup=markup,
                               parse_mode="HTML")
@@ -124,9 +128,10 @@ async def notice_toggle(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     or ntg:digest (an old Notices card's Digest switch, which only opens the
     Digest page). An unlinked user, an unknown toggle, or a Digest the server
     has off opens the menu and changes nothing. A tick for a frequency the
-    Admin has off changes nothing and redraws the Digest page. Otherwise the
-    switch or tick flips and its page is redrawn: the Subscriptions page, or the
-    Digest page. Without a watch stats connection the Automatic
+    Admin has off changes nothing and redraws the Digest page. A cap tap saves
+    that number and redraws the Digest page; a tick flips and redraws the
+    Digest page; the Automatic subscriptions switch flips and redraws the
+    Subscriptions page. Without a watch stats connection the Automatic
     subscriptions tap flips nothing and redraws the Subscriptions page."""
     from bot.subscriptions import render_subscriptions_again
     q = update.callback_query
@@ -134,8 +139,7 @@ async def notice_toggle(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     uid = update.effective_user.id
     name = q.data.split(":", 1)[1]
     ticks = {col: slot for slot, col in DIGEST_TICKS.items()}
-    caps = {f"cap_{n}": n for n in TITLE_CAPS}
-    if (name not in ("auto", "digest", *ticks, *caps) or not await is_linked(ctx, uid)
+    if (name not in ("auto", "digest", *ticks, *CAP_TOGGLES) or not await is_linked(ctx, uid)
             or (name != "auto" and not digest_live(ctx.bot_data))):
         await show_hub(update, ctx, NOTIFICATIONS_HUB)
         return
@@ -147,8 +151,8 @@ async def notice_toggle(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await render_subscriptions_again(update, ctx)
         return
     cfg = ctx.bot_data["settings_store"].settings
-    if name in caps:
-        await store.set_title_cap(uid, caps[name])
+    if name in CAP_TOGGLES:
+        await store.set_title_cap(uid, CAP_TOGGLES[name])
     if name in ticks and slot_on(cfg, ticks[name]):
         prefs = await store.get_prefs(uid)
         await store.set_pref(uid, name, not prefs[name])
