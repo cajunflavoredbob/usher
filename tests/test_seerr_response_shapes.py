@@ -110,3 +110,12 @@ async def test_ping_garbage_2xx_raises_clean_error(monkeypatch):
     with pytest.raises(AmbiguousResponseError):
         await client.ping()
     await client.close()
+
+
+def test_popularity_is_read_from_a_title_and_is_zero_when_absent_or_bad():
+    from seerr import SeerrClient
+    items = [{"mediaType": "movie", "id": 1, "popularity": 12.5},
+             {"mediaType": "movie", "id": 2},
+             {"mediaType": "tv", "id": 3, "popularity": "n/a"}]
+    got = SeerrClient._parse_media_results(items, 10)
+    assert [r.popularity for r in got] == [12.5, 0.0, 0.0]

@@ -358,6 +358,8 @@ def test_every_route_to_the_subscriptions_page_is_one_registration():
 DAILY = f"{NOTICE_TOGGLE}:digest_daily"
 WEEKLY = f"{NOTICE_TOGGLE}:digest_weekly"
 MONTHLY = f"{NOTICE_TOGGLE}:digest_monthly"
+CAPS = [("5", f"{NOTICE_TOGGLE}:cap_5"), ("✅ 10", f"{NOTICE_TOGGLE}:cap_10"),
+        ("20", f"{NOTICE_TOGGLE}:cap_20")]
 
 
 def _utc_ctx(store, **kwargs):
@@ -378,7 +380,7 @@ async def test_digest_page_shows_each_offered_frequency_with_its_schedule(
         ("⬜ Daily: every day at 6:00 PM UTC", DAILY),
         ("✅ Weekly: Sundays at 6:00 PM UTC", WEEKLY),
         ("⬜ Monthly: the 1st at 6:00 PM UTC", MONTHLY),
-        BACK_TO_MENU]
+        *CAPS, BACK_TO_MENU]
 
 
 async def test_digest_page_shows_only_the_frequencies_the_admin_has_on(
@@ -390,7 +392,31 @@ async def test_digest_page_shows_only_the_frequencies_the_admin_has_on(
     upd = make_update(callback_data=NOTIFY_DIGEST, user_id=USER)
     await notify_digest(upd, ctx)
     assert _flat(upd.callback_query.edits[-1]["reply_markup"]) == [
-        ("✅ Weekly: Sundays at 6:00 PM UTC", WEEKLY), BACK_TO_MENU]
+        ("✅ Weekly: Sundays at 6:00 PM UTC", WEEKLY), *CAPS, BACK_TO_MENU]
+
+
+async def test_a_cap_tap_saves_it_and_the_page_marks_it(fresh_store):
+    await _link(fresh_store)
+    ctx = _utc_ctx(fresh_store)
+    upd = make_update(callback_data=f"{NOTICE_TOGGLE}:cap_5", user_id=USER)
+    await notice_toggle(upd, ctx)
+    assert await fresh_store.get_title_cap(USER) == 5
+    flat = _flat(upd.callback_query.edits[-1]["reply_markup"])
+    assert ("✅ 5", f"{NOTICE_TOGGLE}:cap_5") in flat
+    assert ("10", f"{NOTICE_TOGGLE}:cap_10") in flat
+    assert (await fresh_store.get_prefs(USER))["digest_weekly"] is True
+
+
+async def test_a_cap_tap_from_an_unlinked_user_or_a_digest_off_changes_nothing(
+        fresh_store):
+    ctx = _utc_ctx(fresh_store)
+    await notice_toggle(make_update(
+        callback_data=f"{NOTICE_TOGGLE}:cap_20", user_id=USER), ctx)
+    await _link(fresh_store)
+    ctx.bot_data["settings_store"].settings.digest_enabled = False
+    await notice_toggle(make_update(
+        callback_data=f"{NOTICE_TOGGLE}:cap_20", user_id=USER), ctx)
+    assert await fresh_store.get_title_cap(USER) == 10
 
 
 async def test_a_tick_flips_and_the_page_shows_the_new_state(fresh_store):

@@ -56,8 +56,9 @@ def _ctx(store, *, tautulli=None, radarr=None, sonarr=None):
 
 
 async def _rows(store):
-    return await store.list_new_content_between("2000-01-01 00:00:00",
-                                                "2100-01-01 00:00:00")
+    # The first five columns; the sixth is the TVDb id.
+    return [r[:5] for r in await store.list_new_content_between(
+        "2000-01-01 00:00:00", "2100-01-01 00:00:00")]
 
 
 async def test_recent_movies_and_episodes_land_once(fresh_store):

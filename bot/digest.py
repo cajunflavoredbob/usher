@@ -3,9 +3,15 @@ Monthly slots.
 
 A job wakes every few minutes. In a slot's hour (in the Admin's time zone,
 on its day for Weekly and Monthly) it sends each Linked user who ticked that
-slot the rows from the new_content table (the same table the Follow pings
-read, filled by bot.new_content) since the slot's previous send, grouped as
-movies, then shows with their new episode count. A slot's first send covers
+slot the new titles from the new_content table (the same table the Follow
+pings read, filled by bot.new_content) since the slot's previous send. A movie
+is listed when its first import falls in the period. A show is listed only
+when every episode file Sonarr holds for it was added within the period, so
+new episodes or a new season of a show already on the server are never listed
+(a show Sonarr cannot be asked about is left out). Each user's message leaves
+out the titles they Subscribe to or Requested themselves, ranks the rest by
+TMDb popularity (highest first, ties by title), lists up to the user's cap and
+counts the rest as "and N more". A slot's first send covers
 its natural length: 1 day, 7 days, or one calendar month back from now. A
 period with nothing new sends nothing, and a slot sends nothing while the
 Digest switch or its own switch is off. Each slot keeps its own sent mark, set
@@ -24,6 +30,7 @@ import asyncio
 import calendar
 import html
 import logging
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
@@ -31,6 +38,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from bot.callback_prefixes import DIGEST_INFO
+from bot.follows import follow_button
 from bot.media_card import send_detail_card
 from bot.shared import NOT_LINKED_MSG, watch_now_button, zone_of
 from const import db_time, parse_db_time
@@ -49,8 +57,9 @@ SLOT_MARKS = {"daily": DIGEST_SENT_MARK, "weekly": "digest_sent_weekly",
 # An older Daily mark is COVERED_PREFIX plus a UTC time, a bare UTC time, or a
 # bare date.
 COVERED_PREFIX = "covered "
-# Entries listed (and given a button) in one Digest; the rest are counted.
-DIGEST_ENTRIES_MAX = 30
+# A user's own Requests are read this many at a time, at most this many pages.
+REQUESTS_PAGE = 100
+REQUESTS_PAGES_MAX = 20
 
 _WEEKDAYS = ("Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays",
              "Saturdays", "Sundays")
@@ -151,18 +160,16 @@ def _sent_this_hour(sent: Optional[datetime], now: datetime,
     return local.hour == now.hour or bare_date
 
 
-def _group(rows: list[tuple]) -> tuple[list[tuple], list[tuple]]:
-    """([(tmdb_id, title)] movies, [(tmdb_id, title, episode_count)] shows),
-    each in first-seen order, one entry per title."""
-    movies: dict[int, str] = {}
-    shows: dict[int, list] = {}
-    for media_type, tmdb_id, title, _season, _episode in rows:
-        if media_type == "movie":
-            movies.setdefault(tmdb_id, title)
-        else:
-            shows.setdefault(tmdb_id, [title, 0])[1] += 1
-    return ([(i, t) for i, t in movies.items()],
-            [(i, v[0], v[1]) for i, v in shows.items()])
+@dataclass(frozen=True)
+class Title:
+    media_type: str   # "movie" or "tv"
+    tmdb_id: int
+    title: str
+    popularity: float = 0.0
+
+    @property
+    def key(self) -> tuple:
+        return (self.media_type, self.tmdb_id)
 
 
 def _label(prefix: str, title: str) -> str:
@@ -170,35 +177,121 @@ def _label(prefix: str, title: str) -> str:
     return f"{prefix} {title}"
 
 
-async def _build(seerr, rows: list[tuple], slot: str
-                 ) -> Optional[tuple[str, InlineKeyboardMarkup]]:
-    movies, shows = _group(rows)
-    entries = ([("movie", i, t, None) for i, t in movies]
-               + [("tv", i, t, n) for i, t, n in shows])
-    if not entries:
+async def _show_is_new(sonarr, tvdb_id: int, start: datetime,
+                       end: datetime) -> bool:
+    """True when every episode file Sonarr holds for the show was added in
+    [start, end). False when there is no such file, a file's date is missing,
+    Sonarr is not linked, the show has no TVDb id on record, Sonarr does not
+    know it, or any lookup fails."""
+    if sonarr is None or not tvdb_id:
+        return False
+    try:
+        series = await sonarr.get_series_by_tvdb(tvdb_id)
+        if series is None:
+            return False
+        dates = await sonarr.get_episode_file_dates(series.id)
+    except Exception:
+        logger.warning("Digest show check failed (tvdb=%s)", tvdb_id,
+                       exc_info=True)
+        return False
+    return bool(dates) and all(d is not None and start <= d < end
+                               for d in dates)
+
+
+async def _popularity(seerr, media_type: str, tmdb_id: int) -> float:
+    """The title's TMDb popularity number, 0 when it cannot be read."""
+    if seerr is None:
+        return 0.0
+    try:
+        result = await seerr.get_media_result(media_type, tmdb_id)
+    except Exception:
+        logger.warning("Digest popularity lookup failed (type=%s tmdb=%s)",
+                       media_type, tmdb_id, exc_info=True)
+        return 0.0
+    value = getattr(result, "popularity", 0.0)
+    return float(value) if isinstance(value, (int, float)) else 0.0
+
+
+async def _new_titles(app, rows: list[tuple], start: datetime,
+                      end: datetime) -> list[Title]:
+    """The period's new titles, most popular first, ties by title: each
+    movie with a first import in the rows, and each show with episode rows
+    whose every episode file was added in the period."""
+    sonarr = app.bot_data.get("sonarr")
+    seerr = app.bot_data.get("seerr")
+    movies: dict[int, str] = {}
+    shows: dict[int, tuple[str, int]] = {}
+    for media_type, tmdb_id, title, _season, _episode, tvdb_id in rows:
+        if media_type == "movie":
+            movies.setdefault(tmdb_id, title)
+        else:
+            shows.setdefault(tmdb_id, (title, tvdb_id or 0))
+    found = [("movie", i, t) for i, t in movies.items()]
+    for tmdb_id, (title, tvdb_id) in shows.items():
+        if await _show_is_new(sonarr, tvdb_id, start, end):
+            found.append(("tv", tmdb_id, title))
+    out = [Title(media_type, tmdb_id, title,
+                 await _popularity(seerr, media_type, tmdb_id))
+           for media_type, tmdb_id, title in found]
+    return sorted(out, key=lambda t: (-t.popularity, t.title.casefold(),
+                                      t.tmdb_id))
+
+
+async def _requested_titles(seerr, seerr_id: int) -> set[tuple]:
+    """The titles the user Requested themselves, {(media_type, tmdb_id)}."""
+    out: set[tuple] = set()
+    skip = 0
+    for _ in range(REQUESTS_PAGES_MAX):
+        items, total = await seerr.list_requests(
+            take=REQUESTS_PAGE, skip=skip, requested_by=seerr_id)
+        out |= {(i.media_type, i.tmdb_id) for i in items}
+        skip += len(items)
+        if not items or skip >= total:
+            break
+    return out
+
+
+async def _left_out(app, telegram_id: int) -> set[tuple]:
+    """The titles this user's Digest leaves out: what they Subscribe to and
+    what they Requested themselves. A failed Request lookup is logged and
+    only the Subscriptions are left out."""
+    store = app.bot_data["store"]
+    out = await store.list_subscribed_titles(telegram_id)
+    seerr = app.bot_data.get("seerr")
+    link = await store.get(telegram_id)
+    if seerr is not None and link is not None and link.seerr_id:
+        try:
+            out |= await _requested_titles(seerr, link.seerr_id)
+        except Exception:
+            logger.warning("Digest Requests lookup failed for telegram_id=%d",
+                           telegram_id, exc_info=True)
+    return out
+
+
+def _build(titles: list[Title], cap: int, slot: str, watch
+           ) -> Optional[tuple[str, InlineKeyboardMarkup]]:
+    """The message for one user: the first `cap` of their titles, each with
+    Watch now (or a details button) and, for a show, Subscribe; the rest are
+    counted. `watch` maps (media_type, tmdb_id) to a Watch now button or
+    None."""
+    if not titles:
         return None
-    shown, extra = entries[:DIGEST_ENTRIES_MAX], entries[DIGEST_ENTRIES_MAX:]
-    lines = [f"🆕 <b>New on the server</b>\n{slot.capitalize()} Digest"]
-    section = None
+    shown, extra = titles[:cap], titles[cap:]
+    lines = [f"🆕 <b>New on the server</b>\n{slot.capitalize()} Digest\n"]
     keyboard = []
-    for media_type, tmdb_id, title, count in shown:
-        if section != media_type:
-            section = media_type
-            lines.append("\n🎬 <b>Movies</b>" if media_type == "movie"
-                         else "\n📺 <b>Shows</b>")
-        if count is None:
-            lines.append(f"• {html.escape(title)}")
+    for t in shown:
+        emoji = "🎬" if t.media_type == "movie" else "📺"
+        lines.append(f"{emoji} {html.escape(t.title)}")
+        button = watch.get(t.key)
+        if button is not None:
+            row = [InlineKeyboardButton(_label("▶️", t.title), url=button.url)]
         else:
-            word = "episode" if count == 1 else "episodes"
-            lines.append(f"• {html.escape(title)}: {count} new {word}")
-        watch = await watch_now_button(seerr, media_type, tmdb_id)
-        if watch is not None:
-            keyboard.append([InlineKeyboardButton(
-                _label("▶️", title), url=watch.url)])
-        else:
-            keyboard.append([InlineKeyboardButton(
-                _label("ℹ️", title),
-                callback_data=f"{DIGEST_INFO}:{media_type}:{tmdb_id}")])
+            row = [InlineKeyboardButton(
+                _label("ℹ️", t.title),
+                callback_data=f"{DIGEST_INFO}:{t.media_type}:{t.tmdb_id}")]
+        if t.media_type == "tv":
+            row.append(follow_button(t.tmdb_id, False))
+        keyboard.append(row)
     if extra:
         lines.append(f"\n…and {len(extra)} more.")
     return "\n".join(lines), InlineKeyboardMarkup(keyboard)
@@ -206,7 +299,8 @@ async def _build(seerr, rows: list[tuple], slot: str
 
 async def send_digest(app, slot: str, start: datetime, end: datetime) -> int:
     """Send the Digest of what was added in [start, end) to every Linked
-    user who ticked `slot`. Returns how many DMs went out; an empty period
+    user who ticked `slot`. Returns how many DMs went out; an empty period,
+    or a user with nothing left after their own Subscriptions and Requests,
     sends nothing."""
     store = app.bot_data["store"]
     rows = await store.list_new_content_between(db_time(start), db_time(end))
@@ -215,13 +309,25 @@ async def send_digest(app, slot: str, start: datetime, end: datetime) -> int:
     users = await store.list_digest_users(slot)
     if not users:
         return 0
-    built = await _build(app.bot_data.get("seerr"), rows, slot)
-    if built is None:
+    titles = await _new_titles(app, rows, start, end)
+    if not titles:
         return 0
-    text, markup = built
+    seerr = app.bot_data.get("seerr")
+    watch: dict[tuple, Optional[InlineKeyboardButton]] = {}
     sent = 0
     for chat_id in users:
         try:
+            left_out = await _left_out(app, chat_id)
+            mine = [t for t in titles if t.key not in left_out]
+            cap = await store.get_title_cap(chat_id)
+            for t in mine[:cap]:
+                if t.key not in watch:
+                    watch[t.key] = await watch_now_button(
+                        seerr, t.media_type, t.tmdb_id)
+            built = _build(mine, cap, slot, watch)
+            if built is None:
+                continue
+            text, markup = built
             await app.bot.send_message(
                 chat_id=chat_id, text=text, parse_mode="HTML",
                 disable_web_page_preview=True, reply_markup=markup)

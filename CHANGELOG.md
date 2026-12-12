@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Digest on the Admin's schedule, to the frequencies each user ticks**: the Digest page under Account, Notifications, Digest now has a tick for Daily, Weekly and Monthly, each showing its schedule, such as "Weekly: Sundays at 6:00 PM CST" in the server's time zone. Only the frequencies the Admin has on are shown, and every User starts with Weekly ticked, replacing the old Daily on/off switch. Each slot sends at its own hour (and day) to the Linked users who ticked it. It covers everything since that slot's previous send, or on its first send 1 day, 7 days or one month, and an empty period sends nothing. A restart inside a send hour never sends a slot twice. With the Digest switch off nothing sends and the Digest button is hidden, and so it is when the Admin has all three slots off. The Daily Digest now covers the time since the last one, not the previous calendar day. Coming soon does not send yet.
 
+- **Digest lists new titles only, most popular first**: a Digest now lists new movies and new shows only. A movie counts when its first import falls in the period. A show counts only when every episode file the server holds for it was added within the period, so new episodes or a new season of a show already there never count. Titles you Subscribe to or Requested yourself are left out. Titles are ordered by the movie database's popularity number, highest first, ties by title, and the Digest page offers 5, 10 or 20 titles per message (10 by default), with the rest counted as "and N more". Each title has Watch now (or a details button when there is no link) and each show has a Subscribe button.
+
 ## [0.24.0] - 2026-12-05
 
 ### Added

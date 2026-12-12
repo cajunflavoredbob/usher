@@ -49,6 +49,10 @@ DIGEST_TICKS = {"daily": "digest_daily", "weekly": "digest_weekly",
                 "monthly": "digest_monthly"}
 PREF_DEFAULTS = {"auto_follow": 1, "digest_daily": 0, "digest_weekly": 1,
                  "digest_monthly": 0}
+# How many titles one Digest message lists (Coming soon will share it): the
+# choices, and what a User starts with.
+TITLE_CAPS = (5, 10, 20)
+TITLE_CAP_DEFAULT = 10
 
 # Fix history is kept this long, and the repeat check looks back the same
 # window: shortening one without the other would blind the retry warning.
@@ -713,7 +717,8 @@ class UserStore:
                     digest_weekly INTEGER NOT NULL
                         DEFAULT {PREF_DEFAULTS["digest_weekly"]},
                     digest_monthly INTEGER NOT NULL
-                        DEFAULT {PREF_DEFAULTS["digest_monthly"]}
+                        DEFAULT {PREF_DEFAULTS["digest_monthly"]},
+                    title_cap INTEGER NOT NULL DEFAULT {TITLE_CAP_DEFAULT}
                 )
                 """
             )
@@ -933,6 +938,10 @@ class UserStore:
             *[(name, f"ALTER TABLE user_prefs ADD COLUMN {name} "
                      f"INTEGER NOT NULL DEFAULT {PREF_DEFAULTS[name]}")
               for name in DIGEST_TICKS.values()],
+            # How many titles one message lists (a row made before it reads
+            # as the default).
+            ("title_cap", "ALTER TABLE user_prefs ADD COLUMN title_cap "
+                          f"INTEGER NOT NULL DEFAULT {TITLE_CAP_DEFAULT}"),
         ],
         "pending_title_languages": [
             # When the title was last tried (0 for never): the least
@@ -1858,12 +1867,13 @@ class UserStore:
 
     async def list_new_content_between(self, start: str, end: str) -> list[tuple]:
         """New-content rows added in [start, end) (UTC 'YYYY-MM-DD HH:MM:SS'):
-        [(media_type, tmdb_id, title, season, episode)] oldest first."""
+        [(media_type, tmdb_id, title, season, episode, tvdb_id)] oldest
+        first; tvdb_id is 0 when the import did not carry one."""
         def _do() -> list[tuple]:
             with self._conn() as c:
                 return c.execute(
                     """
-                    SELECT media_type, tmdb_id, title, season, episode
+                    SELECT media_type, tmdb_id, title, season, episode, tvdb_id
                     FROM new_content WHERE added_at >= ? AND added_at < ?
                     ORDER BY id
                     """, (start, end)).fetchall()
@@ -1897,6 +1907,46 @@ class UserStore:
                 c.execute(f"UPDATE user_prefs SET {name} = ? "
                           "WHERE telegram_id = ?", (int(bool(value)), telegram_id))
         await self._run(_do)
+
+    async def get_title_cap(self, telegram_id: int) -> int:
+        """How many titles one Digest message lists for the user: 5, 10 or
+        20, and 10 when they never chose (or no row)."""
+        def _do() -> int:
+            with self._conn() as c:
+                row = c.execute("SELECT title_cap FROM user_prefs "
+                                "WHERE telegram_id = ?",
+                                (telegram_id,)).fetchone()
+            return row[0] if row and row[0] in TITLE_CAPS else TITLE_CAP_DEFAULT
+        return await self._run(_do)
+
+    async def set_title_cap(self, telegram_id: int, cap: int) -> None:
+        if cap not in TITLE_CAPS:
+            raise ValueError(f"unknown title cap: {cap}")
+        def _do() -> None:
+            with self._conn() as c:
+                c.execute(
+                    "INSERT OR IGNORE INTO user_prefs (telegram_id) VALUES (?)",
+                    (telegram_id,))
+                c.execute("UPDATE user_prefs SET title_cap = ? "
+                          "WHERE telegram_id = ?", (cap, telegram_id))
+        await self._run(_do)
+
+    async def list_subscribed_titles(self, telegram_id: int) -> set[tuple]:
+        """The titles the user Subscribes to, as {(media_type, tmdb_id)} with
+        media_type "movie" or "tv": their availability rows and their active
+        Follows (a show)."""
+        def _do() -> set[tuple]:
+            with self._conn() as c:
+                subs = c.execute(
+                    "SELECT media_type, tmdb_id FROM availability_subs "
+                    "WHERE telegram_id = ?", (telegram_id,)).fetchall()
+                follows = c.execute(
+                    "SELECT tmdb_id FROM follows "
+                    "WHERE telegram_id = ? AND removed = 0",
+                    (telegram_id,)).fetchall()
+            return ({(t, i) for t, i in subs}
+                    | {("tv", i) for (i,) in follows})
+        return await self._run(_do)
 
     async def list_digest_users(self, slot: str) -> list[int]:
         """Telegram ids of Linked users who ticked the Digest's `slot`

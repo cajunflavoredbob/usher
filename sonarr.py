@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Optional
 
 import httpx
@@ -40,6 +41,20 @@ class SonarrEpisode:
     title: str
     has_file: bool
     episode_file_id: Optional[int]
+
+
+def _parse_date_added(value) -> Optional[datetime]:
+    """An ISO 8601 dateAdded as an aware UTC time (one without an offset is
+    read as UTC), or None."""
+    if not isinstance(value, str):
+        return None
+    try:
+        when = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when.astimezone(timezone.utc)
 
 
 def episode_code(e: "SonarrEpisode") -> str:
@@ -134,6 +149,24 @@ class SonarrClient:
                 has_file=has_file,
                 episode_file_id=e.get("episodeFileId") if has_file else None,
             ))
+        return out
+
+    async def get_episode_file_dates(self, series_id: int
+                                     ) -> list[Optional[datetime]]:
+        """GET /episodefile?seriesId=: when each episode file of a series was
+        added (UTC), one entry per file the server holds, None for a file
+        whose dateAdded is missing or unreadable. A row that names another
+        series is dropped."""
+        r = await execute(self._client, "GET", "/episodefile",
+                          service=_SERVICE, params={"seriesId": series_id})
+        out: list[Optional[datetime]] = []
+        for f in json_or_raise(r, service=_SERVICE, what="episode files",
+                               expect=list):
+            if not isinstance(f, dict):
+                continue
+            if f.get("seriesId") not in (None, series_id):
+                continue
+            out.append(_parse_date_added(f.get("dateAdded")))
         return out
 
     async def delete_episode_file(self, episode_file_id: int) -> None:

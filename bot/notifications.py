@@ -3,8 +3,9 @@
 The menu lists Subscriptions and Digest, and shows only what this server has
 on. The Subscriptions page is the merged list in bot.subscriptions plus the
 Automatic subscriptions switch kept here. The Digest page has one tick for
-each frequency the Admin has on, each with its schedule in plain words. Coming
-soon gets its entry when #135 builds the page."""
+each frequency the Admin has on, each with its schedule in plain words, and the
+number of titles one message lists (5, 10 or 20). Coming soon gets its entry
+when #135 builds the page."""
 from __future__ import annotations
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -12,7 +13,7 @@ from telegram.ext import ContextTypes
 
 from bot.callback_prefixes import NOTICE_TOGGLE, NOTIFY_DIGEST, NOTIFY_SUBS
 from bot.digest import SLOTS, is_linked, schedule_line, slot_on
-from store import DIGEST_TICKS
+from store import DIGEST_TICKS, TITLE_CAPS
 from bot.hub import HubView, back_button, end_markup, register_hub, show_hub
 from bot.shared import (edit_or_send, follow_pings_off, record_btn,
                         subscription_dms_off, zone_of)
@@ -81,20 +82,25 @@ async def account_notices(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
 
 async def _show_digest_page(update, ctx) -> None:
     """The Digest page: a tick for each frequency the Admin has on, with its
-    schedule in plain words, and the back button."""
+    schedule in plain words, a row of title-count buttons (5, 10, 20) with
+    the user's choice marked, and the back button."""
     uid = update.effective_user.id
     prefs = await ctx.bot_data["store"].get_prefs(uid)
+    cap = await ctx.bot_data["store"].get_title_cap(uid)
     cfg = ctx.bot_data["settings_store"].settings
     zone = zone_of(ctx.bot_data)
     text = ("📰 <b>Digest</b>\n\nA message listing the new movies and shows "
             "added to the server since your last one. Tick how often you "
-            "want it.")
+            "want it, and how many titles one message shows.")
     rows = [[InlineKeyboardButton(
         f"{'✅' if prefs[f'digest_{slot}'] else '⬜'} "
         f"{schedule_line(cfg, slot, zone)}",
         callback_data=f"{NOTICE_TOGGLE}:digest_{slot}")]
         for slot in SLOTS if slot_on(cfg, slot)]
-    markup = InlineKeyboardMarkup(rows + [[back_button(NOTIFICATIONS_HUB)]])
+    caps = [InlineKeyboardButton(f"{'✅ ' if n == cap else ''}{n}",
+                                 callback_data=f"{NOTICE_TOGGLE}:cap_{n}")
+            for n in TITLE_CAPS]
+    markup = InlineKeyboardMarkup(rows + [caps, [back_button(NOTIFICATIONS_HUB)]])
     sent = await edit_or_send(update.callback_query, text, reply_markup=markup,
                               parse_mode="HTML")
     record_btn(ctx.application, uid, sent)
@@ -113,8 +119,9 @@ async def notify_digest(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def notice_toggle(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """A switch or tick tap: ntg:auto (Automatic subscriptions), ntg:digest_daily,
-    ntg:digest_weekly or ntg:digest_monthly (a Digest frequency tick), or
-    ntg:digest (an old Notices card's Digest switch, which only opens the
+    ntg:digest_weekly or ntg:digest_monthly (a Digest frequency tick),
+    ntg:cap_5, ntg:cap_10 or ntg:cap_20 (how many titles one message lists),
+    or ntg:digest (an old Notices card's Digest switch, which only opens the
     Digest page). An unlinked user, an unknown toggle, or a Digest the server
     has off opens the menu and changes nothing. A tick for a frequency the
     Admin has off changes nothing and redraws the Digest page. Otherwise the
@@ -127,7 +134,8 @@ async def notice_toggle(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     uid = update.effective_user.id
     name = q.data.split(":", 1)[1]
     ticks = {col: slot for slot, col in DIGEST_TICKS.items()}
-    if (name not in ("auto", "digest", *ticks) or not await is_linked(ctx, uid)
+    caps = {f"cap_{n}": n for n in TITLE_CAPS}
+    if (name not in ("auto", "digest", *ticks, *caps) or not await is_linked(ctx, uid)
             or (name != "auto" and not digest_live(ctx.bot_data))):
         await show_hub(update, ctx, NOTIFICATIONS_HUB)
         return
@@ -139,6 +147,8 @@ async def notice_toggle(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await render_subscriptions_again(update, ctx)
         return
     cfg = ctx.bot_data["settings_store"].settings
+    if name in caps:
+        await store.set_title_cap(uid, caps[name])
     if name in ticks and slot_on(cfg, ticks[name]):
         prefs = await store.get_prefs(uid)
         await store.set_pref(uid, name, not prefs[name])

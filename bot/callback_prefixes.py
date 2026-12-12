@@ -194,7 +194,7 @@ STOP_MSG: Final = "stm"               # stm:<token> Stop with the default messag
 ACCOUNT_NOTICES: Final = "accnt"      # Account Hub "Notifications" (global handler;
                                       # the prefix keeps its old name)
 NOTICE_TOGGLE: Final = "ntg"          # ntg:auto Automatic subscriptions switch,
-                                      # ntg:digest_<slot> a Digest tick; ntg:digest an old card (opens the page)
+                                      # ntg:digest_<slot> a Digest tick; ntg:cap_<n> titles per message; ntg:digest an old card (opens the page)
 NOTIFY_SUBS: Final = "ntsb"           # Notifications menu "Subscriptions"
 NOTIFY_DIGEST: Final = "ntdg"         # Notifications menu "Digest"
 DIGEST_INFO: Final = "dgi"            # dgi:<media_type>:<tmdb_id> a Digest

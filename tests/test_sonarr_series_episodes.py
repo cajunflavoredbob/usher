@@ -37,3 +37,25 @@ async def test_an_episode_that_names_another_series_is_dropped():
 
     episodes = await _client(handler).get_series_episodes(7)
     assert [e.id for e in episodes] == [1]
+
+
+async def test_episode_file_dates_are_read_for_one_series_as_utc_times():
+    from datetime import datetime, timezone
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.path, dict(request.url.params)))
+        return httpx.Response(200, json=[
+            {"id": 1, "seriesId": 7, "dateAdded": "2026-11-14T12:00:00Z"},
+            {"id": 2, "seriesId": 7, "dateAdded": "2026-11-14T12:00:00.1234567Z"},
+            {"id": 3, "seriesId": 7, "dateAdded": "2026-11-14T07:00:00-05:00"},
+            {"id": 4, "seriesId": 7, "dateAdded": "garbage"},
+            {"id": 5, "seriesId": 7},
+            {"id": 6, "seriesId": 8, "dateAdded": "2026-11-14T12:00:00Z"}])
+
+    dates = await _client(handler).get_episode_file_dates(7)
+    assert seen == [("/api/v3/episodefile", {"seriesId": "7"})]
+    noon = datetime(2026, 11, 14, 12, 0, tzinfo=timezone.utc)
+    assert dates[0] == noon and dates[2] == noon
+    assert dates[1].microsecond == 123456
+    assert dates[3:] == [None, None]  # another series' file was dropped

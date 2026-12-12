@@ -161,6 +161,7 @@ class MediaResult:
     overview: str = ""             # TMDB synopsis (may be empty)
     poster_path: str = ""          # TMDB poster path ("/abc.jpg"), "" when none
     vote_average: float = 0.0      # TMDB user score, 0 when unrated
+    popularity: float = 0.0        # TMDB popularity number, 0 when absent
 
 
 @dataclass
@@ -497,6 +498,10 @@ class SeerrClient:
                 vote = float(item.get("voteAverage") or 0)
             except (TypeError, ValueError):
                 vote = 0.0
+            try:
+                popularity = float(item.get("popularity") or 0)
+            except (TypeError, ValueError):
+                popularity = 0.0
             out.append(MediaResult(
                 media_type=mt,
                 tmdb_id=item.get("id"),
@@ -508,6 +513,7 @@ class SeerrClient:
                 overview=item.get("overview") or "",
                 poster_path=item.get("posterPath") or "",
                 vote_average=vote,
+                popularity=popularity,
             ))
             if len(out) >= limit:
                 break
