@@ -3,6 +3,7 @@ runs and what it covers), the per-user frequency ticks, and the Admin's panel
 settings."""
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -483,6 +484,7 @@ async def test_the_default_cap_is_ten_and_the_rest_are_counted(fresh_store):
     await _link(fresh_store, 1)
     await _daily_only(fresh_store, 1)
     await _many_movies(fresh_store, 13)
+    await fresh_store.mark_intro_seen(1, "digest")  # a later Digest
     ctx = _ctx(fresh_store)
     await run_digest_if_due(ctx.application, NOW)
     msg = _sends(ctx)[0].kwargs
@@ -818,3 +820,225 @@ async def test_no_digest_text_or_button_names_a_backend_service(fresh_store):
                             for b in row]
     assert "more" in msg["text"] and len(seen) > 10
     assert not [t for t in seen if re.search(SERVICE_NAME, t)]
+
+
+# --- the intro on a user's first Digest (#134) -----------------------------------------
+
+NEXT_DAY = NOW + timedelta(days=1)
+FRESH = "2026-11-15 10:00:00"  # inside the day before NEXT_DAY
+
+
+async def _fresh_movie(store, n=1):
+    await store.add_new_content(f"r:fresh{n}", "movie", 7000 + n,
+                                f"Fresh {n}", added_at=FRESH)
+
+
+def _intro_ctx(store, **kwargs):
+    ctx = _ctx(store, **kwargs)
+    ctx.bot_data["settings_store"].settings.time_zone = "UTC"
+    return ctx
+
+
+def _button_texts(call):
+    return [b.text for row in call.kwargs["reply_markup"].inline_keyboard
+            for b in row]
+
+
+def _settings_buttons(call):
+    return [b for row in call.kwargs["reply_markup"].inline_keyboard
+            for b in row if b.callback_data == "ntop"]
+
+
+async def test_the_first_digest_opens_with_what_it_is_and_the_offered_schedules(
+        fresh_store):
+    await _link(fresh_store, 1)
+    await _daily_only(fresh_store, 1)
+    await _seed(fresh_store)
+    ctx = _intro_ctx(fresh_store)
+    ctx.bot_data["settings_store"].settings.monthly_on = False
+    await run_digest_if_due(ctx.application, NOW)
+    text = _sends(ctx)[0].kwargs["text"]
+    assert text.startswith("👋 <b>This is your Digest</b>")
+    assert "Daily: every day at 6:00 PM UTC" in text
+    assert "Weekly: Sundays at 6:00 PM UTC" in text
+    assert "Monthly" not in text
+    assert "Change this any time in /account → Notifications." in text
+    assert text.index("Change this any time") < text.index("New on the server")
+
+
+async def test_the_first_digest_carries_one_settings_button_at_the_end(
+        fresh_store):
+    await _link(fresh_store, 1)
+    await _daily_only(fresh_store, 1)
+    await _seed(fresh_store)
+    ctx = _intro_ctx(fresh_store)
+    await run_digest_if_due(ctx.application, NOW)
+    call = _sends(ctx)[0]
+    rows = call.kwargs["reply_markup"].inline_keyboard
+    assert len(_settings_buttons(call)) == 1
+    assert [(b.text, b.callback_data) for b in rows[-1]] == [
+        ("⚙️ Notification settings", "ntop")]
+
+
+async def test_a_later_digest_has_no_intro_and_no_settings_button(fresh_store):
+    await _link(fresh_store, 1)
+    await _daily_only(fresh_store, 1)
+    await _seed(fresh_store)
+    ctx = _intro_ctx(fresh_store)
+    await run_digest_if_due(ctx.application, NOW)
+    await _fresh_movie(fresh_store)
+    assert await run_digest_if_due(ctx.application, NEXT_DAY) == 1
+    first, later = _sends(ctx)
+    assert "Fresh 1" in later.kwargs["text"]
+    assert "👋" not in later.kwargs["text"]
+    assert "/account" not in later.kwargs["text"]
+    assert _settings_buttons(first) and not _settings_buttons(later)
+    assert not [t for t in _button_texts(later) if "Notification" in t]
+
+
+async def test_no_digest_carries_a_turn_this_off_button(fresh_store):
+    await _link(fresh_store, 1)
+    await _daily_only(fresh_store, 1)
+    await _seed(fresh_store)
+    ctx = _intro_ctx(fresh_store)
+    await run_digest_if_due(ctx.application, NOW)
+    await _fresh_movie(fresh_store)
+    await run_digest_if_due(ctx.application, NEXT_DAY)
+    for call in _sends(ctx):
+        callbacks = [b.callback_data for row in
+                     call.kwargs["reply_markup"].inline_keyboard
+                     for b in row if b.callback_data]
+        assert all(c.split(":")[0] in ("ntop", "dgi", "folad")
+                   for c in callbacks)
+        assert not [t for t in _button_texts(call)
+                    if re.search(r"turn|off|stop|unsub", t, re.I)]
+
+
+async def test_an_empty_digest_leaves_no_mark_and_the_intro_waits(fresh_store):
+    await _link(fresh_store, 1)
+    await _daily_only(fresh_store, 1)
+    await fresh_store.add_new_content("radarr:2", "movie", 680, "Pulp Fiction",
+                                      added_at="2026-11-12 12:00:00")
+    ctx = _intro_ctx(fresh_store)
+    assert await run_digest_if_due(ctx.application, NOW) == 0
+    assert not await fresh_store.intro_seen(1, "digest")
+    await _fresh_movie(fresh_store)
+    assert await run_digest_if_due(ctx.application, NEXT_DAY) == 1
+    assert "👋" in _sends(ctx)[0].kwargs["text"]
+    assert await fresh_store.intro_seen(1, "digest")
+
+
+async def test_a_user_with_nothing_left_after_their_own_titles_keeps_the_intro(
+        fresh_store):
+    await _link(fresh_store, 1)
+    await _daily_only(fresh_store, 1)
+    await _fresh_movie(fresh_store)
+    await fresh_store.add_subscription(1, "movie", 7001, "Fresh 1")
+    ctx = _intro_ctx(fresh_store)
+    assert await run_digest_if_due(ctx.application, NEXT_DAY) == 0
+    assert not await fresh_store.intro_seen(1, "digest")
+
+
+async def test_a_failed_send_does_not_use_up_the_intro(fresh_store):
+    await _link(fresh_store, 1)
+    await _daily_only(fresh_store, 1)
+    await _seed(fresh_store)
+    ctx = _intro_ctx(fresh_store)
+    ctx.application.bot.send_message.side_effect = RuntimeError("blocked")
+    assert await run_digest_if_due(ctx.application, NOW) == 0
+    assert not await fresh_store.intro_seen(1, "digest")
+    ctx.application.bot.send_message.side_effect = None
+    await _fresh_movie(fresh_store)
+    assert await run_digest_if_due(ctx.application, NEXT_DAY) == 1
+    assert "👋" in _sends(ctx)[-1].kwargs["text"]
+
+
+async def test_the_intro_is_kept_per_user(fresh_store):
+    for uid in (1, 2):
+        await _link(fresh_store, uid)
+        await _daily_only(fresh_store, uid)
+    await _seed(fresh_store)
+    await fresh_store.mark_intro_seen(1, "digest")
+    ctx = _intro_ctx(fresh_store)
+    await run_digest_if_due(ctx.application, NOW)
+    by_user = {c.kwargs["chat_id"]: c for c in _sends(ctx)}
+    assert "👋" not in by_user[1].kwargs["text"]
+    assert not _settings_buttons(by_user[1])
+    assert "👋" in by_user[2].kwargs["text"]
+    assert len(_settings_buttons(by_user[2])) == 1
+
+
+async def test_a_user_with_two_slots_ticked_sees_the_intro_once(fresh_store):
+    await _link(fresh_store, 1)
+    await _ticks(fresh_store, 1, daily=True)  # weekly is ticked by default
+    await fresh_store.add_new_content("r:a", "movie", 1, "Alpha",
+                                      added_at="2026-11-15 10:00:00")
+    ctx = _intro_ctx(fresh_store)
+    assert await run_digest_if_due(ctx.application, SUNDAY) == 2
+    first, second = _sends(ctx)
+    assert "Daily Digest" in first.kwargs["text"] and "👋" in first.kwargs["text"]
+    assert "Weekly Digest" in second.kwargs["text"]
+    assert "👋" not in second.kwargs["text"]
+    assert not _settings_buttons(second)
+
+
+async def test_the_intro_mark_survives_a_restart(tmp_db_path,
+                                                 fresh_token_crypto):
+    from store import UserStore
+    store = UserStore(tmp_db_path, crypto=fresh_token_crypto)
+    await _link(store, 1)
+    await _daily_only(store, 1)
+    await _seed(store)
+    ctx = _intro_ctx(store)
+    await run_digest_if_due(ctx.application, NOW)
+    assert "👋" in _sends(ctx)[0].kwargs["text"]
+    restarted = UserStore(tmp_db_path, crypto=fresh_token_crypto)
+    assert await restarted.intro_seen(1, "digest")
+    await _fresh_movie(restarted)
+    ctx2 = _intro_ctx(restarted)
+    await run_digest_if_due(ctx2.application, NEXT_DAY)
+    assert "👋" not in _sends(ctx2)[0].kwargs["text"]
+
+
+@pytest.mark.parametrize("on,expected", [
+    ((), []),
+    (("weekly",), ["Weekly: Sundays at 6:00 PM UTC"]),
+    (("daily", "weekly", "monthly"), [
+        "Daily: every day at 6:00 PM UTC", "Weekly: Sundays at 6:00 PM UTC",
+        "Monthly: the 1st at 6:00 PM UTC"]),
+])
+async def test_the_intro_lists_only_the_frequencies_the_admin_offers(
+        fresh_store, on, expected):
+    from bot.digest import SLOTS
+    await _link(fresh_store, 1)
+    await _seed(fresh_store)
+    ctx = _intro_ctx(fresh_store)
+    cfg = ctx.bot_data["settings_store"].settings
+    for slot in SLOTS:
+        setattr(cfg, f"{slot}_on", slot in on)
+    # send_digest does not look at the slot switches; the run does.
+    assert await send_digest(ctx.application, "weekly",
+                             NOW - timedelta(days=1), NOW) == 1
+    text = _sends(ctx)[0].kwargs["text"]
+    lines = [ln for ln in text.splitlines()
+             if re.match(r"(Daily|Weekly|Monthly): ", ln)]
+    assert lines == expected
+    assert "Change this any time" in text
+
+
+async def test_the_intro_text_is_built_from_what_the_caller_passes():
+    from bot.intro import intro_text
+    text = intro_text("Hello <you>", "What it is & more.", ["A: now"])
+    assert text == ("👋 <b>Hello &lt;you&gt;</b>\n\nWhat it is &amp; more."
+                    "\n\nA: now\n\nChange this any time in /account → "
+                    "Notifications.\n\n")
+    assert "\n\n\n" not in intro_text("T", "w", [])
+
+
+async def test_each_feature_keeps_its_own_intro_mark(fresh_store):
+    assert not await fresh_store.intro_seen(1, "digest")
+    await fresh_store.mark_intro_seen(1, "digest")
+    await fresh_store.mark_intro_seen(1, "digest")  # again, no error
+    assert await fresh_store.intro_seen(1, "digest")
+    assert not await fresh_store.intro_seen(1, "coming_soon")
+    assert not await fresh_store.intro_seen(2, "digest")

@@ -715,6 +715,18 @@ class UserStore:
                 )
                 """
             )
+            # Which intro messages a user has been shown: one row per user
+            # and feature ("digest", later "coming_soon"), added when the
+            # message that carried the intro went out.
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS intro_seen (
+                    telegram_id INTEGER NOT NULL,
+                    feature TEXT NOT NULL,
+                    PRIMARY KEY (telegram_id, feature)
+                )
+                """
+            )
             # Per-user notice preferences: the Digest frequency ticks (Weekly
             # on, Daily and Monthly off), the automatic-follow switch (default
             # on) and `digest`, the old Digest opt-in that nothing reads
@@ -1961,6 +1973,25 @@ class UserStore:
                     (telegram_id,))
                 c.execute("UPDATE user_prefs SET title_cap = ? "
                           "WHERE telegram_id = ?", (cap, telegram_id))
+        await self._run(_do)
+
+    async def intro_seen(self, telegram_id: int, feature: str) -> bool:
+        """Whether the user was already shown `feature`'s intro."""
+        def _do() -> bool:
+            with self._conn() as c:
+                return c.execute(
+                    "SELECT 1 FROM intro_seen WHERE telegram_id = ? "
+                    "AND feature = ?",
+                    (telegram_id, feature)).fetchone() is not None
+        return await self._run(_do)
+
+    async def mark_intro_seen(self, telegram_id: int, feature: str) -> None:
+        """Record that the user was shown `feature`'s intro."""
+        def _do() -> None:
+            with self._conn() as c:
+                c.execute("INSERT OR IGNORE INTO intro_seen "
+                          "(telegram_id, feature) VALUES (?, ?)",
+                          (telegram_id, feature))
         await self._run(_do)
 
     async def list_subscribed_titles(self, telegram_id: int) -> set[tuple]:

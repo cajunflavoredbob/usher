@@ -57,6 +57,7 @@ from bot.callback_prefixes import (
     DOWNLOADS_LIMIT,
     NOTICE_TOGGLE,
     NOTIFY_DIGEST,
+    NOTIFY_OPEN,
     NOTIFY_SUBS,
     SUBTITLE_CODE_PATTERN,
     SUBTITLE_NONE,
@@ -170,7 +171,7 @@ from bot.subtitles import (account_subtitles, subtitle_none, subtitle_toggle,
 from bot.digest import (DIGEST_FIRST_DELAY_S, DIGEST_INTERVAL_S,
                         digest_info, digest_job)
 from bot.notifications import (CAP_TOGGLES, account_notices, notice_toggle,
-                               notify_digest)
+                               notify_digest, notify_open)
 from bot.coming_week import coming_week_hub
 from bot.follows import follow_add, follow_del, follow_remove
 from bot.auto_follow import (AUTO_FOLLOW_FIRST_DELAY_S,
@@ -726,6 +727,8 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(CallbackQueryHandler(
         subscriptions_hub,
         pattern=fr"^({NOTIFY_SUBS}|{REQUESTS_SUBSCRIPTIONS}|{REQUESTS_FOLLOWS})$"))
+    app.add_handler(CallbackQueryHandler(notify_open,
+                                         pattern=fr"^{NOTIFY_OPEN}$"))
     app.add_handler(CallbackQueryHandler(notify_digest,
                                          pattern=fr"^{NOTIFY_DIGEST}$"))
     app.add_handler(CallbackQueryHandler(

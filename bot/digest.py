@@ -13,7 +13,12 @@ are never listed (a show Sonarr cannot be asked about is left out). Each
 user's message leaves out the titles they Subscribe to (a title already pinged
 on arrival too) or Requested themselves, ranks the rest by TMDb popularity
 (highest first, ties by title), lists up to the user's titles per message and
-counts the rest as "and N more". A slot's first send covers
+counts the rest as "and N more". A user's first Digest that goes out opens
+with an intro (what it is, the schedule lines of the slots the Admin offers,
+where to change it) and ends with one settings button; the user's intro mark
+is set once that message was sent, so an empty Digest or a failed send
+leaves it for the next one, and a user with several slots ticked sees it
+once. A slot's first send covers
 its natural length: 1 day, 7 days, or one calendar month back from now. A
 period with nothing new sends nothing, and a slot sends nothing while the
 Digest switch or its own switch is off. Each slot keeps its own sent mark, set
@@ -41,6 +46,7 @@ from telegram.ext import ContextTypes
 
 from bot.callback_prefixes import DIGEST_INFO
 from bot.follows import follow_button
+from bot.intro import intro_text, settings_button
 from bot.media_card import send_detail_card
 from bot.shared import NOT_LINKED_MSG, watch_now_button, zone_of
 from const import db_time, parse_db_time
@@ -284,16 +290,29 @@ async def _left_out(app, telegram_id: int) -> set[tuple]:
     return out
 
 
-def _build(titles: list[Title], cap: int, slot: str, watch
+DIGEST_INTRO = "digest"
+_INTRO_WHAT = ("The Digest lists the new movies and shows added to the "
+               "server. You get it on the schedule below.")
+
+
+def _intro_lines(cfg, zone) -> list[str]:
+    """The schedule lines for the slots the Admin offers."""
+    return [schedule_line(cfg, s, zone) for s in SLOTS if slot_on(cfg, s)]
+
+
+def _build(titles: list[Title], cap: int, slot: str, watch,
+           intro: Optional[str] = None
            ) -> Optional[tuple[str, InlineKeyboardMarkup]]:
     """The message for one user: the first `cap` of their titles, each with
     Watch now (or a details button) and, for a show, Subscribe; the rest are
     counted. `watch` maps (media_type, tmdb_id) to a Watch now button or
-    None."""
+    None. With `intro` the message opens with that text and ends with the
+    settings button; without it the message has no settings button."""
     if not titles:
         return None
     shown, extra = titles[:cap], titles[cap:]
-    lines = [f"🆕 <b>New on the server</b>\n{slot.capitalize()} Digest\n"]
+    lines = [f"{intro or ''}🆕 <b>New on the server</b>\n"
+             f"{slot.capitalize()} Digest\n"]
     keyboard = []
     for t in shown:
         emoji = "🎬" if t.media_type == "movie" else "📺"
@@ -310,6 +329,8 @@ def _build(titles: list[Title], cap: int, slot: str, watch
         keyboard.append(row)
     if extra:
         lines.append(f"\n…and {len(extra)} more.")
+    if intro:
+        keyboard.append([settings_button()])
     return "\n".join(lines), InlineKeyboardMarkup(keyboard)
 
 
@@ -330,6 +351,9 @@ async def send_digest(app, slot: str, start: datetime, end: datetime) -> int:
         return 0
     seerr = app.bot_data.get("seerr")
     watch: dict[tuple, Optional[InlineKeyboardButton]] = {}
+    cfg = app.bot_data["settings_store"].settings
+    intro = intro_text("This is your Digest", _INTRO_WHAT,
+                       _intro_lines(cfg, zone_of(app.bot_data)))
     sent = 0
     for chat_id in users:
         try:
@@ -340,13 +364,16 @@ async def send_digest(app, slot: str, start: datetime, end: datetime) -> int:
                 if t.key not in watch:
                     watch[t.key] = await watch_now_button(
                         seerr, t.media_type, t.tmdb_id)
-            built = _build(mine, cap, slot, watch)
+            first = not await store.intro_seen(chat_id, DIGEST_INTRO)
+            built = _build(mine, cap, slot, watch, intro if first else None)
             if built is None:
                 continue
             text, markup = built
             await app.bot.send_message(
                 chat_id=chat_id, text=text, parse_mode="HTML",
                 disable_web_page_preview=True, reply_markup=markup)
+            if first:
+                await store.mark_intro_seen(chat_id, DIGEST_INTRO)
             sent += 1
         except Exception:
             logger.exception("Digest to telegram_id=%d failed", chat_id)

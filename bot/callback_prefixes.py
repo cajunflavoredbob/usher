@@ -197,6 +197,8 @@ NOTICE_TOGGLE: Final = "ntg"          # ntg:auto Automatic subscriptions switch,
                                       # ntg:digest_<slot> a Digest tick; ntg:cap_<n> titles per message; ntg:digest an old card (opens the page)
 NOTIFY_SUBS: Final = "ntsb"           # Notifications menu "Subscriptions"
 NOTIFY_DIGEST: Final = "ntdg"         # Notifications menu "Digest"
+NOTIFY_OPEN: Final = "ntop"           # an intro's settings button: the Notifications
+                                      # menu as a new message (global handler)
 DIGEST_INFO: Final = "dgi"            # dgi:<media_type>:<tmdb_id> a Digest
                                       # entry's detail card (global handler)
 

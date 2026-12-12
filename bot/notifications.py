@@ -14,7 +14,8 @@ from telegram.ext import ContextTypes
 from bot.callback_prefixes import NOTICE_TOGGLE, NOTIFY_DIGEST, NOTIFY_SUBS
 from bot.digest import SLOTS, is_linked, schedule_line, slot_on
 from store import DIGEST_TICKS, TITLE_CAPS
-from bot.hub import HubView, back_button, end_markup, register_hub, show_hub
+from bot.hub import (HubView, back_button, end_markup, register_hub, send_hub,
+                     show_hub)
 from bot.shared import (edit_or_send, follow_pings_off, record_btn,
                         subscription_dms_off, zone_of)
 
@@ -119,6 +120,13 @@ async def notify_digest(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await _show_digest_page(update, ctx)
     else:
         await show_hub(update, ctx, NOTIFICATIONS_HUB)
+
+
+async def notify_open(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """An intro's settings button: the Notifications menu as a new message,
+    so the message the button sits on stays."""
+    await update.callback_query.answer()
+    await send_hub(update, ctx, NOTIFICATIONS_HUB)
 
 
 async def notice_toggle(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:

@@ -14,11 +14,11 @@ from telegram.ext import ConversationHandler
 from bot import hub
 from bot import link_flow  # registers the Account Hub
 from bot.callback_prefixes import (FOLLOW_REMOVE, NOTICE_TOGGLE, NOTIFY_DIGEST,
-                                   NOTIFY_SUBS,
+                                   NOTIFY_OPEN, NOTIFY_SUBS,
                                    REQUESTS_FOLLOWS, REQUESTS_SUBSCRIPTIONS,
                                    SUBSCRIPTION_DEL)
 from bot.notifications import (NOTIFICATIONS_HUB, account_notices, notice_toggle,
-                               notify_digest)
+                               notify_digest, notify_open)
 from bot.subscriptions import (cmd_subscriptions, subscription_del,
                                subscriptions_hub)
 from bot.follows import follow_remove
@@ -498,3 +498,24 @@ async def test_an_unlinked_user_cannot_flip_a_tick(fresh_store):
     await notice_toggle(upd, _ctx(fresh_store))
     assert (await fresh_store.get_prefs(5))["digest_daily"] is False
     assert upd.callback_query.edits[-1]["text"] == "Link your Plex account first."
+
+
+# --- the settings button on a first Digest (#134) --------------------------------------
+
+async def test_the_intro_settings_button_opens_the_menu_as_a_new_message(
+        fresh_store):
+    await _link(fresh_store)
+    upd = make_update(callback_data=NOTIFY_OPEN, user_id=USER)
+    await notify_open(upd, _ctx(fresh_store))
+    assert upd.callback_query.edits == []  # the Digest message stays
+    sent = upd.callback_query.message.reply_calls[-1]
+    assert sent["text"].startswith("🔔 <b>Notifications</b>")
+    assert ("📰 Digest", NOTIFY_DIGEST) in _flat(sent["reply_markup"])
+
+
+async def test_the_intro_settings_button_asks_an_unlinked_user_to_link(
+        fresh_store):
+    upd = make_update(callback_data=NOTIFY_OPEN, user_id=USER)
+    await notify_open(upd, _ctx(fresh_store))
+    sent = upd.callback_query.message.reply_calls[-1]
+    assert sent["text"] == "Link your Plex account first."
