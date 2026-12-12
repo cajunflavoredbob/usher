@@ -16,16 +16,16 @@ on arrival too) or Requested themselves, ranks the rest by TMDb popularity
 counts the rest as "and N more". A user's first Digest that goes out opens
 with an intro (what it is, the schedule lines of the slots the Admin offers,
 where to change it) and ends with one settings button; the user's intro mark
-is set once that message was sent, so an empty Digest or a failed send
-leaves it for the next one, and a user with several slots ticked sees it
-once. A slot's first send covers
-its natural length: 1 day, 7 days, or one calendar month back from now. A
-period with nothing new sends nothing, and a slot sends nothing while the
-Digest switch or its own switch is off. Each slot keeps its own sent mark, set
-to the send time before the DMs go out, so a restart inside the hour never
-sends a slot twice (a crash mid-way can drop the rest of that send's DMs
-rather than repeat them). The next period starts at that mark, so no hours
-are sent twice and none are skipped, whatever the Admin changes in between.
+is set once that message was sent, so an empty Digest or a failed send leaves
+it for the next one, and a user with several slots ticked sees it once. A
+slot's first send covers its natural length: 1 day, 7 days, or one calendar
+month back from now. A period with nothing new sends nothing, and a slot
+sends nothing while the Digest switch or its own switch is off. Each slot
+keeps its own sent mark, set to the send time before the DMs go out, so a
+restart inside the hour never sends a slot twice (a crash mid-way can drop
+the rest of that send's DMs rather than repeat them). The next period starts
+at that mark, so no hours are sent twice and none are skipped, whatever the
+Admin changes in between.
 The Daily mark of an older version (a date, a UTC time, or "covered " and a
 UTC time) is read as the end of what that Digest covered, in the current zone,
 which can be off by hours; one that is a date or has the "covered " prefix,
@@ -372,9 +372,13 @@ async def send_digest(app, slot: str, start: datetime, end: datetime) -> int:
             await app.bot.send_message(
                 chat_id=chat_id, text=text, parse_mode="HTML",
                 disable_web_page_preview=True, reply_markup=markup)
-            if first:
-                await store.mark_intro_seen(chat_id, DIGEST_INTRO)
             sent += 1
+            if first:
+                try:
+                    await store.mark_intro_seen(chat_id, DIGEST_INTRO)
+                except Exception:
+                    logger.exception(
+                        "Digest intro mark for telegram_id=%d failed", chat_id)
         except Exception:
             logger.exception("Digest to telegram_id=%d failed", chat_id)
         await asyncio.sleep(0.04)

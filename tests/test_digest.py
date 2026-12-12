@@ -12,8 +12,9 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from bot import hub
-from bot.digest import (digest_info, run_digest_if_due, schedule_line,
-                        send_digest)
+from bot.callback_prefixes import FOLLOW_ADD, NOTIFY_OPEN
+from bot.digest import (DIGEST_INTRO, digest_info, run_digest_if_due,
+                        schedule_line, send_digest)
 from seerr import MediaResult, RequestListItem
 from settings import Settings
 
@@ -484,7 +485,7 @@ async def test_the_default_cap_is_ten_and_the_rest_are_counted(fresh_store):
     await _link(fresh_store, 1)
     await _daily_only(fresh_store, 1)
     await _many_movies(fresh_store, 13)
-    await fresh_store.mark_intro_seen(1, "digest")  # a later Digest
+    await fresh_store.mark_intro_seen(1, DIGEST_INTRO)  # a later Digest
     ctx = _ctx(fresh_store)
     await run_digest_if_due(ctx.application, NOW)
     msg = _sends(ctx)[0].kwargs
@@ -846,7 +847,7 @@ def _button_texts(call):
 
 def _settings_buttons(call):
     return [b for row in call.kwargs["reply_markup"].inline_keyboard
-            for b in row if b.callback_data == "ntop"]
+            for b in row if b.callback_data == NOTIFY_OPEN]
 
 
 async def test_the_first_digest_opens_with_what_it_is_and_the_offered_schedules(
@@ -859,6 +860,7 @@ async def test_the_first_digest_opens_with_what_it_is_and_the_offered_schedules(
     await run_digest_if_due(ctx.application, NOW)
     text = _sends(ctx)[0].kwargs["text"]
     assert text.startswith("👋 <b>This is your Digest</b>")
+    assert "lists the new movies and shows added to the server" in text
     assert "Daily: every day at 6:00 PM UTC" in text
     assert "Weekly: Sundays at 6:00 PM UTC" in text
     assert "Monthly" not in text
@@ -877,7 +879,7 @@ async def test_the_first_digest_carries_one_settings_button_at_the_end(
     rows = call.kwargs["reply_markup"].inline_keyboard
     assert len(_settings_buttons(call)) == 1
     assert [(b.text, b.callback_data) for b in rows[-1]] == [
-        ("⚙️ Notification settings", "ntop")]
+        ("⚙️ Notification settings", NOTIFY_OPEN)]
 
 
 async def test_a_later_digest_has_no_intro_and_no_settings_button(fresh_store):
@@ -908,7 +910,7 @@ async def test_no_digest_carries_a_turn_this_off_button(fresh_store):
         callbacks = [b.callback_data for row in
                      call.kwargs["reply_markup"].inline_keyboard
                      for b in row if b.callback_data]
-        assert all(c.split(":")[0] in ("ntop", "dgi", "folad")
+        assert all(c.split(":")[0] in (NOTIFY_OPEN, "dgi", FOLLOW_ADD)
                    for c in callbacks)
         assert not [t for t in _button_texts(call)
                     if re.search(r"turn|off|stop|unsub", t, re.I)]
@@ -921,11 +923,11 @@ async def test_an_empty_digest_leaves_no_mark_and_the_intro_waits(fresh_store):
                                       added_at="2026-11-12 12:00:00")
     ctx = _intro_ctx(fresh_store)
     assert await run_digest_if_due(ctx.application, NOW) == 0
-    assert not await fresh_store.intro_seen(1, "digest")
+    assert not await fresh_store.intro_seen(1, DIGEST_INTRO)
     await _fresh_movie(fresh_store)
     assert await run_digest_if_due(ctx.application, NEXT_DAY) == 1
     assert "👋" in _sends(ctx)[0].kwargs["text"]
-    assert await fresh_store.intro_seen(1, "digest")
+    assert await fresh_store.intro_seen(1, DIGEST_INTRO)
 
 
 async def test_a_user_with_nothing_left_after_their_own_titles_keeps_the_intro(
@@ -936,7 +938,7 @@ async def test_a_user_with_nothing_left_after_their_own_titles_keeps_the_intro(
     await fresh_store.add_subscription(1, "movie", 7001, "Fresh 1")
     ctx = _intro_ctx(fresh_store)
     assert await run_digest_if_due(ctx.application, NEXT_DAY) == 0
-    assert not await fresh_store.intro_seen(1, "digest")
+    assert not await fresh_store.intro_seen(1, DIGEST_INTRO)
 
 
 async def test_a_failed_send_does_not_use_up_the_intro(fresh_store):
@@ -946,11 +948,24 @@ async def test_a_failed_send_does_not_use_up_the_intro(fresh_store):
     ctx = _intro_ctx(fresh_store)
     ctx.application.bot.send_message.side_effect = RuntimeError("blocked")
     assert await run_digest_if_due(ctx.application, NOW) == 0
-    assert not await fresh_store.intro_seen(1, "digest")
+    assert not await fresh_store.intro_seen(1, DIGEST_INTRO)
     ctx.application.bot.send_message.side_effect = None
     await _fresh_movie(fresh_store)
     assert await run_digest_if_due(ctx.application, NEXT_DAY) == 1
     assert "👋" in _sends(ctx)[-1].kwargs["text"]
+
+
+async def test_a_failed_intro_mark_after_a_good_send_still_counts_and_is_logged(
+        fresh_store, caplog):
+    await _link(fresh_store, 1)
+    await _daily_only(fresh_store, 1)
+    await _seed(fresh_store)
+    ctx = _intro_ctx(fresh_store)
+    fresh_store.mark_intro_seen = AsyncMock(side_effect=RuntimeError("disk"))
+    with caplog.at_level("ERROR"):
+        assert await run_digest_if_due(ctx.application, NOW) == 1
+    assert len(_sends(ctx)) == 1
+    assert "intro mark" in caplog.text
 
 
 async def test_the_intro_is_kept_per_user(fresh_store):
@@ -958,7 +973,7 @@ async def test_the_intro_is_kept_per_user(fresh_store):
         await _link(fresh_store, uid)
         await _daily_only(fresh_store, uid)
     await _seed(fresh_store)
-    await fresh_store.mark_intro_seen(1, "digest")
+    await fresh_store.mark_intro_seen(1, DIGEST_INTRO)
     ctx = _intro_ctx(fresh_store)
     await run_digest_if_due(ctx.application, NOW)
     by_user = {c.kwargs["chat_id"]: c for c in _sends(ctx)}
@@ -993,7 +1008,7 @@ async def test_the_intro_mark_survives_a_restart(tmp_db_path,
     await run_digest_if_due(ctx.application, NOW)
     assert "👋" in _sends(ctx)[0].kwargs["text"]
     restarted = UserStore(tmp_db_path, crypto=fresh_token_crypto)
-    assert await restarted.intro_seen(1, "digest")
+    assert await restarted.intro_seen(1, DIGEST_INTRO)
     await _fresh_movie(restarted)
     ctx2 = _intro_ctx(restarted)
     await run_digest_if_due(ctx2.application, NEXT_DAY)
@@ -1036,9 +1051,9 @@ async def test_the_intro_text_is_built_from_what_the_caller_passes():
 
 
 async def test_each_feature_keeps_its_own_intro_mark(fresh_store):
-    assert not await fresh_store.intro_seen(1, "digest")
-    await fresh_store.mark_intro_seen(1, "digest")
-    await fresh_store.mark_intro_seen(1, "digest")  # again, no error
-    assert await fresh_store.intro_seen(1, "digest")
+    assert not await fresh_store.intro_seen(1, DIGEST_INTRO)
+    await fresh_store.mark_intro_seen(1, DIGEST_INTRO)
+    await fresh_store.mark_intro_seen(1, DIGEST_INTRO)  # again, no error
+    assert await fresh_store.intro_seen(1, DIGEST_INTRO)
     assert not await fresh_store.intro_seen(1, "coming_soon")
-    assert not await fresh_store.intro_seen(2, "digest")
+    assert not await fresh_store.intro_seen(2, DIGEST_INTRO)

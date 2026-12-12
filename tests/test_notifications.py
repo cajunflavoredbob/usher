@@ -1,6 +1,6 @@
 """Tests for Account, Notifications: the menu, the one Subscriptions list with
 its Automatic subscriptions switch, and the Digest page with its frequency
-ticks (#130, #132)."""
+ticks (#130, #132, #134)."""
 from __future__ import annotations
 
 import re
@@ -500,7 +500,7 @@ async def test_an_unlinked_user_cannot_flip_a_tick(fresh_store):
     assert upd.callback_query.edits[-1]["text"] == "Link your Plex account first."
 
 
-# --- the settings button on a first Digest (#134) --------------------------------------
+# --- the settings button on a first Digest (#134) --------------------------------
 
 async def test_the_intro_settings_button_opens_the_menu_as_a_new_message(
         fresh_store):
