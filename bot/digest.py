@@ -15,7 +15,8 @@ rather than repeat them). The next period starts at that mark, so no hours
 are sent twice and none are skipped, whatever the Admin changes in between.
 The Daily mark of an older version (a date, a UTC time, or "covered " and a
 UTC time) is read as the end of what that Digest covered, in the current zone,
-which can be off by hours; one at today's local midnight counts as today's send.
+which can be off by hours; one that is a date or has the "covered " prefix,
+and falls today, counts as today's send.
 """
 from __future__ import annotations
 
@@ -139,9 +140,9 @@ def _sent_end(mark: Optional[str], now: datetime) -> Optional[datetime]:
 def _sent_this_hour(sent: Optional[datetime], now: datetime,
                     bare_date: bool = False) -> bool:
     """Whether the mark falls in the same local hour as `now`, or is an older
-    version's mark for today (`bare_date`: a bare date or a "covered " mark,
-    which hold that day's local midnight), so a restart inside the send hour
-    does not send again. A new-style timestamp mark is judged by its hour."""
+    version's mark for today (`bare_date`: a bare date or a "covered " mark),
+    so a restart inside the send hour does not send again. A new-style
+    timestamp mark is judged by its hour."""
     if sent is None:
         return False
     local = sent.astimezone(now.tzinfo)
