@@ -1,4 +1,4 @@
-"""The intro a user's first Digest (and, later, first Coming soon) opens with.
+"""The intro a user's first Digest, and first Coming soon, opens with.
 
 It is built from what the caller passes in, so each message type supplies its
 own title, one-line description and schedule lines. Whether a user has seen it

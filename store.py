@@ -47,10 +47,15 @@ T = TypeVar("T")
 # row all come from here.
 DIGEST_TICKS = {"daily": "digest_daily", "weekly": "digest_weekly",
                 "monthly": "digest_monthly"}
+# The Coming soon ticks, the same way: it keeps its own, apart from the Digest.
+COMING_SOON_TICKS = {"daily": "coming_soon_daily",
+                     "weekly": "coming_soon_weekly",
+                     "monthly": "coming_soon_monthly"}
 PREF_DEFAULTS = {"auto_follow": 1, "digest_daily": 0, "digest_weekly": 1,
-                 "digest_monthly": 0}
-# How many titles one Digest message lists (Coming soon will share it): the
-# choices, and what a User starts with.
+                 "digest_monthly": 0, "coming_soon_daily": 0,
+                 "coming_soon_weekly": 1, "coming_soon_monthly": 0}
+# How many titles one Digest or Coming soon message lists: the choices, and
+# what a User starts with.
 TITLE_CAPS = (5, 10, 20)
 TITLE_CAP_DEFAULT = 10
 
@@ -716,7 +721,7 @@ class UserStore:
                 """
             )
             # Which intro messages a user has been shown: one row per user
-            # and feature ("digest", later "coming_soon"), added when the
+            # and feature ("digest" and "coming_soon"), added when the
             # message that carried the intro went out.
             c.execute(
                 """
@@ -744,6 +749,12 @@ class UserStore:
                         DEFAULT {PREF_DEFAULTS["digest_weekly"]},
                     digest_monthly INTEGER NOT NULL
                         DEFAULT {PREF_DEFAULTS["digest_monthly"]},
+                    coming_soon_daily INTEGER NOT NULL
+                        DEFAULT {PREF_DEFAULTS["coming_soon_daily"]},
+                    coming_soon_weekly INTEGER NOT NULL
+                        DEFAULT {PREF_DEFAULTS["coming_soon_weekly"]},
+                    coming_soon_monthly INTEGER NOT NULL
+                        DEFAULT {PREF_DEFAULTS["coming_soon_monthly"]},
                     title_cap INTEGER NOT NULL DEFAULT {TITLE_CAP_DEFAULT}
                 )
                 """
@@ -959,11 +970,12 @@ class UserStore:
             ("pending_id", "ALTER TABLE autofix_events ADD COLUMN pending_id INTEGER"),
         ],
         "user_prefs": [
-            # The Digest frequency ticks. A row made before them reads as
-            # Weekly only, as a new user does.
+            # The Digest and Coming soon frequency ticks. A row made before
+            # them reads as Weekly only, as a new user does.
             *[(name, f"ALTER TABLE user_prefs ADD COLUMN {name} "
                      f"INTEGER NOT NULL DEFAULT {PREF_DEFAULTS[name]}")
-              for name in DIGEST_TICKS.values()],
+              for name in (*DIGEST_TICKS.values(),
+                           *COMING_SOON_TICKS.values())],
             # How many titles one message lists (a row made before it reads
             # as the default).
             ("title_cap", "ALTER TABLE user_prefs ADD COLUMN title_cap "
@@ -1923,13 +1935,15 @@ class UserStore:
             return row[0] if row else None
         return await self._run(_do)
 
-    # The Digest frequency ticks, by slot name, and their columns.
+    # The Digest and Coming soon frequency ticks, by slot name.
     _DIGEST_TICKS = DIGEST_TICKS
+    _COMING_SOON_TICKS = COMING_SOON_TICKS
     _PREF_NAMES = tuple(PREF_DEFAULTS)
 
     async def get_prefs(self, telegram_id: int) -> dict:
-        """{'auto_follow', 'digest_daily', 'digest_weekly', 'digest_monthly'}
-        as bools; the defaults (Weekly only, auto_follow on) when no row."""
+        """{'auto_follow', the three 'digest_' ticks and the three
+        'coming_soon_' ticks} as bools; the defaults (Weekly only for each,
+        auto_follow on) when no row."""
         def _do() -> dict:
             with self._conn() as c:
                 row = c.execute(
@@ -2021,7 +2035,13 @@ class UserStore:
         ("daily", "weekly" or "monthly"); Linked means a Plex sign-in is held
         that decrypts to a non-empty token. A Linked user with no saved row
         has the default ticks (Weekly)."""
-        column = self._DIGEST_TICKS[slot]
+        return await self._list_tick_users(self._DIGEST_TICKS[slot])
+
+    async def list_coming_soon_users(self, slot: str) -> list[int]:
+        """The same for Coming soon's own ticks, apart from the Digest's."""
+        return await self._list_tick_users(self._COMING_SOON_TICKS[slot])
+
+    async def _list_tick_users(self, column: str) -> list[int]:
         default = PREF_DEFAULTS[column]
         def _do() -> list[tuple]:
             with self._conn() as c:

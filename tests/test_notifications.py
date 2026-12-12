@@ -13,12 +13,13 @@ from telegram.ext import ConversationHandler
 
 from bot import hub
 from bot import link_flow  # registers the Account Hub
-from bot.callback_prefixes import (FOLLOW_REMOVE, NOTICE_TOGGLE, NOTIFY_DIGEST,
+from bot.callback_prefixes import (FOLLOW_REMOVE, NOTICE_TOGGLE,
+                                   NOTIFY_COMING_SOON, NOTIFY_DIGEST,
                                    NOTIFY_OPEN, NOTIFY_SUBS,
                                    REQUESTS_FOLLOWS, REQUESTS_SUBSCRIPTIONS,
                                    SUBSCRIPTION_DEL)
 from bot.notifications import (NOTIFICATIONS_HUB, account_notices, notice_toggle,
-                               notify_digest, notify_open)
+                               notify_coming_soon, notify_digest, notify_open)
 from bot.subscriptions import (cmd_subscriptions, subscription_del,
                                subscriptions_hub)
 from bot.follows import follow_remove
@@ -43,12 +44,13 @@ async def _link(store, telegram_id=USER):
         plex_username=f"p{telegram_id}")
 
 
-def _ctx(store, *, digest=True, subs_dm=True, pings=True, watch_stats=True):
+def _ctx(store, *, digest=True, subs_dm=True, pings=True, watch_stats=True,
+         coming_soon=False):
     ctx = make_ctx(admin_id=ADMIN_ID)
     ctx.args = []
     ctx.bot_data["store"] = store
     cfg = ctx.bot_data["settings_store"].settings
-    cfg.digest_enabled = digest
+    cfg.digest_enabled, cfg.coming_soon_enabled = digest, coming_soon
     cfg.tg_notify_subscriptions, cfg.tg_notify_follows = subs_dm, pings
     ctx.bot_data["tautulli"] = AsyncMock() if watch_stats else None
     return ctx
@@ -74,14 +76,28 @@ async def _open_menu(ctx):
 
 # --- the menu --------------------------------------------------------------
 
-async def test_menu_shows_subscriptions_and_digest_and_no_coming_soon(fresh_store):
+async def test_menu_shows_subscriptions_digest_and_coming_soon(fresh_store):
     await _link(fresh_store)
-    text, buttons = await _open_menu(_ctx(fresh_store))
+    text, buttons = await _open_menu(_ctx(fresh_store, coming_soon=True))
     assert text.startswith("🔔 <b>Notifications</b>")
     assert buttons == [
         ("🔔 Subscriptions", NOTIFY_SUBS), ("📰 Digest", NOTIFY_DIGEST),
-        BACK_TO_ACCOUNT]
-    assert "Coming soon" not in text
+        ("⏳ Coming soon", NOTIFY_COMING_SOON), BACK_TO_ACCOUNT]
+
+
+async def test_menu_hides_coming_soon_when_the_server_has_it_off(fresh_store):
+    await _link(fresh_store)
+    _, buttons = await _open_menu(_ctx(fresh_store, coming_soon=False))
+    assert NOTIFY_COMING_SOON not in [c for _, c in buttons]
+
+
+async def test_menu_hides_coming_soon_when_every_slot_is_off(fresh_store):
+    await _link(fresh_store)
+    ctx = _ctx(fresh_store, coming_soon=True)
+    cfg = ctx.bot_data["settings_store"].settings
+    cfg.daily_on = cfg.weekly_on = cfg.monthly_on = False
+    _, buttons = await _open_menu(ctx)
+    assert NOTIFY_COMING_SOON not in [c for _, c in buttons]
 
 
 @pytest.mark.parametrize("kwargs,gone", [
@@ -519,3 +535,120 @@ async def test_the_intro_settings_button_asks_an_unlinked_user_to_link(
     await notify_open(upd, _ctx(fresh_store))
     sent = upd.callback_query.message.reply_calls[-1]
     assert sent["text"] == "Link your Plex account first."
+
+
+# --- the Coming soon page (#135) ----------------------------------------------
+
+SOON_DAILY = f"{NOTICE_TOGGLE}:coming_soon_daily"
+SOON_WEEKLY = f"{NOTICE_TOGGLE}:coming_soon_weekly"
+SOON_MONTHLY = f"{NOTICE_TOGGLE}:coming_soon_monthly"
+SOON_CAPS = [("5", f"{NOTICE_TOGGLE}:cscap_5"),
+             ("✅ 10", f"{NOTICE_TOGGLE}:cscap_10"),
+             ("20", f"{NOTICE_TOGGLE}:cscap_20")]
+
+
+async def _soon_page(ctx, data=NOTIFY_COMING_SOON):
+    upd = make_update(callback_data=data, user_id=USER)
+    await notify_coming_soon(upd, ctx)
+    return upd, upd.callback_query.edits[-1]
+
+
+async def test_coming_soon_page_shows_its_own_ticks_with_weekly_on(fresh_store):
+    await _link(fresh_store)
+    _, edit = await _soon_page(_utc_ctx(fresh_store, coming_soon=True))
+    assert "<b>Coming soon</b>" in edit["text"]
+    assert _flat(edit["reply_markup"]) == [
+        ("⬜ Daily: every day at 6:00 PM UTC", SOON_DAILY),
+        ("✅ Weekly: Sundays at 6:00 PM UTC", SOON_WEEKLY),
+        ("⬜ Monthly: the 1st at 6:00 PM UTC", SOON_MONTHLY),
+        *SOON_CAPS, BACK_TO_MENU]
+
+
+async def test_a_coming_soon_tick_leaves_the_digest_ticks_alone(fresh_store):
+    await _link(fresh_store)
+    ctx = _utc_ctx(fresh_store, coming_soon=True)
+    upd = make_update(callback_data=SOON_DAILY, user_id=USER)
+    await notice_toggle(upd, ctx)
+    prefs = await fresh_store.get_prefs(USER)
+    assert prefs["coming_soon_daily"] is True
+    assert (prefs["digest_daily"], prefs["digest_weekly"]) == (False, True)
+    edit = upd.callback_query.edits[-1]
+    assert "<b>Coming soon</b>" in edit["text"]
+    assert ("✅ Daily: every day at 6:00 PM UTC", SOON_DAILY) in _flat(
+        edit["reply_markup"])
+
+
+async def test_a_digest_tick_leaves_the_coming_soon_ticks_alone(fresh_store):
+    await _link(fresh_store)
+    await notice_toggle(make_update(callback_data=DAILY, user_id=USER),
+                        _utc_ctx(fresh_store, coming_soon=True))
+    prefs = await fresh_store.get_prefs(USER)
+    assert prefs["digest_daily"] is True
+    assert (prefs["coming_soon_daily"], prefs["coming_soon_weekly"]) == (
+        False, True)
+
+
+async def test_a_coming_soon_cap_tap_saves_the_shared_number_and_stays_there(
+        fresh_store):
+    await _link(fresh_store)
+    ctx = _utc_ctx(fresh_store, coming_soon=True)
+    upd = make_update(callback_data=f"{NOTICE_TOGGLE}:cscap_20", user_id=USER)
+    await notice_toggle(upd, ctx)
+    assert await fresh_store.get_title_cap(USER) == 20
+    edit = upd.callback_query.edits[-1]
+    assert "<b>Coming soon</b>" in edit["text"]
+    assert ("✅ 20", f"{NOTICE_TOGGLE}:cscap_20") in _flat(edit["reply_markup"])
+    digest = make_update(callback_data=NOTIFY_DIGEST, user_id=USER)
+    await notify_digest(digest, ctx)
+    assert ("✅ 20", f"{NOTICE_TOGGLE}:cap_20") in _flat(
+        digest.callback_query.edits[-1]["reply_markup"])
+
+
+async def test_a_coming_soon_tick_for_a_frequency_the_admin_has_off_changes_nothing(
+        fresh_store):
+    await _link(fresh_store)
+    ctx = _utc_ctx(fresh_store, coming_soon=True)
+    ctx.bot_data["settings_store"].settings.daily_on = False
+    upd = make_update(callback_data=SOON_DAILY, user_id=USER)
+    await notice_toggle(upd, ctx)
+    assert (await fresh_store.get_prefs(USER))["coming_soon_daily"] is False
+    assert all(c != SOON_DAILY
+               for _, c in _flat(upd.callback_query.edits[-1]["reply_markup"]))
+
+
+@pytest.mark.parametrize("off", ["coming_soon_enabled", "all_slots"])
+async def test_a_coming_soon_the_server_has_off_opens_the_menu_and_changes_nothing(
+        fresh_store, off):
+    await _link(fresh_store)
+    ctx = _ctx(fresh_store, coming_soon=True)
+    cfg = ctx.bot_data["settings_store"].settings
+    if off == "coming_soon_enabled":
+        cfg.coming_soon_enabled = False
+    else:
+        cfg.daily_on = cfg.weekly_on = cfg.monthly_on = False
+    for handler, data in ((notify_coming_soon, NOTIFY_COMING_SOON),
+                          (notice_toggle, SOON_DAILY),
+                          (notice_toggle, f"{NOTICE_TOGGLE}:cscap_5")):
+        upd = make_update(callback_data=data, user_id=USER)
+        await handler(upd, ctx)
+        assert upd.callback_query.edits[-1]["text"].startswith(
+            "🔔 <b>Notifications</b>")
+    prefs = await fresh_store.get_prefs(USER)
+    assert prefs["coming_soon_daily"] is False
+    assert await fresh_store.get_title_cap(USER) == 10
+
+
+async def test_the_digest_off_does_not_hide_coming_soon_ticks(fresh_store):
+    await _link(fresh_store)
+    ctx = _utc_ctx(fresh_store, digest=False, coming_soon=True)
+    await notice_toggle(make_update(callback_data=SOON_MONTHLY, user_id=USER),
+                        ctx)
+    assert (await fresh_store.get_prefs(USER))["coming_soon_monthly"] is True
+
+
+async def test_an_unlinked_user_cannot_open_or_tick_coming_soon(fresh_store):
+    upd, edit = await _soon_page(_ctx(fresh_store, coming_soon=True))
+    assert edit["text"] == "Link your Plex account first."
+    upd = make_update(callback_data=SOON_DAILY, user_id=5)
+    await notice_toggle(upd, _ctx(fresh_store, coming_soon=True))
+    assert (await fresh_store.get_prefs(5))["coming_soon_daily"] is False

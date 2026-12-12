@@ -364,56 +364,78 @@ async def send_digest(app, slot: str, start: datetime, end: datetime) -> int:
                 if t.key not in watch:
                     watch[t.key] = await watch_now_button(
                         seerr, t.media_type, t.tmdb_id)
-            first = not await store.intro_seen(chat_id, DIGEST_INTRO)
-            built = _build(mine, cap, slot, watch, intro if first else None)
-            if built is None:
-                continue
-            text, markup = built
-            await app.bot.send_message(
-                chat_id=chat_id, text=text, parse_mode="HTML",
-                disable_web_page_preview=True, reply_markup=markup)
-            sent += 1
-            if first:
-                try:
-                    await store.mark_intro_seen(chat_id, DIGEST_INTRO)
-                except Exception:
-                    logger.exception(
-                        "Digest intro mark for telegram_id=%d failed", chat_id)
+            if await deliver(
+                    app, chat_id, DIGEST_INTRO,
+                    lambda first: _build(mine, cap, slot, watch,
+                                         intro if first else None)):
+                sent += 1
         except Exception:
             logger.exception("Digest to telegram_id=%d failed", chat_id)
         await asyncio.sleep(0.04)
     return sent
 
 
-async def run_digest_if_due(app, now: Optional[datetime] = None) -> int:
-    """Send each Digest slot that is due and return how many DMs went out.
-    A slot is due when the Digest switch and the slot's switch are on, `now`
-    is inside its hour (on its day for Weekly and Monthly), and its sent mark
-    is not from this hour. It covers from its previous send (or its natural
-    length on a first run) to `now`, and the mark is set to `now` before any
-    DM goes out."""
-    now = now or now_local(zone_of(app.bot_data))
+async def deliver(app, chat_id: int, feature: str, build) -> bool:
+    """Send one user their message and return whether it went out. `build`
+    takes whether this is the user's first message of `feature` (so it
+    carries the intro) and returns (text, markup), or None for nothing to
+    send. The user's intro mark is set after a good send, and a failed mark
+    is logged on its own, so the send still counts and the intro shows
+    again next time."""
+    store = app.bot_data["store"]
+    first = not await store.intro_seen(chat_id, feature)
+    built = build(first)
+    if built is None:
+        return False
+    text, markup = built
+    await app.bot.send_message(
+        chat_id=chat_id, text=text, parse_mode="HTML",
+        disable_web_page_preview=True, reply_markup=markup)
+    if first:
+        try:
+            await store.mark_intro_seen(chat_id, feature)
+        except Exception:
+            logger.exception(
+                "%s intro mark for telegram_id=%d failed", feature, chat_id)
+    return True
+
+
+async def run_slots_if_due(app, now: datetime, marks: dict, send,
+                           name: str) -> int:
+    """Send each slot that is due and return how many DMs went out. A slot is
+    due when `now` is inside its hour (on its day for Weekly and Monthly) and
+    its sent mark (from `marks`, by slot) is not from this hour. It covers
+    from its previous send (or its natural length on a first run) to `now`,
+    the mark is set to `now` before any DM goes out, and `send(app, slot,
+    start, end)` does the sending. A slot whose switch is off is skipped; the
+    caller's own switch is checked before this runs."""
     cfg = app.bot_data["settings_store"].settings
-    if not cfg.digest_enabled:
-        return 0
     store = app.bot_data["store"]
     total = 0
     for slot in SLOTS:
         if not slot_on(cfg, slot) or not _is_due(cfg, slot, now):
             continue
-        mark = await store.get_poller_mark(SLOT_MARKS[slot])
+        mark = await store.get_poller_mark(marks[slot])
         sent_end = _sent_end(mark, now)
         old_style = bool(mark) and (mark.startswith(COVERED_PREFIX)
                                     or _mark_date(mark) is not None)
         if _sent_this_hour(sent_end, now, bare_date=old_style):
             continue
-        await store.set_poller_mark(SLOT_MARKS[slot], db_time(now))
+        await store.set_poller_mark(marks[slot], db_time(now))
         start = sent_end or _natural_start(slot, now)
         try:
-            total += await send_digest(app, slot, start, now)
+            total += await send(app, slot, start, now)
         except Exception:
-            logger.exception("Digest %s failed", slot)
+            logger.exception("%s %s failed", name, slot)
     return total
+
+
+async def run_digest_if_due(app, now: Optional[datetime] = None) -> int:
+    """Send each Digest slot that is due, while the Digest switch is on."""
+    now = now or now_local(zone_of(app.bot_data))
+    if not app.bot_data["settings_store"].settings.digest_enabled:
+        return 0
+    return await run_slots_if_due(app, now, SLOT_MARKS, send_digest, "Digest")
 
 
 async def digest_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:

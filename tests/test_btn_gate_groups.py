@@ -50,6 +50,7 @@ FAMILIES = {
     "notice_toggle": f"{cp.NOTICE_TOGGLE}:auto",
     "notify_subscriptions": cp.NOTIFY_SUBS,
     "notify_digest": cp.NOTIFY_DIGEST,
+    "notify_coming_soon": cp.NOTIFY_COMING_SOON,
     "notify_open": cp.NOTIFY_OPEN,
     "account_subtitles": cp.ACCOUNT_SUBTITLES,
     "subtitles_page": f"{cp.SUBTITLE_PAGE}:1",

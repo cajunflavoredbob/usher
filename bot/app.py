@@ -33,7 +33,7 @@ from sabnzbd import SabnzbdClient
 from plex_server import PlexServerClient
 from tautulli import TautulliClient
 from sonarr import SonarrClient
-from store import DIGEST_TICKS, TokenCrypto, UserStore
+from store import COMING_SOON_TICKS, DIGEST_TICKS, TokenCrypto, UserStore
 from webhook import attach_webhook, start_http_server
 from webui import attach_webui, set_token_rejected
 from _version import __version__ as USHER_VERSION
@@ -56,6 +56,7 @@ from bot.callback_prefixes import (
     DIGEST_INFO,
     DOWNLOADS_LIMIT,
     NOTICE_TOGGLE,
+    NOTIFY_COMING_SOON,
     NOTIFY_DIGEST,
     NOTIFY_OPEN,
     NOTIFY_SUBS,
@@ -170,8 +171,11 @@ from bot.subtitles import (account_subtitles, subtitle_none, subtitle_toggle,
                            subtitles_page)
 from bot.digest import (DIGEST_FIRST_DELAY_S, DIGEST_INTERVAL_S,
                         digest_info, digest_job)
-from bot.notifications import (CAP_TOGGLES, account_notices, notice_toggle,
-                               notify_digest, notify_open)
+from bot.coming_soon import (COMING_SOON_FIRST_DELAY_S,
+                             COMING_SOON_INTERVAL_S, coming_soon_job)
+from bot.notifications import (CAP_TOGGLES, COMING_SOON_CAP_TOGGLES,
+                               account_notices, notice_toggle,
+                               notify_coming_soon, notify_digest, notify_open)
 from bot.coming_week import coming_week_hub
 from bot.follows import follow_add, follow_del, follow_remove
 from bot.auto_follow import (AUTO_FOLLOW_FIRST_DELAY_S,
@@ -721,7 +725,7 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(CallbackQueryHandler(account_notices,
                                          pattern=fr"^{ACCOUNT_NOTICES}$"))
     app.add_handler(CallbackQueryHandler(
-        notice_toggle, pattern=fr"^{NOTICE_TOGGLE}:({'|'.join(('digest', *DIGEST_TICKS.values(), 'auto', *CAP_TOGGLES))})$"))
+        notice_toggle, pattern=fr"^{NOTICE_TOGGLE}:({'|'.join(('digest', *DIGEST_TICKS.values(), *COMING_SOON_TICKS.values(), 'auto', *CAP_TOGGLES, *COMING_SOON_CAP_TOGGLES))})$"))
     # The Notifications menu's Subscriptions button, and the old Requests Hub
     # Subscriptions and Follows buttons (still in old chats): one page.
     app.add_handler(CallbackQueryHandler(
@@ -731,6 +735,8 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
                                          pattern=fr"^{NOTIFY_OPEN}$"))
     app.add_handler(CallbackQueryHandler(notify_digest,
                                          pattern=fr"^{NOTIFY_DIGEST}$"))
+    app.add_handler(CallbackQueryHandler(
+        notify_coming_soon, pattern=fr"^{NOTIFY_COMING_SOON}$"))
     app.add_handler(CallbackQueryHandler(
         digest_info, pattern=fr"^{DIGEST_INFO}:(movie|tv):[0-9]+$"))
     app.add_handler(CallbackQueryHandler(account_subtitles,
@@ -843,6 +849,12 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
         interval=DIGEST_INTERVAL_S,
         first=DIGEST_FIRST_DELAY_S,
         name="digest",
+    )
+    app.job_queue.run_repeating(
+        coming_soon_job,
+        interval=COMING_SOON_INTERVAL_S,
+        first=COMING_SOON_FIRST_DELAY_S,
+        name="coming_soon",
     )
     app.job_queue.run_repeating(
         share_expiry_job,

@@ -102,7 +102,9 @@ async def test_every_linked_user_starts_on_weekly_only(fresh_store):
     await _link(fresh_store, 1)
     assert await fresh_store.get_prefs(1) == {
         "auto_follow": True, "digest_daily": False,
-        "digest_weekly": True, "digest_monthly": False}
+        "digest_weekly": True, "digest_monthly": False,
+        "coming_soon_daily": False, "coming_soon_weekly": True,
+        "coming_soon_monthly": False}
     await fresh_store.set_pref(1, "auto_follow", False)  # a row now exists
     prefs = await fresh_store.get_prefs(1)
     assert (prefs["digest_daily"], prefs["digest_weekly"],
