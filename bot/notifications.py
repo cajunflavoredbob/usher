@@ -126,6 +126,7 @@ async def _show_ticks_page(update, ctx, title: str, blurb: str, ticks: dict,
 
 
 async def _show_digest_page(update, ctx) -> None:
+    """Show the Digest page with its frequency ticks and title count."""
     await _show_ticks_page(
         update, ctx, "📰 <b>Digest</b>",
         "A message listing the new movies and shows added to the server "

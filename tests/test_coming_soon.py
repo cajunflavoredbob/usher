@@ -141,7 +141,7 @@ async def test_it_lists_requested_titles_that_are_not_on_the_server_yet(
 @pytest.mark.parametrize("status", [
     MEDIA_STATUS_AVAILABLE, MEDIA_STATUS_PARTIALLY_AVAILABLE,
     MEDIA_STATUS_DELETED, MEDIA_STATUS_BLOCKLISTED])
-async def test_a_title_that_is_available_or_partly_available_is_left_out(
+async def test_a_title_that_is_available_partly_available_deleted_or_blocklisted_is_left_out(
         fresh_store, status):
     await _link(fresh_store, 1)
     await _daily_only(fresh_store, 1)
@@ -227,7 +227,7 @@ async def test_a_movie_and_a_show_with_the_same_id_are_both_listed(fresh_store):
     assert "Movie Five" in text and "Show Five" in text
 
 
-async def test_an_unreadable_request_date_is_skipped_and_a_naive_one_is_utc(
+async def test_an_unreadable_request_date_is_skipped_and_a_naive_one_is_still_listed(
         fresh_store):
     await _link(fresh_store, 1)
     await _daily_only(fresh_store, 1)
@@ -386,7 +386,7 @@ async def test_titles_are_ranked_by_popularity_then_title(fresh_store):
     assert order == sorted(order)
 
 
-async def _twelve(store, count):
+async def _world_with_movies(store, count):
     await _link(store, 1)
     await _daily_only(store, 1)
     world = World()
@@ -399,7 +399,7 @@ async def _twelve(store, count):
     (9, 9, 0), (10, 10, 0), (11, 10, 1), (25, 10, 15)])
 async def test_the_default_cap_is_ten_and_the_rest_are_counted(
         fresh_store, count, shown, more):
-    world = await _twelve(fresh_store, count)
+    world = await _world_with_movies(fresh_store, count)
     ctx = _ctx(fresh_store, world)
     await run_coming_soon_if_due(ctx.application, NOW)
     call = _sends(ctx)[0]
@@ -408,13 +408,13 @@ async def test_the_default_cap_is_ten_and_the_rest_are_counted(
         assert f"…and {more} more." in _texts(call)
     else:
         assert "more" not in _texts(call)
-    # One row per shown title, plus no settings row on a later message.
+    # One Subscribe button per shown title; the settings row is not one.
     assert len([b for b in _buttons(call) if "Subscribe" in b.text]) == shown
 
 
 @pytest.mark.parametrize("cap", [5, 20])
-async def test_the_users_cap_is_the_same_one_the_digest_uses(fresh_store, cap):
-    world = await _twelve(fresh_store, 12)
+async def test_the_users_saved_cap_limits_the_titles_listed(fresh_store, cap):
+    world = await _world_with_movies(fresh_store, 12)
     await fresh_store.set_title_cap(1, cap)
     ctx = _ctx(fresh_store, world)
     await run_coming_soon_if_due(ctx.application, NOW)
@@ -425,7 +425,7 @@ async def test_the_users_cap_is_the_same_one_the_digest_uses(fresh_store, cap):
 
 async def test_the_count_leaves_out_what_the_user_already_requested(
         fresh_store):
-    world = await _twelve(fresh_store, 12)
+    world = await _world_with_movies(fresh_store, 12)
     world.requests[0] = req(1, "movie", 1, by=1)  # the user's own, top ranked
     ctx = _ctx(fresh_store, world)
     await run_coming_soon_if_due(ctx.application, NOW)
@@ -459,7 +459,7 @@ async def test_a_digest_tick_does_not_get_coming_soon(fresh_store):
     assert await run_coming_soon_if_due(ctx.application, NOW) == 0
 
 
-async def test_everyone_starts_on_weekly_for_coming_soon(fresh_store):
+async def test_a_new_user_gets_coming_soon_on_weekly_only_when_sending(fresh_store):
     await _link(fresh_store, 1)
     world = World()
     world.ask(req(1, "movie", 1, by=100), "Open One")
@@ -828,7 +828,7 @@ async def test_a_user_with_two_slots_ticked_sees_the_intro_once(fresh_store):
 
 # --- the schedule, the store and the wiring ------------------------------------------
 
-async def test_every_linked_user_starts_with_weekly_ticked_for_coming_soon(
+async def test_the_store_reads_weekly_as_the_only_default_tick_for_coming_soon(
         fresh_store):
     await _link(fresh_store, 1)
     prefs = await fresh_store.get_prefs(1)
@@ -865,7 +865,7 @@ async def test_a_row_from_before_coming_soon_reads_as_weekly_only(
     assert await store.list_coming_soon_users("weekly") == [5]
 
 
-async def test_the_job_is_scheduled_and_its_taps_are_registered():
+async def test_app_source_mentions_the_job_and_its_taps():
     from pathlib import Path
     src = Path("bot/app.py").read_text(encoding="utf-8")
     assert re.search(r"run_repeating\(\s*coming_soon_job", src)
@@ -903,3 +903,47 @@ async def test_paging_stops_when_any_request_on_a_page_is_before_the_period(
              ctx.bot_data["seerr"].list_requests.call_args_list
              if c.kwargs.get("requested_by") is None]
     assert skips == [0]
+
+
+async def test_hitting_the_page_cap_before_the_period_start_is_logged(
+        fresh_store, monkeypatch, caplog):
+    import bot.coming_soon as cs
+    monkeypatch.setattr(cs, "REQUESTS_PAGES_MAX", 2)
+    monkeypatch.setattr(cs, "REQUESTS_PAGE", 10)
+    await _link(fresh_store, 1)
+    await _daily_only(fresh_store, 1)
+    world = World()
+    for i in range(1, 31):
+        world.ask(req(i, "movie", i), f"Movie {i:02d}")
+    ctx = _ctx(fresh_store, world)
+    with caplog.at_level("WARNING", logger="usher"):
+        await run_coming_soon_if_due(ctx.application, NOW)
+    assert any("page cap" in r.getMessage() and "not read" in r.getMessage()
+               for r in caplog.records)
+
+
+async def test_a_failed_requests_read_says_the_period_is_skipped(
+        fresh_store, caplog):
+    world = await _one_movie_world(fresh_store)
+    ctx = _ctx(fresh_store, world)
+    ctx.bot_data["seerr"].list_requests = AsyncMock(side_effect=OSError("x"))
+    with caplog.at_level("WARNING", logger="usher"):
+        assert await run_coming_soon_if_due(ctx.application, NOW) == 0
+    assert any("period's Coming soon is skipped" in r.getMessage()
+               for r in caplog.records)
+
+
+async def test_no_pause_after_a_user_with_nothing_to_send(
+        fresh_store, monkeypatch):
+    import asyncio
+    await _link(fresh_store, 1)
+    await _link(fresh_store, 2)
+    await _daily_only(fresh_store, 1)
+    await _daily_only(fresh_store, 2)
+    world = World()
+    world.ask(req(1, "movie", 1, by=1), "Mine")  # user 1 requested it
+    ctx = _ctx(fresh_store, world)
+    pauses = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", pauses)
+    assert await run_coming_soon_if_due(ctx.application, NOW) == 1
+    assert pauses.await_count == 1  # user 2 only

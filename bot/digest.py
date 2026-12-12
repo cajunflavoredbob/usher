@@ -184,7 +184,7 @@ class Title:
         return (self.media_type, self.tmdb_id)
 
 
-def _label(prefix: str, title: str) -> str:
+def label(prefix: str, title: str) -> str:
     title = title if len(title) <= 40 else title[:39] + "…"
     return f"{prefix} {title}"
 
@@ -277,7 +277,7 @@ async def _requested_titles(seerr, seerr_id: int) -> set[tuple]:
     return out
 
 
-async def _left_out(app, telegram_id: int) -> set[tuple]:
+async def titles_left_out(app, telegram_id: int) -> set[tuple]:
     """The titles this user's Digest leaves out: what they Subscribe to and
     what they Requested themselves. A failed Request lookup is logged and
     only the Subscriptions are left out."""
@@ -295,7 +295,7 @@ _INTRO_WHAT = ("The Digest lists the new movies and shows added to the "
                "server. You get it on the schedule below.")
 
 
-def _intro_lines(cfg, zone) -> list[str]:
+def intro_lines(cfg, zone) -> list[str]:
     """The schedule lines for the slots the Admin offers."""
     return [schedule_line(cfg, s, zone) for s in SLOTS if slot_on(cfg, s)]
 
@@ -319,10 +319,10 @@ def _build(titles: list[Title], cap: int, slot: str, watch,
         lines.append(f"{emoji} {html.escape(t.title)}")
         button = watch.get(t.key)
         if button is not None:
-            row = [InlineKeyboardButton(_label("▶️", t.title), url=button.url)]
+            row = [InlineKeyboardButton(label("▶️", t.title), url=button.url)]
         else:
             row = [InlineKeyboardButton(
-                _label("ℹ️", t.title),
+                label("ℹ️", t.title),
                 callback_data=f"{DIGEST_INFO}:{t.media_type}:{t.tmdb_id}")]
         if t.media_type == "tv":
             row.append(follow_button(t.tmdb_id, False))
@@ -353,22 +353,23 @@ async def send_digest(app, slot: str, start: datetime, end: datetime) -> int:
     watch: dict[tuple, Optional[InlineKeyboardButton]] = {}
     cfg = app.bot_data["settings_store"].settings
     intro = intro_text("This is your Digest", _INTRO_WHAT,
-                       _intro_lines(cfg, zone_of(app.bot_data)))
+                       intro_lines(cfg, zone_of(app.bot_data)))
     sent = 0
     for chat_id in users:
         try:
-            left_out = await _left_out(app, chat_id)
+            left_out = await titles_left_out(app, chat_id)
             mine = [t for t in titles if t.key not in left_out]
             cap = await store.get_title_cap(chat_id)
             for t in mine[:cap]:
                 if t.key not in watch:
                     watch[t.key] = await watch_now_button(
                         seerr, t.media_type, t.tmdb_id)
-            if await deliver(
+            if not await deliver(
                     app, chat_id, DIGEST_INTRO,
                     lambda first: _build(mine, cap, slot, watch,
                                          intro if first else None)):
-                sent += 1
+                continue
+            sent += 1
         except Exception:
             logger.exception("Digest to telegram_id=%d failed", chat_id)
         await asyncio.sleep(0.04)
@@ -404,7 +405,8 @@ async def run_slots_if_due(app, now: datetime, marks: dict, send,
                            name: str) -> int:
     """Send each slot that is due and return how many DMs went out. A slot is
     due when `now` is inside its hour (on its day for Weekly and Monthly) and
-    its sent mark (from `marks`, by slot) is not from this hour. It covers
+    its sent mark (from `marks`, by slot) is not from this hour (an older
+    version's date-only mark counts for the whole day). It covers
     from its previous send (or its natural length on a first run) to `now`,
     the mark is set to `now` before any DM goes out, and `send(app, slot,
     start, end)` does the sending. A slot whose switch is off is skipped; the

@@ -1,6 +1,6 @@
 """Tests for Account, Notifications: the menu, the one Subscriptions list with
 its Automatic subscriptions switch, and the Digest page with its frequency
-ticks (#130, #132, #134)."""
+ticks, and the Coming soon page (#130, #132, #134, #135)."""
 from __future__ import annotations
 
 import re

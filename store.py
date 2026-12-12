@@ -732,8 +732,8 @@ class UserStore:
                 )
                 """
             )
-            # Per-user notice preferences: the Digest frequency ticks (Weekly
-            # on, Daily and Monthly off), the automatic-follow switch (default
+            # Per-user notice preferences: the Digest and Coming soon frequency
+            # ticks (Weekly on, Daily and Monthly off), the automatic-follow switch (default
             # on) and `digest`, the old Digest opt-in that nothing reads
             # now. No row = the defaults.
             c.execute(
@@ -1967,8 +1967,8 @@ class UserStore:
         await self._run(_do)
 
     async def get_title_cap(self, telegram_id: int) -> int:
-        """How many titles one Digest message lists for the user: 5, 10 or
-        20, and 10 when they never chose (or no row)."""
+        """How many titles one Digest or Coming soon message lists for the
+        user: 5, 10 or 20, and 10 when they never chose (or no row)."""
         def _do() -> int:
             with self._conn() as c:
                 row = c.execute("SELECT title_cap FROM user_prefs "

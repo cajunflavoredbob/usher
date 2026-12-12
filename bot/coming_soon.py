@@ -2,8 +2,9 @@
 
 It lists the titles Requested on this server that are not on it yet, each
 with Subscribe. For each Linked user who ticked a slot (Coming soon keeps its
-own ticks, apart from the Digest's), the job reads every Request made from the
-slot's previous send up to now, keeps a Request that is still pending or
+own ticks, apart from the Digest's), the job reads the Requests made from the
+slot's previous send up to now (at most the newest 2000, REQUESTS_PAGES_MAX
+pages of REQUESTS_PAGE in that span), keeps a Request that is still pending or
 approved, and keeps its title only while the title is not available, partly
 available, deleted or blocklisted, so a new season of a show already partly on
 the server is never listed (a title the request service cannot be asked about
@@ -30,7 +31,7 @@ from telegram.ext import ContextTypes
 
 from bot.callback_prefixes import DIGEST_INFO
 from bot.digest import (REQUESTS_PAGE, REQUESTS_PAGES_MAX, SLOTS, Title,
-                        _intro_lines, _label, _left_out, deliver,
+                        intro_lines, label, titles_left_out, deliver,
                         run_slots_if_due)
 from bot.follows import subscribe_button
 from bot.intro import intro_text, settings_button
@@ -85,6 +86,8 @@ async def _requests_between(seerr, start: datetime,
             for item in items:
                 when = _created(item.created_at)
                 if when is None:
+                    logger.debug("Coming soon skipped a Request with an "
+                                 "unreadable date (%r)", item.created_at)
                     continue
                 oldest = when if oldest is None else min(oldest, when)
                 if (start <= when < end and item.status in _LIVE_REQUESTS
@@ -94,9 +97,16 @@ async def _requests_between(seerr, start: datetime,
             if (not items or skip >= total
                     or (oldest is not None and oldest < start)):
                 break
+        else:
+            logger.warning(
+                "Coming soon read %d Requests and hit the page cap before "
+                "reaching the period start; older Requests in the period "
+                "were not read", skip)
     except Exception:
-        logger.warning("Coming soon Requests lookup failed after %d read",
-                       skip, exc_info=True)
+        logger.warning(
+            "Coming soon Requests lookup failed after %d read: this "
+            "period's Coming soon is skipped because the Requests could "
+            "not be read", skip, exc_info=True)
     return out
 
 
@@ -140,7 +150,7 @@ def _build(titles: list[Title], cap: int, slot: str,
         lines.append(f"{emoji} {html.escape(t.title)}")
         keyboard.append([
             InlineKeyboardButton(
-                _label("ℹ️", t.title),
+                label("ℹ️", t.title),
                 callback_data=f"{DIGEST_INFO}:{t.media_type}:{t.tmdb_id}"),
             subscribe_button(t.media_type, t.tmdb_id, False)])
     if extra:
@@ -166,18 +176,19 @@ async def send_coming_soon(app, slot: str, start: datetime,
         return 0
     cfg = app.bot_data["settings_store"].settings
     intro = intro_text("This is your Coming soon", _INTRO_WHAT,
-                       _intro_lines(cfg, zone_of(app.bot_data)))
+                       intro_lines(cfg, zone_of(app.bot_data)))
     sent = 0
     for chat_id in users:
         try:
-            left_out = await _left_out(app, chat_id)
+            left_out = await titles_left_out(app, chat_id)
             mine = [t for t in titles if t.key not in left_out]
             cap = await store.get_title_cap(chat_id)
-            if await deliver(
+            if not await deliver(
                     app, chat_id, COMING_SOON_INTRO,
                     lambda first: _build(mine, cap, slot,
                                          intro if first else None)):
-                sent += 1
+                continue
+            sent += 1
         except Exception:
             logger.exception("Coming soon to telegram_id=%d failed", chat_id)
         await asyncio.sleep(0.04)
