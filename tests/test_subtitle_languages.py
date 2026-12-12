@@ -154,7 +154,7 @@ async def test_a_database_without_the_table_upgrades_and_keeps_its_rows(
         c.execute("INSERT INTO user_prefs (telegram_id, digest) VALUES (7, 1)")
         c.execute("PRAGMA user_version = 6")
     store = UserStore(tmp_db_path, crypto=fresh_token_crypto)
-    assert (await store.get_prefs(7))["digest"] is True
+    assert (await store.get_prefs(7))["digest_weekly"] is True
     await _link(store, 7)
     await store.add_subtitle_language(7, "en")
     assert await store.list_subtitle_languages(7) == ["en"]

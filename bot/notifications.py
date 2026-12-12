@@ -2,18 +2,19 @@
 
 The menu lists Subscriptions and Digest, and shows only what this server has
 on. The Subscriptions page is the merged list in bot.subscriptions plus the
-Automatic subscriptions switch kept here. The Digest page is one per-user
-on/off switch until #132 replaces it. Coming soon gets its entry when #135
-builds the page."""
+Automatic subscriptions switch kept here. The Digest page has one tick for
+each frequency the Admin has on, each with its schedule in plain words. Coming
+soon gets its entry when #135 builds the page."""
 from __future__ import annotations
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from bot.callback_prefixes import NOTICE_TOGGLE, NOTIFY_DIGEST, NOTIFY_SUBS
-from bot.digest import is_linked
+from bot.digest import SLOTS, is_linked, schedule_line, slot_on
 from bot.hub import HubView, back_button, end_markup, register_hub, show_hub
-from bot.shared import edit_or_send, follow_pings_off, record_btn, subscription_dms_off
+from bot.shared import (edit_or_send, follow_pings_off, record_btn,
+                        subscription_dms_off, zone_of)
 
 NOTIFICATIONS_HUB = "notifications"
 
@@ -25,8 +26,10 @@ def subscriptions_live(bot_data) -> bool:
 
 
 def digest_live(bot_data) -> bool:
+    """True while the Digest switch is on and the Admin offers at least one
+    frequency."""
     cfg = bot_data["settings_store"].settings
-    return bool(cfg.digest_enabled)
+    return bool(cfg.digest_enabled) and any(slot_on(cfg, s) for s in SLOTS)
 
 
 def auto_subscribe_live(bot_data) -> bool:
@@ -76,16 +79,21 @@ async def account_notices(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
 
 
 async def _show_digest_page(update, ctx) -> None:
-    """The Digest page: one per-user on/off switch and the back button."""
+    """The Digest page: a tick for each frequency the Admin has on, with its
+    schedule in plain words, and the back button."""
     uid = update.effective_user.id
     prefs = await ctx.bot_data["store"].get_prefs(uid)
-    state = "on" if prefs["digest"] else "off"
-    text = ("📰 <b>Digest</b>\n\nA daily message listing what was added to "
-            "the server the day before.")
-    markup = InlineKeyboardMarkup([
-        [InlineKeyboardButton(f"📰 Daily digest: {state}",
-                              callback_data=f"{NOTICE_TOGGLE}:digest")],
-        [back_button(NOTIFICATIONS_HUB)]])
+    cfg = ctx.bot_data["settings_store"].settings
+    zone = zone_of(ctx.bot_data)
+    text = ("📰 <b>Digest</b>\n\nA message listing the new movies and shows "
+            "added to the server since your last one. Tick how often you "
+            "want it.")
+    rows = [[InlineKeyboardButton(
+        f"{'✅' if prefs[f'digest_{slot}'] else '⬜'} "
+        f"{schedule_line(cfg, slot, zone)}",
+        callback_data=f"{NOTICE_TOGGLE}:digest_{slot}")]
+        for slot in SLOTS if slot_on(cfg, slot)]
+    markup = InlineKeyboardMarkup(rows + [[back_button(NOTIFICATIONS_HUB)]])
     sent = await edit_or_send(update.callback_query, text, reply_markup=markup,
                               parse_mode="HTML")
     record_btn(ctx.application, uid, sent)
@@ -103,28 +111,34 @@ async def notify_digest(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def notice_toggle(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """A switch tap: ntg:auto (Automatic subscriptions) or ntg:digest (the
-    Digest switch, an old Notices card's too). An unlinked user, an unknown
-    switch, or a Digest the server has off opens the menu and changes
-    nothing. Otherwise the switch flips and its page is redrawn: the
-    Subscriptions page, or the Digest page. Without a watch stats connection
-    the Automatic subscriptions tap flips nothing and redraws the
-    Subscriptions page."""
+    """A switch tap: ntg:auto (Automatic subscriptions), ntg:digest_daily,
+    ntg:digest_weekly or ntg:digest_monthly (a Digest frequency tick), or
+    ntg:digest (an old Notices card's Digest switch, which only opens the
+    Digest page). An unlinked user, an unknown switch, or a Digest the server
+    has off opens the menu and changes nothing. A tick for a frequency the
+    Admin has off changes nothing and redraws the Digest page. Otherwise the
+    switch flips and its page is redrawn: the Subscriptions page, or the
+    Digest page. Without a watch stats connection the Automatic
+    subscriptions tap flips nothing and redraws the Subscriptions page."""
     from bot.subscriptions import render_subscriptions_again
     q = update.callback_query
     await q.answer()
     uid = update.effective_user.id
     name = q.data.split(":", 1)[1]
-    if (name not in ("auto", "digest") or not await is_linked(ctx, uid)
-            or (name == "digest" and not digest_live(ctx.bot_data))):
+    ticks = {f"digest_{slot}": slot for slot in SLOTS}
+    if (name not in ("auto", "digest", *ticks) or not await is_linked(ctx, uid)
+            or (name != "auto" and not digest_live(ctx.bot_data))):
         await show_hub(update, ctx, NOTIFICATIONS_HUB)
         return
     store = ctx.bot_data["store"]
-    pref = "digest" if name == "digest" else "auto_follow"
-    if name == "digest" or auto_subscribe_live(ctx.bot_data):
-        prefs = await store.get_prefs(uid)
-        await store.set_pref(uid, pref, not prefs[pref])
-    if name == "digest":
-        await _show_digest_page(update, ctx)
-    else:
+    if name == "auto":
+        if auto_subscribe_live(ctx.bot_data):
+            prefs = await store.get_prefs(uid)
+            await store.set_pref(uid, "auto_follow", not prefs["auto_follow"])
         await render_subscriptions_again(update, ctx)
+        return
+    cfg = ctx.bot_data["settings_store"].settings
+    if name in ticks and slot_on(cfg, ticks[name]):
+        prefs = await store.get_prefs(uid)
+        await store.set_pref(uid, name, not prefs[name])
+    await _show_digest_page(update, ctx)

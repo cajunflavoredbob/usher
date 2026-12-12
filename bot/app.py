@@ -719,7 +719,7 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(CallbackQueryHandler(account_notices,
                                          pattern=fr"^{ACCOUNT_NOTICES}$"))
     app.add_handler(CallbackQueryHandler(
-        notice_toggle, pattern=fr"^{NOTICE_TOGGLE}:(digest|auto)$"))
+        notice_toggle, pattern=fr"^{NOTICE_TOGGLE}:(digest|digest_daily|digest_weekly|digest_monthly|auto)$"))
     # The Notifications menu's Subscriptions button, and the old Requests Hub
     # Subscriptions and Follows buttons (still in old chats): one page.
     app.add_handler(CallbackQueryHandler(

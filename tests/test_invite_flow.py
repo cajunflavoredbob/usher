@@ -755,7 +755,7 @@ async def test_removing_a_share_unlinks_its_holder_and_keeps_follows(fresh_store
     await _linked(fresh_store, 5, "Friend")
     await _linked(fresh_store, 6, "other")
     await fresh_store.add_follow(5, 1396, 0, "Show")
-    await fresh_store.set_pref(5, "digest", True)
+    await fresh_store.set_pref(5, "digest_weekly", True)
     share = PlexShare(id=71, email="friend@example.com", username="friend",
                       accepted=True, all_libraries=True)
     await remove_share_and_forget(fresh_store, _plex_with_share(share),
@@ -763,7 +763,7 @@ async def test_removing_a_share_unlinks_its_holder_and_keeps_follows(fresh_store
     assert await fresh_store.get(5) is None
     assert await fresh_store.get(6) is not None
     assert await fresh_store.list_followers(1396) == []
-    assert await fresh_store.list_digest_users() == []
+    assert await fresh_store.list_digest_users("weekly") == [6]
     assert len(await fresh_store.list_follows(5)) == 1  # row kept for a re-link
 
 

@@ -1623,7 +1623,7 @@ def _form_messages(c: _Ctx) -> str:
   <div class="note">The Digest hour, the days in Coming this week, the dates on older Tickets and Requests, and the times shown on this panel use this zone. A change applies right away.</div>
 
   <h2>Digest and Coming soon</h2>
-  <div class="note">The Digest lists what was added to the server and goes to the Linked Users who ticked it, at the Daily hour while the Digest and Daily switches are on; Weekly and Monthly and Coming soon do not send yet. Nothing new sends nothing.</div>
+  <div class="note">The Digest lists what was added to the server and goes to the Linked Users who ticked it, on each slot's own schedule while the Digest and that slot's switch are on. Coming soon does not send yet. A period with nothing new sends nothing.</div>
   <label class="inline-check"><input type="checkbox" name="digest_enabled"{v.checked("digest_enabled")}> Send the Digest</label>
   <label class="inline-check"><input type="checkbox" name="coming_soon_enabled"{v.checked("coming_soon_enabled")}> Send Coming soon</label>
   <div class="note">Hours are 0 to 23, in the time zone above.</div>

@@ -1,21 +1,26 @@
-"""The daily Digest ("New on the server").
+"""The Digest ("New on the server"), sent on the Admin's Daily, Weekly and
+Monthly slots.
 
-A job wakes every few minutes; in the Daily hour the Admin chose (in the Admin's
-time zone) it sends each opted-in Linked user the previous day's rows
-from the new_content table (the same table the Follow pings read, filled by
-bot.new_content), grouped as movies, then shows with their new episode
-count. A day with nothing new sends nothing, and the Digest or Daily switch off sends
-nothing. The day is marked sent before the DMs go out, so a restart inside
-the hour never sends it twice (a crash mid-way can drop the rest of that
-day's DMs rather than repeat them). What is marked is the end of the window
-the Digest covered, so no hours are sent twice. Changing the hour skips
-none. Changing the zone skips none unless the new zone's day starts more
-than a day after the last window ended. Older marks are read in the current
-zone, which can be off by hours.
+A job wakes every few minutes. In a slot's hour (in the Admin's time zone,
+on its day for Weekly and Monthly) it sends each Linked user who ticked that
+slot the rows from the new_content table (the same table the Follow pings
+read, filled by bot.new_content) since the slot's previous send, grouped as
+movies, then shows with their new episode count. A slot's first send covers
+its natural length: 1 day, 7 days, or one calendar month back from now. A
+period with nothing new sends nothing, and a slot sends nothing while the
+Digest switch or its own switch is off. Each slot keeps its own sent mark, set
+to the send time before the DMs go out, so a restart inside the hour never
+sends a slot twice (a crash mid-way can drop the rest of that send's DMs
+rather than repeat them). The next period starts at that mark, so no hours
+are sent twice and none are skipped, whatever the Admin changes in between.
+The Daily mark of an older version (a date, a UTC time, or "covered " and a
+UTC time) is read as the end of what that Digest covered, in the current zone,
+which can be off by hours; one at today's local midnight counts as today's send.
 """
 from __future__ import annotations
 
 import asyncio
+import calendar
 import html
 import logging
 from datetime import date, datetime, timedelta, timezone
@@ -29,25 +34,119 @@ from bot.media_card import send_detail_card
 from bot.shared import NOT_LINKED_MSG, watch_now_button, zone_of
 from const import db_time, parse_db_time
 from local_time import now_local
+from settings import monthly_send_day
 
 logger = logging.getLogger("usher")
 
 DIGEST_INTERVAL_S = 10 * 60
 DIGEST_FIRST_DELAY_S = 120
+# The Daily slot keeps the mark name earlier versions used.
 DIGEST_SENT_MARK = "digest_sent"
-# The mark is COVERED_PREFIX plus the UTC end of the window the last Digest
-# covered. An older mark is a bare date (or a bare UTC time) of a send.
+SLOTS = ("daily", "weekly", "monthly")
+SLOT_MARKS = {"daily": DIGEST_SENT_MARK, "weekly": "digest_sent_weekly",
+              "monthly": "digest_sent_monthly"}
+# An older Daily mark is COVERED_PREFIX plus a UTC time, a bare UTC time, or a
+# bare date.
 COVERED_PREFIX = "covered "
 # Entries listed (and given a button) in one Digest; the rest are counted.
 DIGEST_ENTRIES_MAX = 30
 
+_WEEKDAYS = ("Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays",
+             "Saturdays", "Sundays")
+_MONTHLY_WORDS = {"start": "the 1st", "middle": "the 15th",
+                  "end": "the last day of the month"}
 
-def _day_window(now: datetime) -> tuple[str, str]:
-    """The previous local calendar day (in `now`'s zone, the system's when
-    `now` is naive) as UTC database times [start, end)."""
-    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    start = today - timedelta(days=1)
-    return db_time(start), db_time(today)
+
+def slot_on(cfg, slot: str) -> bool:
+    """Whether the Admin offers `slot`: its own switch is on."""
+    return bool(getattr(cfg, f"{slot}_on"))
+
+
+def hour_text(hour: int) -> str:
+    """6 as "6:00 AM", 18 as "6:00 PM"."""
+    return f"{hour % 12 or 12}:00 {'AM' if hour < 12 else 'PM'}"
+
+
+def schedule_line(cfg, slot: str, zone=None) -> str:
+    """A slot's schedule in plain words, in the server's local time with the
+    zone's short name, such as "Weekly: Sundays at 6:00 PM CST"."""
+    name = now_local(zone).tzname() or "UTC"
+    if slot == "daily":
+        when, hour = "every day", cfg.daily_hour
+    elif slot == "weekly":
+        when, hour = _WEEKDAYS[cfg.weekly_day], cfg.weekly_hour
+    else:
+        when, hour = _MONTHLY_WORDS[cfg.monthly_when], cfg.monthly_hour
+    return f"{slot.capitalize()}: {when} at {hour_text(hour)} {name}"
+
+
+def _is_due(cfg, slot: str, now: datetime) -> bool:
+    """Whether `now` is inside the slot's send hour (on its day for Weekly
+    and Monthly)."""
+    if slot == "daily":
+        return now.hour == cfg.daily_hour
+    if slot == "weekly":
+        return now.weekday() == cfg.weekly_day and now.hour == cfg.weekly_hour
+    return (now.hour == cfg.monthly_hour
+            and now.day == monthly_send_day(cfg.monthly_when, now.year,
+                                            now.month))
+
+
+def _natural_start(slot: str, now: datetime) -> datetime:
+    """Where a slot's first period starts: 1 day or 7 days back, or the same
+    day and time one calendar month back (the month's last day when it is
+    shorter)."""
+    if slot == "daily":
+        return now - timedelta(days=1)
+    if slot == "weekly":
+        return now - timedelta(days=7)
+    year, month = (now.year, now.month - 1) if now.month > 1 else (now.year - 1, 12)
+    day = min(now.day, calendar.monthrange(year, month)[1])
+    return now.replace(year=year, month=month, day=day)
+
+
+def _mark_date(mark: str) -> Optional[date]:
+    """The date an older version's bare-date mark holds, or None."""
+    try:
+        return date.fromisoformat(mark)
+    except ValueError:
+        return None
+
+
+def _sent_end(mark: Optional[str], now: datetime) -> Optional[datetime]:
+    """The UTC time a mark says the slot's last period ended, or None when
+    there is no usable mark. An older Daily mark (a date, or the UTC time of a
+    send) says the Digest went out that day in `now`'s zone, so that day's
+    start is the end."""
+    if not mark:
+        return None
+    if mark.startswith(COVERED_PREFIX):
+        try:
+            return parse_db_time(mark[len(COVERED_PREFIX):])
+        except ValueError:
+            return None
+    try:
+        return parse_db_time(mark)
+    except ValueError:
+        day = _mark_date(mark)
+    if day is None:
+        return None
+    midnight = now.replace(year=day.year, month=day.month, day=day.day,
+                           hour=0, minute=0, second=0, microsecond=0)
+    return midnight.astimezone(timezone.utc)
+
+
+def _sent_this_hour(sent: Optional[datetime], now: datetime) -> bool:
+    """Whether the mark falls in the same local hour as `now`, or is today's
+    local midnight (what an older version's Daily mark holds after sending
+    today), so a restart inside the send hour does not send again."""
+    if sent is None:
+        return False
+    local = sent.astimezone(now.tzinfo)
+    if local.date() != now.date():
+        return False
+    return local.hour == now.hour or (local.hour, local.minute,
+                                      local.second) == (0, 0, 0)
 
 
 def _group(rows: list[tuple]) -> tuple[list[tuple], list[tuple]]:
@@ -69,7 +168,7 @@ def _label(prefix: str, title: str) -> str:
     return f"{prefix} {title}"
 
 
-async def _build(seerr, rows: list[tuple]
+async def _build(seerr, rows: list[tuple], slot: str
                  ) -> Optional[tuple[str, InlineKeyboardMarkup]]:
     movies, shows = _group(rows)
     entries = ([("movie", i, t, None) for i, t in movies]
@@ -77,7 +176,7 @@ async def _build(seerr, rows: list[tuple]
     if not entries:
         return None
     shown, extra = entries[:DIGEST_ENTRIES_MAX], entries[DIGEST_ENTRIES_MAX:]
-    lines = ["🆕 <b>New on the server</b> yesterday"]
+    lines = [f"🆕 <b>New on the server</b>\n{slot.capitalize()} Digest"]
     section = None
     keyboard = []
     for media_type, tmdb_id, title, count in shown:
@@ -103,23 +202,18 @@ async def _build(seerr, rows: list[tuple]
     return "\n".join(lines), InlineKeyboardMarkup(keyboard)
 
 
-async def send_digest(app, now: Optional[datetime] = None,
-                      covered_until: Optional[datetime] = None) -> int:
-    """Send the previous day's Digest to every opted-in Linked user, from
-    `covered_until` (an aware time) when that is later than the day's start.
-    Returns how many DMs went out; an empty day sends nothing."""
-    now = now or now_local(zone_of(app.bot_data))
+async def send_digest(app, slot: str, start: datetime, end: datetime) -> int:
+    """Send the Digest of what was added in [start, end) to every Linked
+    user who ticked `slot`. Returns how many DMs went out; an empty period
+    sends nothing."""
     store = app.bot_data["store"]
-    start, end = _day_window(now)
-    if covered_until is not None:
-        start = max(start, db_time(covered_until))
-    rows = await store.list_new_content_between(start, end)
+    rows = await store.list_new_content_between(db_time(start), db_time(end))
     if not rows:
         return 0
-    users = await store.list_digest_users()
+    users = await store.list_digest_users(slot)
     if not users:
         return 0
-    built = await _build(app.bot_data.get("seerr"), rows)
+    built = await _build(app.bot_data.get("seerr"), rows, slot)
     if built is None:
         return 0
     text, markup = built
@@ -136,49 +230,32 @@ async def send_digest(app, now: Optional[datetime] = None,
     return sent
 
 
-def _covered_end(mark: Optional[str], now: datetime) -> Optional[datetime]:
-    """The UTC end of what the mark says was covered, or None when there is no
-    usable mark. An older mark (a date, or the UTC time of a send) says the
-    Digest went out that day in `now`'s zone, so that day's start is the end."""
-    if not mark:
-        return None
-    if mark.startswith(COVERED_PREFIX):
-        try:
-            return parse_db_time(mark[len(COVERED_PREFIX):])
-        except ValueError:
-            return None
-    try:
-        day = parse_db_time(mark).astimezone(now.tzinfo).date()
-    except ValueError:
-        try:
-            day = date.fromisoformat(mark)
-        except ValueError:
-            return None
-    midnight = now.replace(year=day.year, month=day.month, day=day.day,
-                           hour=0, minute=0, second=0, microsecond=0)
-    return midnight.astimezone(timezone.utc)
-
-
 async def run_digest_if_due(app, now: Optional[datetime] = None) -> int:
-    """Send the Digest when the Digest and Daily switches are on, `now` is inside the Daily
-    hour and the day just ended reaches past what the last Digest covered. It
-    covers from the later of that day's start and the end of the last
-    Digest's window, so no hours are sent twice and changing the hour skips
-    none (a zone change can skip hours only when the new zone's day starts
-    more than a day after the last window ended)."""
+    """Send each Digest slot that is due and return how many DMs went out.
+    A slot is due when the Digest switch and the slot's switch are on, `now`
+    is inside its hour (on its day for Weekly and Monthly), and its sent mark
+    is not from this hour. It covers from its previous send (or its natural
+    length on a first run) to `now`, and the mark is set to `now` before any
+    DM goes out."""
     now = now or now_local(zone_of(app.bot_data))
     cfg = app.bot_data["settings_store"].settings
-    if not (cfg.digest_enabled and cfg.daily_on):
-        return 0
-    if now.hour != cfg.daily_hour:
+    if not cfg.digest_enabled:
         return 0
     store = app.bot_data["store"]
-    _start, end = _day_window(now)
-    covered = _covered_end(await store.get_poller_mark(DIGEST_SENT_MARK), now)
-    if covered is not None and end <= db_time(covered):
-        return 0
-    await store.set_poller_mark(DIGEST_SENT_MARK, COVERED_PREFIX + end)
-    return await send_digest(app, now, covered)
+    total = 0
+    for slot in SLOTS:
+        if not slot_on(cfg, slot) or not _is_due(cfg, slot, now):
+            continue
+        sent_end = _sent_end(await store.get_poller_mark(SLOT_MARKS[slot]), now)
+        if _sent_this_hour(sent_end, now):
+            continue
+        await store.set_poller_mark(SLOT_MARKS[slot], db_time(now))
+        start = sent_end or _natural_start(slot, now)
+        try:
+            total += await send_digest(app, slot, start, now)
+        except Exception:
+            logger.exception("Digest %s failed", slot)
+    return total
 
 
 async def digest_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:

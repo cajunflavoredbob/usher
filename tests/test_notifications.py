@@ -1,6 +1,6 @@
 """Tests for Account, Notifications: the menu, the one Subscriptions list with
-its Automatic subscriptions switch, and the Digest page with its per-user
-switch (#130)."""
+its Automatic subscriptions switch, and the Digest page with its frequency
+ticks (#130, #132)."""
 from __future__ import annotations
 
 import re
@@ -355,55 +355,120 @@ def test_every_route_to_the_subscriptions_page_is_one_registration():
 
 # --- the Digest page ---------------------------------------------------------
 
-DIGEST_ON = ("📰 Daily digest: on", f"{NOTICE_TOGGLE}:digest")
-DIGEST_OFF = ("📰 Daily digest: off", f"{NOTICE_TOGGLE}:digest")
+DAILY = f"{NOTICE_TOGGLE}:digest_daily"
+WEEKLY = f"{NOTICE_TOGGLE}:digest_weekly"
+MONTHLY = f"{NOTICE_TOGGLE}:digest_monthly"
 
 
-async def test_digest_page_shows_the_switch_off_by_default_with_back_to_menu(
+def _utc_ctx(store, **kwargs):
+    ctx = _ctx(store, **kwargs)
+    ctx.bot_data["settings_store"].settings.time_zone = "UTC"
+    return ctx
+
+
+async def test_digest_page_shows_each_offered_frequency_with_its_schedule(
         fresh_store):
     await _link(fresh_store)
     upd = make_update(callback_data=NOTIFY_DIGEST, user_id=USER)
-    await notify_digest(upd, _ctx(fresh_store))
+    await notify_digest(upd, _utc_ctx(fresh_store))
     edit = upd.callback_query.edits[-1]
     assert "<b>Digest</b>" in edit["text"]
     assert "coming soon" not in edit["text"].lower()
-    assert _flat(edit["reply_markup"]) == [DIGEST_OFF, BACK_TO_MENU]
+    assert _flat(edit["reply_markup"]) == [
+        ("⬜ Daily: every day at 6:00 PM UTC", DAILY),
+        ("✅ Weekly: Sundays at 6:00 PM UTC", WEEKLY),
+        ("⬜ Monthly: the 1st at 6:00 PM UTC", MONTHLY),
+        BACK_TO_MENU]
 
 
-async def test_the_digest_switch_flips_and_the_page_shows_the_new_state(fresh_store):
-    await _link(fresh_store)
-    ctx = _ctx(fresh_store)
-    for want, shown in ((True, DIGEST_ON), (False, DIGEST_OFF)):
-        upd = make_update(callback_data=f"{NOTICE_TOGGLE}:digest", user_id=USER)
-        await notice_toggle(upd, ctx)
-        assert (await fresh_store.get_prefs(USER))["digest"] is want
-        edit = upd.callback_query.edits[-1]
-        assert "<b>Digest</b>" in edit["text"]
-        assert _flat(edit["reply_markup"]) == [shown, BACK_TO_MENU]
-
-
-async def test_the_digest_switch_works_without_a_watch_stats_connection(fresh_store):
-    await _link(fresh_store)
-    upd = make_update(callback_data=f"{NOTICE_TOGGLE}:digest", user_id=USER)
-    await notice_toggle(upd, _ctx(fresh_store, watch_stats=False))
-    assert (await fresh_store.get_prefs(USER))["digest"] is True
-
-
-async def test_a_digest_the_server_has_off_opens_the_menu_and_changes_nothing(
+async def test_digest_page_shows_only_the_frequencies_the_admin_has_on(
         fresh_store):
     await _link(fresh_store)
-    ctx = _ctx(fresh_store, digest=False)
+    ctx = _utc_ctx(fresh_store)
+    cfg = ctx.bot_data["settings_store"].settings
+    cfg.daily_on, cfg.monthly_on = False, False
+    upd = make_update(callback_data=NOTIFY_DIGEST, user_id=USER)
+    await notify_digest(upd, ctx)
+    assert _flat(upd.callback_query.edits[-1]["reply_markup"]) == [
+        ("✅ Weekly: Sundays at 6:00 PM UTC", WEEKLY), BACK_TO_MENU]
+
+
+async def test_a_tick_flips_and_the_page_shows_the_new_state(fresh_store):
+    await _link(fresh_store)
+    ctx = _utc_ctx(fresh_store)
+    for want, mark in ((True, "✅"), (False, "⬜")):
+        upd = make_update(callback_data=DAILY, user_id=USER)
+        await notice_toggle(upd, ctx)
+        assert (await fresh_store.get_prefs(USER))["digest_daily"] is want
+        edit = upd.callback_query.edits[-1]
+        assert "<b>Digest</b>" in edit["text"]
+        assert _flat(edit["reply_markup"])[0] == (
+            f"{mark} Daily: every day at 6:00 PM UTC", DAILY)
+    assert (await fresh_store.get_prefs(USER))["digest_weekly"] is True
+
+
+async def test_each_frequency_ticks_on_its_own(fresh_store):
+    await _link(fresh_store)
+    ctx = _utc_ctx(fresh_store)
+    await notice_toggle(make_update(callback_data=WEEKLY, user_id=USER), ctx)
+    await notice_toggle(make_update(callback_data=MONTHLY, user_id=USER), ctx)
+    prefs = await fresh_store.get_prefs(USER)
+    assert (prefs["digest_daily"], prefs["digest_weekly"],
+            prefs["digest_monthly"]) == (False, False, True)
+
+
+async def test_a_tick_works_without_a_watch_stats_connection(fresh_store):
+    await _link(fresh_store)
+    await notice_toggle(make_update(callback_data=DAILY, user_id=USER),
+                             _ctx(fresh_store, watch_stats=False))
+    assert (await fresh_store.get_prefs(USER))["digest_daily"] is True
+
+
+async def test_a_tick_for_a_frequency_the_admin_has_off_changes_nothing(
+        fresh_store):
+    await _link(fresh_store)
+    ctx = _utc_ctx(fresh_store)
+    ctx.bot_data["settings_store"].settings.daily_on = False
+    upd = make_update(callback_data=DAILY, user_id=USER)
+    await notice_toggle(upd, ctx)
+    assert (await fresh_store.get_prefs(USER))["digest_daily"] is False
+    assert all(c != DAILY
+               for _, c in _flat(upd.callback_query.edits[-1]["reply_markup"]))
+
+
+async def test_an_old_digest_switch_card_opens_the_page_and_changes_nothing(
+        fresh_store):
+    await _link(fresh_store)
+    before = await fresh_store.get_prefs(USER)
+    upd = make_update(callback_data=f"{NOTICE_TOGGLE}:digest", user_id=USER)
+    await notice_toggle(upd, _utc_ctx(fresh_store))
+    assert await fresh_store.get_prefs(USER) == before
+    assert "<b>Digest</b>" in upd.callback_query.edits[-1]["text"]
+
+
+@pytest.mark.parametrize("off", ["digest_enabled", "all_slots"])
+async def test_a_digest_the_server_has_off_opens_the_menu_and_changes_nothing(
+        fresh_store, off):
+    await _link(fresh_store)
+    ctx = _ctx(fresh_store)
+    cfg = ctx.bot_data["settings_store"].settings
+    if off == "digest_enabled":
+        cfg.digest_enabled = False
+    else:
+        cfg.daily_on = cfg.weekly_on = cfg.monthly_on = False
     for handler, data in ((notify_digest, NOTIFY_DIGEST),
-                          (notice_toggle, f"{NOTICE_TOGGLE}:digest")):
+                          (notice_toggle, WEEKLY)):
         upd = make_update(callback_data=data, user_id=USER)
         await handler(upd, ctx)
         assert upd.callback_query.edits[-1]["text"].startswith(
             "🔔 <b>Notifications</b>")
-    assert (await fresh_store.get_prefs(USER))["digest"] is False
+    assert (await fresh_store.get_prefs(USER))["digest_weekly"] is True
+    _, buttons = await _open_menu(ctx)
+    assert NOTIFY_DIGEST not in [c for _, c in buttons]
 
 
-async def test_an_unlinked_user_cannot_flip_the_digest_switch(fresh_store):
-    upd = make_update(callback_data=f"{NOTICE_TOGGLE}:digest", user_id=5)
+async def test_an_unlinked_user_cannot_flip_a_tick(fresh_store):
+    upd = make_update(callback_data=DAILY, user_id=5)
     await notice_toggle(upd, _ctx(fresh_store))
-    assert (await fresh_store.get_prefs(5))["digest"] is False
+    assert (await fresh_store.get_prefs(5))["digest_daily"] is False
     assert upd.callback_query.edits[-1]["text"] == "Link your Plex account first."
