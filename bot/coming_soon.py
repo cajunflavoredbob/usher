@@ -104,9 +104,9 @@ async def _requests_between(seerr, start: datetime,
                 "were not read", skip)
     except Exception:
         logger.warning(
-            "Coming soon Requests lookup failed after %d read: this "
-            "period's Coming soon is skipped because the Requests could "
-            "not be read", skip, exc_info=True)
+            "Coming soon Requests lookup failed after %d read: the "
+            "Requests read before the failure are used, so none are "
+            "listed when it is 0", skip, exc_info=True)
     return out
 
 

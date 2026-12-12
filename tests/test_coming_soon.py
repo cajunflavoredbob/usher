@@ -922,14 +922,14 @@ async def test_hitting_the_page_cap_before_the_period_start_is_logged(
                for r in caplog.records)
 
 
-async def test_a_failed_requests_read_says_the_period_is_skipped(
+async def test_a_failed_first_requests_read_logs_a_warning_and_sends_nothing(
         fresh_store, caplog):
     world = await _one_movie_world(fresh_store)
     ctx = _ctx(fresh_store, world)
     ctx.bot_data["seerr"].list_requests = AsyncMock(side_effect=OSError("x"))
     with caplog.at_level("WARNING", logger="usher"):
         assert await run_coming_soon_if_due(ctx.application, NOW) == 0
-    assert any("period's Coming soon is skipped" in r.getMessage()
+    assert any("Requests lookup failed after 0 read" in r.getMessage()
                for r in caplog.records)
 
 
