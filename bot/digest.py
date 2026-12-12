@@ -10,7 +10,7 @@ when its earliest row ever falls in the period and every episode file Sonarr
 holds for it was added no more than IMPORT_GRACE before that row and before the
 period ends, so new episodes or a new season of a show already on the server
 are never listed (a show Sonarr cannot be asked about is left out). Each
-user's message leaves out the titles they Subscribe to (a movie already pinged
+user's message leaves out the titles they Subscribe to (a title already pinged
 on arrival too) or Requested themselves, ranks the rest by TMDb popularity
 (highest first, ties by title), lists up to the user's titles per message and
 counts the rest as "and N more". A slot's first send covers
@@ -222,8 +222,9 @@ async def _popularity(seerr, media_type: str, tmdb_id: int) -> float:
 async def _new_titles(app, rows: list[tuple], start: datetime,
                       end: datetime) -> list[Title]:
     """The period's new titles, most popular first, ties by title: each
-    movie with a first import in the rows, and each show with episode rows
-    whose every episode file was added in the period."""
+    movie with a first import in the rows, and each show whose earliest row
+    ever falls in the period and whose every episode file was added no more
+    than IMPORT_GRACE before that row and before the period ends."""
     sonarr = app.bot_data.get("sonarr")
     seerr = app.bot_data.get("seerr")
     store = app.bot_data["store"]

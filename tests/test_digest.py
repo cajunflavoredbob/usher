@@ -232,7 +232,7 @@ async def test_a_file_counts_up_to_ten_minutes_before_the_first_row(
     assert ("Breaking Bad" in _sends(ctx)[0].kwargs["text"]) is counts
 
 
-async def test_a_show_keeps_the_first_real_tvdb_id_among_its_rows(fresh_store):
+async def test_a_show_takes_its_tvdb_id_from_a_row_that_has_one(fresh_store):
     await _link(fresh_store, 1)
     await _daily_only(fresh_store, 1)
     await fresh_store.add_new_content("t:1", "episode", 1396, "Breaking Bad",
@@ -525,7 +525,7 @@ async def test_the_count_leaves_out_what_the_user_already_subscribes_to(
     assert "and 2 more" in _sends(ctx)[0].kwargs["text"]
 
 
-async def test_a_users_cap_defaults_to_ten_and_rejects_a_number_that_is_not_5_10_or_20(
+async def test_a_users_cap_defaults_to_ten_saves_twenty_and_rejects_seven(
         fresh_store):
     assert await fresh_store.get_title_cap(1) == 10
     await fresh_store.set_title_cap(1, 20)
