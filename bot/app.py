@@ -102,6 +102,7 @@ from bot.callback_prefixes import (
     RQ_ADMIN_DECLINE,
     RQ_ADMIN_RETRY,
     LINK_HELP,
+    SHARE_AUTOFIX,
     SHARE_EXPIRY,
     SHARE_EXTEND,
     SHARE_LET_END,
@@ -159,7 +160,8 @@ from bot.discover_cmd import (cmd_trending, dv_category, dv_genre,
 from bot.invite_flow import (_INV_KEYS, _invite_conversation,
                              admin_inactive, admin_shares, cmd_uninvite,
                              share_matches, share_remove,
-                             share_expiry, share_view, uninvite_cancel,
+                             share_autofix, share_expiry, share_view,
+                             uninvite_cancel,
                              uninvite_go)
 from bot.ticket_followup_job import (TICKET_FOLLOWUP_FIRST_DELAY_S,
                                      TICKET_FOLLOWUP_INTERVAL_S,
@@ -780,6 +782,8 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
         pattern=(fr"^({SHARE_EXTEND}|{SHARE_LET_END}|{SHARE_REMOVE_NOW}"
                  fr"|{SHARE_REMOVE_YES}|{SHARE_KEEP}|{SHARE_RETRY}"
                  fr"|{SHARE_REMOVE_RETRY}):\d+(:\d{{14}})?$")))
+    app.add_handler(CallbackQueryHandler(
+        share_autofix, pattern=fr"^{SHARE_AUTOFIX}:\d+:[ar]$"))
     app.add_handler(CallbackQueryHandler(share_remove,
                                          pattern=fr"^{SHARE_REMOVE}:\d+$"))
     app.add_handler(CallbackQueryHandler(share_matches,

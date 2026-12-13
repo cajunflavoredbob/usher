@@ -152,6 +152,9 @@ AUTOFIX = Page(
      Field("daily_autofix_unlimited", "Unlimited"),
      Field("autofix_blocklist_on_repeat", "Auto-fix blocklists on a repeat")))
 
+# The Auto-fix list's field: the Share view in the bot edits the same list.
+AUTOFIX_LIST = next(f for f in AUTOFIX.fields if f.kind == "users")
+
 TICKETS = Page(
     "tickets", "Tickets", "🎫",
     "Applies to Tickets filed through Usher. The Auto-close age must be "

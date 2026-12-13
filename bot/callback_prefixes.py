@@ -127,6 +127,8 @@ SHARE_RETRY: Final = "shrty"          # shrty:<share_id> Retry on the job's fail
                                       # (removes only while the date is still due)
 SHARE_REMOVE_RETRY: Final = "shnor"   # shnor:<share_id> Retry after a failed Remove now
                                       # (removes unconditionally)
+SHARE_AUTOFIX: Final = "shaf"         # shaf:<share_id>:<a|r> the Share view's Auto-fix button
+                                      # (a puts their Telegram ID on the Auto-fix list, r takes it off)
 SHARE_MATCHES: Final = "shq"          # shq:<page> Prev/Next of typed /uninvite
                                       # matches (search text in user_data)
 
