@@ -25,17 +25,20 @@ from bot.callback_prefixes import ADMIN_SETTINGS
 from bot.hub import back_button, hub_rows
 from bot.settings_save import mark, save_setting
 from bot.shared import edit_or_send, record_btn
-from settings import public_base_url
+from settings import WHOLE_NUMBER_LIMITS, public_base_url, whole_number_in_range
 
 logger = logging.getLogger("usher")
 
 # adst (the menu), adst:<page> (a page) or adst:<page>:<field>:<value> (a tap
-# on one of its fields, carrying the value the card offered: 1 or 0).
-PATTERN = re.compile(rf"^{ADMIN_SETTINGS}(:[a-z_0-9]+(:[a-z_0-9]+(:[01])?)?)?$")
+# on one of its fields, carrying the value the card offered: 1 or 0 for a
+# toggle, a whole number for a stepper, with a minus sign when the step goes
+# below zero).
+PATTERN = re.compile(
+    rf"^{ADMIN_SETTINGS}(:[a-z_0-9]+(:[a-z_0-9]+(:-?[0-9]+)?)?)?$")
 
 # The kinds of field a page can hold. A new kind adds its name here, its
 # button to _field_row and its change to _changed.
-KINDS = ("toggle",)
+KINDS = ("toggle", "stepper")
 
 # The panel's restart banner words (webui.py, Telegram bot page).
 RESTART_NOTE = "Saving restarts Usher."
@@ -47,10 +50,24 @@ class Field:
     label: str          # as the panel words it, except where the bot's wording rules differ
     kind: str = "toggle"
     restart: bool = False  # the panel says saving it restarts Usher
+    # A stepper's range and step (max None = no top), the name its refusal
+    # uses, and the unit after its value and on its buttons.
+    min: int = 0
+    max: Optional[int] = None
+    step: int = 1
+    range_label: str = ""
+    unit: str = ""
 
     def __post_init__(self):
         if self.kind not in KINDS:
             raise ValueError(f"unknown field kind {self.kind!r}")
+
+
+def stepper(key: str, label: str, step: int, unit: str = "") -> Field:
+    """A stepper held to the panel's whole-number limits for `key`."""
+    name, low, high = WHOLE_NUMBER_LIMITS[key]
+    return Field(key, label, "stepper", min=low, max=high, step=step,
+                 range_label=name, unit=unit)
 
 
 @dataclass(frozen=True)
@@ -72,9 +89,34 @@ MESSAGES = Page(
      Field("tg_notify_subscriptions", "Subscription DMs"),
      Field("tg_notify_follows", "New-episode pings")))
 
+ALARMS = Page(
+    "alarms", "Alarms", "🚨",
+    "DMs to the admin when something needs attention, checked every 5 "
+    "minutes, once for each new problem and once when it clears.",
+    (Field("alarm_health", "Radarr and Sonarr health warnings and errors"),
+     Field("alarm_disk", "Low disk space"),
+     Field("alarm_plex", "Plex server offline (after two failed checks in a row)"),
+     # The panel's label ("Downloads from a Fix or a Request that need your
+     # help to finish (stuck for 15 minutes)") is too long for a button.
+     Field("alarm_stuck", "Stuck downloads that need your help (15 minutes)"),
+     stepper("low_disk_percent",
+             "Alarm when a disk has less free space than (percent, "
+             "whichever is hit first)", 1, "%"),
+     stepper("low_disk_gb",
+             "or less than (GB, 0 turns the GB limit off)", 10, " GB")))
+
+RETRIES = Page(
+    "retries", "Failed requests", "🔁",
+    "When a Request fails to download, Usher retries it in Seerr by itself "
+    "after 1 hour, then 6 hours, then every 24 hours, and stops as soon as "
+    "it is no longer failed. The Requester is told when the next try is, "
+    "and again if every try failed.",
+    (Field("auto_retry_failed", "Retry failed Requests automatically"),
+     stepper("auto_retry_tries", "Number of tries (1 to 5)", 1)))
+
 # The panel's "What Usher does" pages that are built here, in the panel's
 # order. Later pages join this list.
-PAGES: tuple[Page, ...] = (MESSAGES,)
+PAGES: tuple[Page, ...] = (MESSAGES, ALARMS, RETRIES)
 
 
 def _page(key: str) -> Optional[Page]:
@@ -85,6 +127,19 @@ def _data(*parts: str) -> str:
     return ":".join((ADMIN_SETTINGS, *parts))
 
 
+def _target(field: Field, current: int, direction: int) -> int:
+    """The value a stepper button offers: one step from `current`, held to
+    the range, except at the edge itself where it offers the step past the
+    edge (the tap is then refused with the reason)."""
+    target = current + direction * field.step
+    if direction < 0 and target < field.min < current:
+        return field.min
+    if (direction > 0 and field.max is not None and target > field.max
+            > current):
+        return field.max
+    return target
+
+
 def _field_row(page: Page, field: Field, cfg) -> list[InlineKeyboardButton]:
     if field.kind == "toggle":
         on = getattr(cfg, field.key)
@@ -92,14 +147,27 @@ def _field_row(page: Page, field: Field, cfg) -> list[InlineKeyboardButton]:
         offered = "0" if on else "1"
         return [InlineKeyboardButton(
             text, callback_data=_data(page.key, field.key, offered))]
+    if field.kind == "stepper":
+        current = getattr(cfg, field.key)
+        return [InlineKeyboardButton(
+                    f"{sign} {field.step}{field.unit}",
+                    callback_data=_data(page.key, field.key,
+                                        str(_target(field, current, d))))
+                for sign, d in (("➖", -1), ("➕", 1))]
     raise ValueError(field.kind)
 
 
-def _changed(field: Field, raw: str) -> object:
-    """The value a tap on `field` sets: the one its card offered (`raw`), or
-    None when the tap carries none."""
+def _changed(field: Field, raw: str) -> tuple[object, str]:
+    """(value, refusal): the value a tap on `field` sets, the one its card
+    offered (`raw`), or None when the tap carries none; the refusal is the
+    reason when the value is out of the field's range, else empty."""
     if field.kind == "toggle":
-        return {"1": True, "0": False}.get(raw)
+        return {"1": True, "0": False}.get(raw), ""
+    if field.kind == "stepper":
+        if not raw:
+            return None, ""
+        return whole_number_in_range(raw, field.range_label, field.min,
+                                     field.max)
     raise ValueError(field.kind)
 
 
@@ -120,6 +188,8 @@ def render_menu(cfg, link: bool = True) -> tuple[str, InlineKeyboardMarkup]:
 
 def render_page(page: Page, cfg) -> tuple[str, InlineKeyboardMarkup]:
     lines = [f"{page.icon} <b>{page.title}</b>", page.note]
+    lines += [f"{field.label}: {getattr(cfg, field.key)}{field.unit}"
+              for field in page.fields if field.kind == "stepper"]
     lines += [f"{field.label}: {RESTART_NOTE}"
               for field in page.fields if field.restart]
     rows = [_field_row(page, field, cfg) for field in page.fields]
@@ -137,7 +207,10 @@ async def settings_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     _, key, name, raw = (q.data.split(":") + ["", "", ""])[:4]
     page = _page(key)
     field = next((f for f in page.fields if f.key == name), None) if page else None
-    value = _changed(field, raw) if field else None
+    value, refusal = _changed(field, raw) if field else (None, "")
+    if refusal:
+        await q.answer(refusal, show_alert=True)
+        return
     if value is not None:
         if not await save_setting(q, store, field.key, value, "Settings card"):
             return

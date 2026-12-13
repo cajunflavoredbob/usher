@@ -102,6 +102,14 @@ ADMIN_ONLY = {
     # The not-configured hint's Admin branch (Users get a different line).
     ("bot/shared.py", "Usher isn't configured yet. Fill in Seerr settings at "
                       "http://<host>:"): "require_seerr's Admin branch",
+    # The Admin's Settings pages (adst, Admin DM only), in the panel's words.
+    ("bot/settings_admin.py", "Radarr and Sonarr health warnings and errors"):
+        "Alarms page toggle label, Admin only",
+    ("bot/settings_admin.py",
+     "When a Request fails to download, Usher retries it in Seerr by itself "
+     "after 1 hour, then 6 hours, then every 24 hours, and stops as soon as "
+     "it is no longer failed. The Requester is told when the next try is, "
+     "and again if every try failed."): "Failed requests page note, Admin only",
     # Admin-only Fix menu and Auto-fix notes.
     ("bot/autofix_poll.py", "If it was a good release, remove it from the "
                             "blocklist in Sonarr or Radarr."):

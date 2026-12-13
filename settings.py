@@ -81,6 +81,29 @@ def parse_id_list(values) -> list[int]:
     return out
 
 
+def whole_number_in_range(raw, label: str, low: int,
+                          high: Optional[int]) -> tuple[Optional[int], str]:
+    """(value, error): `raw` as a whole number from `low` to `high` (no top
+    when `high` is None). The one range rule the panel's forms and the bot's
+    settings cards share, with its one message."""
+    try:
+        value = int(str(raw).strip())
+        if value < low or (high is not None and value > high):
+            raise ValueError
+    except ValueError:
+        bound = f" from {low} to {high}" if high is not None else ""
+        return None, f"{label} must be a whole number{bound}."
+    return value, ""
+
+
+# The alarm and retry limits: (label in the error, lowest, highest or None).
+WHOLE_NUMBER_LIMITS = {
+    "low_disk_percent": ("Low disk percent", 0, 100),
+    "low_disk_gb": ("Low disk GB", 0, None),
+    "auto_retry_tries": ("Number of tries", 1, 5),
+}
+
+
 @dataclass
 class AdminAccount:
     username: str = ""

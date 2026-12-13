@@ -97,12 +97,14 @@ from settings import (
     PBKDF2_ITERATIONS,
     Settings,
     SettingsStore,
+    WHOLE_NUMBER_LIMITS,
     hash_password,
     public_base_url,
     iterations_of,
     validate_bot_token,
     validate_public_url,
     verify_password,
+    whole_number_in_range,
 )
 from bot.callback_prefixes import SUBTITLE_CODE_PATTERN
 from http_util import TransientAPIError, user_friendly_message
@@ -2781,14 +2783,7 @@ def _whole_number(form, s: Settings, name: str, label: str,
     """(value, error). A field that was not sent keeps its saved value."""
     if form.get(name) is None:
         return getattr(s, name), ""
-    try:
-        value = int(str(form.get(name)).strip())
-        if value < low or (high is not None and value > high):
-            raise ValueError
-    except ValueError:
-        bound = f" from {low} to {high}" if high is not None else ""
-        return None, f"{label} must be a whole number{bound}."
-    return value, ""
+    return whole_number_in_range(form.get(name), label, low, high)
 
 
 async def telegram_post(request: web.Request) -> web.Response:
@@ -2884,9 +2879,9 @@ async def alarms_post(request: web.Request) -> web.Response:
         return csrf_resp
     s = store.settings
     values = {}
-    for name, label, top in (("low_disk_percent", "Low disk percent", 100),
-                             ("low_disk_gb", "Low disk GB", None)):
-        values[name], err = _whole_number(form, s, name, label, 0, top)
+    for name in ("low_disk_percent", "low_disk_gb"):
+        label, low, top = WHOLE_NUMBER_LIMITS[name]
+        values[name], err = _whole_number(form, s, name, label, low, top)
         if err:
             return _topic_error(request, "alarms", err, form)
     s.low_disk_percent = values["low_disk_percent"]
@@ -2904,8 +2899,8 @@ async def retries_post(request: web.Request) -> web.Response:
     if csrf_resp is not None:
         return csrf_resp
     s = store.settings
-    tries, err = _whole_number(form, s, "auto_retry_tries",
-                               "Number of tries", 1, 5)
+    label, low, top = WHOLE_NUMBER_LIMITS["auto_retry_tries"]
+    tries, err = _whole_number(form, s, "auto_retry_tries", label, low, top)
     if err:
         return _topic_error(request, "retries", err, form)
     s.auto_retry_tries = tries

@@ -78,6 +78,8 @@ async def test_the_menu_lists_the_built_pages_and_goes_back_to_admin(store):
     assert upd.callback_query.edits[-1]["parse_mode"] == "HTML"
     assert _buttons(upd) == [
         ("💬 Messages to Users", f"{ADMIN_SETTINGS}:messages"),
+        ("🚨 Alarms", f"{ADMIN_SETTINGS}:alarms"),
+        ("🔁 Failed requests", f"{ADMIN_SETTINGS}:retries"),
         ("⬅️ Admin", "hubo:admin")]
 
 
@@ -303,7 +305,7 @@ def _every_field():
     return [(p.key, f.key) for p in settings_admin.PAGES for f in p.fields]
 
 
-@pytest.mark.parametrize("value", ["0", "1"])
+@pytest.mark.parametrize("value", ["0", "1", "-10", "100", "100000"])
 @pytest.mark.parametrize("page,field", _every_field())
 def test_every_fields_callback_data_fits_telegrams_limit_and_the_route(
         page, field, value):
@@ -327,7 +329,25 @@ async def test_every_page_keeps_two_buttons_a_row_and_goes_back_to_settings(
 @pytest.mark.parametrize("page", settings_admin.PAGES, ids=lambda p: p.key)
 def test_every_field_is_a_setting_the_store_holds(store, page):
     for field in page.fields:
-        assert isinstance(getattr(store.settings, field.key), bool)
+        want = bool if field.kind == "toggle" else int
+        assert type(getattr(store.settings, field.key)) is want
+
+
+@pytest.mark.parametrize("page", settings_admin.PAGES, ids=lambda p: p.key)
+async def test_every_stepper_button_fits_the_route_and_the_limit_at_its_edges(
+        store, page):
+    # A stepper's offered values change with the setting, so walk its edges
+    # as well as its default.
+    for field in page.fields:
+        if field.kind != "stepper":
+            continue
+        for value in (field.min, field.min + 1,
+                      field.max if field.max is not None else 100_000):
+            setattr(store.settings, field.key, value)
+            upd = await _tap(store, f"{ADMIN_SETTINGS}:{page.key}")
+            for _, data in _buttons(upd):
+                assert len(data.encode()) <= 64
+                assert settings_admin.PATTERN.match(data)
 
 
 # --- the value a tap carries ------------------------------------------------
@@ -411,3 +431,296 @@ def test_the_restart_note_is_the_panels_own_words():
     import webui
     panel = Path(webui.__file__).read_text(encoding="utf-8")
     assert f"<strong>{settings_admin.RESTART_NOTE}</strong>" in panel
+
+
+# --- the Alarms page (stories 4, 5) ------------------------------------------
+
+ALARM_FLAGS = [
+    ("alarm_health", "Radarr and Sonarr health warnings and errors"),
+    ("alarm_disk", "Low disk space"),
+    ("alarm_plex", "Plex server offline (after two failed checks in a row)"),
+    ("alarm_stuck", "Stuck downloads that need your help (15 minutes)"),
+]
+ALARMS = f"{ADMIN_SETTINGS}:alarms"
+RETRIES = f"{ADMIN_SETTINGS}:retries"
+PERCENT_REASON = "Low disk percent must be a whole number from 0 to 100."
+GB_REASON = "Low disk GB must be a whole number."
+TRIES_REASON = "Number of tries must be a whole number from 1 to 5."
+
+
+async def test_the_alarms_page_has_a_toggle_for_each_alarm_and_a_stepper_for_each_disk_limit(
+        store):
+    store.settings.low_disk_percent = 10
+    store.settings.low_disk_gb = 50
+    upd = await _tap(store, ALARMS)
+    text = _text(upd)
+    assert text.startswith("🚨 <b>Alarms</b>")
+    assert "checked every 5 minutes" in text
+    assert ("Alarm when a disk has less free space than (percent, "
+            "whichever is hit first): 10%") in text
+    assert "or less than (GB, 0 turns the GB limit off): 50 GB" in text
+    assert _buttons(upd) == [
+        (f"✅ {label}", f"{ALARMS}:{key}:0") for key, label in ALARM_FLAGS
+    ] + [("➖ 1%", f"{ALARMS}:low_disk_percent:9"),
+         ("➕ 1%", f"{ALARMS}:low_disk_percent:11"),
+         ("➖ 10 GB", f"{ALARMS}:low_disk_gb:40"),
+         ("➕ 10 GB", f"{ALARMS}:low_disk_gb:60"),
+         ("⬅️ Settings", ADMIN_SETTINGS)]
+    # Each stepper is one row of two buttons.
+    assert [len(r) for r in _markup(upd).inline_keyboard] == [1, 1, 1, 1, 2, 2, 1]
+
+
+@pytest.mark.parametrize("key,label", ALARM_FLAGS)
+async def test_an_alarm_toggle_tap_flips_only_that_setting_and_saves_it(
+        store, key, label):
+    before = store.settings.to_dict()
+    upd = await _tap(store, f"{ALARMS}:{key}:0")
+    assert getattr(store.settings, key) is False
+    assert _on_disk(store)[key] is False
+    after = store.settings.to_dict()
+    assert {k for k in after if after[k] != before[k]} == {key}
+    assert (f"⬜ {label}", f"{ALARMS}:{key}:1") in _buttons(upd)
+
+
+@pytest.mark.parametrize("key,start,tap,shown", [
+    ("low_disk_percent", 10, 11, "11%"),
+    ("low_disk_percent", 10, 9, "9%"),
+    ("low_disk_gb", 50, 60, "60 GB"),
+    ("low_disk_gb", 50, 40, "40 GB"),
+])
+async def test_a_disk_stepper_tap_saves_the_stepped_value_and_redraws(
+        store, key, start, tap, shown):
+    setattr(store.settings, key, start)
+    before = store.settings.to_dict()
+    upd = await _tap(store, f"{ALARMS}:{key}:{tap}")
+    assert getattr(store.settings, key) == tap
+    assert _on_disk(store)[key] == tap
+    after = store.settings.to_dict()
+    assert {k for k in after if after[k] != before[k]} == {key}
+    assert f": {shown}" in _text(upd)
+    assert SettingsStore(store.path).settings.to_dict()[key] == tap
+
+
+async def test_the_disk_steppers_can_reach_their_edges(store):
+    store.settings.low_disk_percent = 99
+    store.settings.low_disk_gb = 5
+    await _tap(store, f"{ALARMS}:low_disk_percent:100")
+    await _tap(store, f"{ALARMS}:low_disk_gb:0")
+    assert store.settings.low_disk_percent == 100
+    assert store.settings.low_disk_gb == 0
+    store.settings.low_disk_percent = 1
+    await _tap(store, f"{ALARMS}:low_disk_percent:0")
+    assert store.settings.low_disk_percent == 0
+
+
+async def test_a_stepper_near_an_edge_offers_the_edge_not_a_value_past_it(store):
+    store.settings.low_disk_gb = 5
+    store.settings.low_disk_percent = 99
+    upd = await _tap(store, ALARMS)
+    assert ("➖ 10 GB", f"{ALARMS}:low_disk_gb:0") in _buttons(upd)
+    assert ("➕ 1%", f"{ALARMS}:low_disk_percent:100") in _buttons(upd)
+
+
+@pytest.mark.parametrize("key,start,data,reason", [
+    ("low_disk_percent", 100, "low_disk_percent:101", PERCENT_REASON),
+    ("low_disk_percent", 0, "low_disk_percent:-1", PERCENT_REASON),
+    ("low_disk_percent", 10, "low_disk_percent:500", PERCENT_REASON),
+    ("low_disk_gb", 0, "low_disk_gb:-10", GB_REASON),
+])
+async def test_a_stepper_tap_out_of_range_is_refused_with_the_reason_and_changes_nothing(
+        store, key, start, data, reason):
+    setattr(store.settings, key, start)
+    store.save()
+    before = store.settings.to_dict()
+    disk_before = _on_disk(store)
+    upd = await _tap(store, f"{ALARMS}:{data}")
+    assert upd.callback_query.answers[-1] == (reason, True)
+    assert not upd.callback_query.edits
+    assert store.settings.to_dict() == before
+    assert _on_disk(store) == disk_before
+
+
+async def test_the_buttons_at_an_edge_offer_a_step_the_card_then_refuses(store):
+    store.settings.low_disk_gb = 0
+    store.settings.low_disk_percent = 100
+    buttons = dict(_buttons(await _tap(store, ALARMS)))
+    for data, reason in ((buttons["➖ 10 GB"], GB_REASON),
+                         (buttons["➕ 1%"], PERCENT_REASON)):
+        tapped = await _tap(store, data)
+        assert tapped.callback_query.answers[-1] == (reason, True)
+        assert not tapped.callback_query.edits
+    assert store.settings.low_disk_gb == 0
+    assert store.settings.low_disk_percent == 100
+
+
+@pytest.mark.parametrize("raw", ["1.5", "abc", "1e2"])
+async def test_a_stepper_value_that_is_not_a_whole_number_changes_nothing(
+        store, raw):
+    before = store.settings.to_dict()
+    await _tap(store, f"{ALARMS}:low_disk_gb:{raw}")
+    assert store.settings.to_dict() == before
+
+
+async def test_a_stepper_tap_with_no_value_changes_nothing_and_redraws_the_page(
+        store):
+    before = store.settings.to_dict()
+    upd = await _tap(store, f"{ALARMS}:low_disk_gb")
+    assert store.settings.to_dict() == before
+    assert _text(upd).startswith("🚨 <b>Alarms</b>")
+
+
+async def test_a_stepper_save_that_fails_is_undone_and_the_admin_is_told(
+        store, monkeypatch):
+    store.settings.low_disk_gb = 50
+
+    def boom():
+        raise OSError("disk full")
+    monkeypatch.setattr(store, "save", boom)
+    upd = await _tap(store, f"{ALARMS}:low_disk_gb:60")
+    assert store.settings.low_disk_gb == 50
+    assert upd.callback_query.answers[-1] == (
+        "Couldn't save that. Try again.", True)
+
+
+def test_the_alarms_and_failed_requests_pages_come_after_messages():
+    assert [p.key for p in settings_admin.PAGES] == [
+        "messages", "alarms", "retries"]
+
+
+# --- the Failed requests page (story 6) -------------------------------------
+
+async def test_the_failed_requests_page_has_a_toggle_and_a_tries_stepper(store):
+    store.settings.auto_retry_tries = 3
+    upd = await _tap(store, RETRIES)
+    text = _text(upd)
+    assert text.startswith("🔁 <b>Failed requests</b>")
+    assert "retries it in Seerr by itself after 1 hour" in text
+    assert "Number of tries (1 to 5): 3" in text
+    assert _buttons(upd) == [
+        ("✅ Retry failed Requests automatically",
+         f"{RETRIES}:auto_retry_failed:0"),
+        ("➖ 1", f"{RETRIES}:auto_retry_tries:2"),
+        ("➕ 1", f"{RETRIES}:auto_retry_tries:4"),
+        ("⬅️ Settings", ADMIN_SETTINGS)]
+
+
+async def test_the_retry_toggle_tap_flips_only_that_setting_and_saves_it(store):
+    before = store.settings.to_dict()
+    upd = await _tap(store, f"{RETRIES}:auto_retry_failed:0")
+    assert store.settings.auto_retry_failed is False
+    assert _on_disk(store)["auto_retry_failed"] is False
+    after = store.settings.to_dict()
+    assert {k for k in after if after[k] != before[k]} == {"auto_retry_failed"}
+    assert ("⬜ Retry failed Requests automatically",
+            f"{RETRIES}:auto_retry_failed:1") in _buttons(upd)
+
+
+@pytest.mark.parametrize("start,tap", [(3, 4), (3, 2), (1, 2), (5, 4)])
+async def test_a_tries_tap_saves_the_stepped_value_and_redraws(
+        store, start, tap):
+    store.settings.auto_retry_tries = start
+    upd = await _tap(store, f"{RETRIES}:auto_retry_tries:{tap}")
+    assert store.settings.auto_retry_tries == tap
+    assert _on_disk(store)["auto_retry_tries"] == tap
+    assert f"Number of tries (1 to 5): {tap}" in _text(upd)
+
+
+@pytest.mark.parametrize("start,tap", [(1, 0), (5, 6), (3, 9), (3, -1)])
+async def test_a_tries_tap_outside_one_to_five_is_refused_with_the_reason(
+        store, start, tap):
+    store.settings.auto_retry_tries = start
+    store.save()
+    before = store.settings.to_dict()
+    upd = await _tap(store, f"{RETRIES}:auto_retry_tries:{tap}")
+    assert upd.callback_query.answers[-1] == (TRIES_REASON, True)
+    assert not upd.callback_query.edits
+    assert store.settings.to_dict() == before
+    assert _on_disk(store)["auto_retry_tries"] == start
+
+
+async def test_the_tries_buttons_at_the_ends_offer_the_refused_step(store):
+    store.settings.auto_retry_tries = 1
+    assert ("➖ 1", f"{RETRIES}:auto_retry_tries:0") in _buttons(
+        await _tap(store, RETRIES))
+    store.settings.auto_retry_tries = 5
+    assert ("➕ 1", f"{RETRIES}:auto_retry_tries:6") in _buttons(
+        await _tap(store, RETRIES))
+
+
+@pytest.mark.parametrize("data", [
+    f"{ALARMS}:low_disk_gb:60", f"{RETRIES}:auto_retry_tries:4"])
+async def test_a_user_cannot_tap_a_stepper_and_nothing_changes(store, data):
+    before = store.settings.to_dict()
+    upd = await _tap(store, data, user_id=42)
+    assert upd.callback_query.answers[-1] == ("Admin only.", True)
+    assert store.settings.to_dict() == before
+
+
+@pytest.mark.parametrize("data", [
+    f"{ALARMS}:low_disk_gb:60", f"{RETRIES}:auto_retry_tries:4"])
+async def test_the_admin_in_a_group_cannot_tap_a_stepper_and_nothing_changes(
+        store, data):
+    before = store.settings.to_dict()
+    upd = make_update(callback_data=data, user_id=ADMIN)
+    upd.effective_chat.type = "supergroup"
+    await settings_card(upd, _ctx(store))
+    assert upd.callback_query.answers[-1] == ("DM me /admin", True)
+    assert store.settings.to_dict() == before
+
+
+# --- the range rule the panel and the card share ------------------------------
+
+def test_the_card_holds_each_stepper_to_the_limits_the_panel_uses():
+    from settings import WHOLE_NUMBER_LIMITS
+    steppers = {f.key: f for p in settings_admin.PAGES for f in p.fields
+                if f.kind == "stepper"}
+    assert set(steppers) == set(WHOLE_NUMBER_LIMITS)
+    for key, (label, low, high) in WHOLE_NUMBER_LIMITS.items():
+        f = steppers[key]
+        assert (f.range_label, f.min, f.max) == (label, low, high)
+
+
+@pytest.mark.parametrize("raw,low,high,ok", [
+    ("0", 0, 100, True), ("100", 0, 100, True), ("101", 0, 100, False),
+    ("-1", 0, 100, False), (" 7 ", 1, 5, False), (" 4 ", 1, 5, True),
+    ("1000000", 0, None, True), ("x", 0, None, False)])
+def test_the_shared_range_rule_accepts_only_whole_numbers_in_range(
+        raw, low, high, ok):
+    from settings import whole_number_in_range
+    value, err = whole_number_in_range(raw, "Thing", low, high)
+    assert (err == "") is ok
+    assert (value is not None) is ok
+
+
+def test_the_shared_range_rule_words_its_reason_with_or_without_a_top():
+    from settings import whole_number_in_range
+    assert whole_number_in_range("9", "Thing", 1, 5)[1] == (
+        "Thing must be a whole number from 1 to 5.")
+    assert whole_number_in_range("-9", "Thing", 0, None)[1] == (
+        "Thing must be a whole number.")
+
+
+def test_the_panel_checks_a_form_number_with_the_shared_range_rule(monkeypatch):
+    import webui
+
+    class Form(dict):
+        pass
+    monkeypatch.setattr(webui, "whole_number_in_range",
+                        lambda raw, label, low, high: ("seen", f"{raw}|{label}|{low}|{high}"))
+    got = webui._whole_number(Form(auto_retry_tries="9"), None,
+                              "auto_retry_tries", "Number of tries", 1, 5)
+    assert got == ("seen", "9|Number of tries|1|5")
+
+
+async def test_a_stepper_with_a_big_step_offers_its_top_not_a_value_past_it(
+        store, monkeypatch):
+    page = Page("demo", "Demo", "•", "A note.", (
+        Field("low_disk_percent", "Percent", "stepper", min=0, max=100,
+              step=10, range_label="Low disk percent"),))
+    monkeypatch.setattr(settings_admin, "PAGES", (page,))
+    store.settings.low_disk_percent = 95
+    upd = await _tap(store, f"{ADMIN_SETTINGS}:demo")
+    assert ("➕ 10", f"{ADMIN_SETTINGS}:demo:low_disk_percent:100") \
+        in _buttons(upd)
+    assert ("➖ 10", f"{ADMIN_SETTINGS}:demo:low_disk_percent:85") \
+        in _buttons(upd)
