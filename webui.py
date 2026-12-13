@@ -1908,8 +1908,8 @@ def _relies_on_html(s: Settings, keys) -> str:
 def _autofix_people_html(c: _Ctx) -> str:
     """The Auto-fix list: each Linked user by name with a box that puts them
     on or off it, then each listed ID that is no longer a Linked user. Every
-    row also posts its id as `autofix_shown`, so a save changes only the
-    people the Admin was shown."""
+    row also posts its id as `autofix_shown`. A save removes only people the
+    Admin was shown, and adds a name only if it is a Linked user."""
     s, v = c.s, c.v
     people = c.people or _PeopleView()
     if people.problem:
@@ -2133,11 +2133,10 @@ def _overview_page(s: Settings, *, csrf_token: str = "") -> str:
 
 
 def _posted_ints(form, name: str) -> list[int]:
-    """The whole numbers posted under `name`, in order, anything else
-    left out."""
-    getall = getattr(form, "getall", None)
-    raw = getall(name, []) if getall else [form[name]] if name in form else []
-    return [int(x) for x in raw if str(x).strip().isdigit()]
+    """The ids posted under `name` (a MultiDict), in order: ASCII digits with
+    an optional leading '-'. Anything else is left out."""
+    return [int(x) for x in form.getall(name, [])
+            if re.fullmatch(r"-?[0-9]+", str(x).strip())]
 
 
 def _topic_page(
@@ -3373,17 +3372,18 @@ async def autofix_post(request: web.Request) -> web.Response:
             limit = s.daily_autofix_limit or DEFAULT_DAILY_AUTOFIX_LIMIT
         else:
             return await _topic_error_async(request, "autofix", err, form)
-    # Only the people the page showed change, so the list is kept for
-    # everyone else, "Allow all" or not. A name is added only when it is a
-    # Linked user.
+    # Only the people the page showed can be taken off. A name is added only
+    # when it is a Linked user. When the Linked users cannot be read, the list
+    # is left as it was.
     people = await _people_for(request, "autofix")
-    linked = {tg for tg, _seerr, _name in people.users}
-    shown = set(_posted_ints(form, "autofix_shown"))
-    picked = _posted_ints(form, "autofix_ids")
-    kept = [i for i in s.allowed_autofix_telegram_ids
-            if i not in shown or i in picked]
-    s.allowed_autofix_telegram_ids = kept + [
-        i for i in dict.fromkeys(picked) if i in linked and i not in kept]
+    if not people.problem:
+        linked = {tg for tg, _seerr, _name in people.users}
+        shown = set(_posted_ints(form, "autofix_shown"))
+        picked = _posted_ints(form, "autofix_ids")
+        kept = [i for i in s.allowed_autofix_telegram_ids
+                if i not in shown or i in picked]
+        s.allowed_autofix_telegram_ids = kept + [
+            i for i in dict.fromkeys(picked) if i in linked and i not in kept]
     s.autofix_allow_all = form.get("autofix_allow_all") is not None
     s.daily_autofix_unlimited = unlimited
     s.autofix_blocklist_on_repeat = (

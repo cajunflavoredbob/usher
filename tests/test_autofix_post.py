@@ -1,5 +1,6 @@
-"""Tests for /admin/autofix POST: allow-all + unlimited flag parsing and the
-retention of the underlying allowlist / daily-limit values."""
+"""Tests for /admin/autofix POST: allow-all + unlimited flag parsing, the
+retention of the underlying Auto-fix list / daily-limit values, and the name
+picker (who is added, removed or kept on a save)."""
 from __future__ import annotations
 
 import re
@@ -82,7 +83,7 @@ def _box(html, tg):
                      rf'value="{tg}"[^>]*>', html)
 
 
-async def test_allow_all_checked_sets_flag_and_retains_the_list(client):
+async def test_allow_all_checked_sets_flag_and_a_save_with_the_same_ticks_leaves_the_list_unchanged(client):
     client.store.settings.allowed_autofix_telegram_ids = [1000, 1002]
     r = await _post(client, {"autofix_allow_all": "on", "autofix_shown": SHOWN,
                              "autofix_ids": ["1000", "1002"]})
@@ -92,7 +93,7 @@ async def test_allow_all_checked_sets_flag_and_retains_the_list(client):
     assert s.allowed_autofix_telegram_ids == [1000, 1002]  # retained
 
 
-async def test_allow_all_unchecked_clears_flag_and_keeps_the_list(client):
+async def test_allow_all_unchecked_clears_flag_and_a_save_with_the_same_ticks_leaves_the_list_unchanged(client):
     client.store.settings.autofix_allow_all = True
     client.store.settings.allowed_autofix_telegram_ids = [1001]
     r = await _post(client, {"autofix_shown": SHOWN, "autofix_ids": "1001"})
@@ -152,8 +153,8 @@ async def test_a_no_longer_linked_id_is_shown_as_such_and_stays_until_unticked(
     assert client.store.settings.allowed_autofix_telegram_ids == [1000]
 
 
-async def test_a_save_changes_only_the_people_the_page_showed(client):
-    # 888 joined the list (from the bot) after this page was drawn.
+async def test_a_save_keeps_a_listed_id_the_page_did_not_show(client):
+    # 888 is on the list but not among the posted shown ids.
     client.store.settings.allowed_autofix_telegram_ids = [1000, 888]
     await _post(client, {"autofix_shown": SHOWN, "autofix_ids": "1002"})
     assert client.store.settings.allowed_autofix_telegram_ids == [888, 1002]
@@ -176,6 +177,24 @@ async def test_when_the_linked_users_cannot_be_read_the_list_is_kept(client):
     assert "Could not read the Linked users." in await _page(client)
     r = await _post(client, {"daily_autofix_limit": "4"})
     assert r.status == 200
+    assert client.store.settings.allowed_autofix_telegram_ids == [1000]
+    # A save that unticks a listed id and ticks another changes nothing.
+    await _post(client, {"autofix_shown": SHOWN, "autofix_ids": "1002"})
+    assert client.store.settings.allowed_autofix_telegram_ids == [1000]
+
+
+async def test_a_posted_superscript_digit_saves_without_error(client):
+    client.store.settings.allowed_autofix_telegram_ids = [1000]
+    r = await _post(client, {"autofix_shown": SHOWN + ("²",),
+                             "autofix_ids": ["1000", "²"]})
+    assert r.status == 200
+    assert client.store.settings.allowed_autofix_telegram_ids == [1000]
+
+
+async def test_a_listed_negative_id_that_is_shown_and_unticked_is_removed(client):
+    client.store.settings.allowed_autofix_telegram_ids = [1000, -5]
+    await _post(client, {"autofix_shown": SHOWN + ("-5",),
+                         "autofix_ids": "1000"})
     assert client.store.settings.allowed_autofix_telegram_ids == [1000]
 
 
@@ -228,7 +247,6 @@ async def test_the_page_renders_the_switch_with_its_three_risks(client):
     client.store.settings.autofix_blocklist_on_repeat = True
     r = await client.get("/admin/autofix", cookies=_cookies())
     body = await r.text()
-    import re
     box = re.search(r'<input[^>]*name="autofix_blocklist_on_repeat"[^>]*>', body)
     assert box and "checked" in box.group(0)
     client.store.settings.autofix_blocklist_on_repeat = False

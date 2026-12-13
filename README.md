@@ -320,7 +320,7 @@ segment, and Usher logs a startup warning saying so. Recommended setups:
 | Bot doesn't respond in groups | `@BotFather` → `/setprivacy` → select bot → **Disable** |
 | `/link` fails after Plex approval | The user's Plex account isn't shared in Seerr: invite them in Seerr first |
 | Webhook events not arriving | A secret mismatch, or Seerr can't reach the Usher port. Seerr's webhook **Test** button tells which. For a mismatch, generate a new secret on the Seerr page, copy it, Save, and paste it into Seerr's Authorization header |
-| Auto-fix not offered | Telegram ID not in the allowlist, Issue type is "Other", or today's limit is hit |
+| Auto-fix not offered | Telegram ID not on the Auto-fix list, Issue type is "Other", or today's limit is hit |
 | Auto-fix says "not in Radarr/Sonarr" | The media isn't managed by *arr: add it there first |
 | `/status` shows ❌ for a service | Check the URL is reachable from inside the container (use an IP, not `localhost`) |
 
