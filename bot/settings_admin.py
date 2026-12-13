@@ -3,7 +3,9 @@
 here, with a link to the panel for keys and connection setup, there only when
 the Usher admin page address is set. A page is a
 list of fields; this module draws a page's card and handles a tap on any of
-its fields, so a page is data, not handler code. Admin-only and DM-only
+its fields, so a page is data, not handler code. A field can name the
+connection settings it needs, and then shows only while that connection has
+an address and a key. Admin-only and DM-only
 through the Admin gate, edited in place, each page ending with "⬅️ Settings"
 and the menu with "⬅️ Admin".
 
@@ -33,7 +35,7 @@ logger = logging.getLogger("usher")
 # adst (the menu), adst:<page> (a page) or adst:<page>:<field>:<value> (a tap
 # on one of its fields, carrying the value the card offered: 1 or 0 for a
 # toggle, a whole number for a stepper, with a minus sign when the step goes
-# below zero; for a users field a letter and a number: a<id> adds that Linked
+# below zero, the number of a choice for a cycler; for a users field a letter and a number: a<id> adds that Linked
 # user, r<id> removes it, p<n> shows page n).
 PATTERN = re.compile(
     rf"^{ADMIN_SETTINGS}(:[a-z_0-9]+(:[a-z_0-9]+(:(-?[0-9]+|[arp][0-9]+))?)?)?$")
@@ -42,7 +44,12 @@ PATTERN = re.compile(
 # button to _field_row and its change to _changed (a users field's taps are
 # handled by settings_card and _picker_tap instead, as they need the Linked
 # users).
-KINDS = ("toggle", "stepper", "users")
+KINDS = ("toggle", "stepper", "users", "cycler")
+
+# What a page with every field hidden says (a page that has any field that
+# needs no connection never says it).
+NONE_SET_UP = ("None of the connections these options belong to is set up. "
+               "Set them up in the admin panel.")
 
 # Linked users on one page of a users field's picker.
 PICKER_PER_PAGE = 10
@@ -64,17 +71,25 @@ class Field:
     step: int = 1
     range_label: str = ""
     unit: str = ""
+    # A cycler's choices, (saved value, name shown), in the order a tap
+    # steps through them and back to the first.
+    choices: tuple[tuple[str, str], ...] = ()
+    # The settings that make the connection this field belongs to: it is set
+    # up when each holds a value (an address and a key). Empty means the
+    # field always shows.
+    needs: tuple[str, ...] = ()
 
     def __post_init__(self):
         if self.kind not in KINDS:
             raise ValueError(f"unknown field kind {self.kind!r}")
 
 
-def stepper(key: str, label: str, step: int, unit: str = "") -> Field:
+def stepper(key: str, label: str, step: int, unit: str = "",
+            needs: tuple[str, ...] = ()) -> Field:
     """A stepper held to the panel's whole-number limits for `key`."""
     name, low, high = WHOLE_NUMBER_LIMITS[key]
     return Field(key, label, "stepper", min=low, max=high, step=step,
-                 range_label=name, unit=unit)
+                 range_label=name, unit=unit, needs=needs)
 
 
 @dataclass(frozen=True)
@@ -142,13 +157,45 @@ TICKETS = Page(
      stepper("followup_delay_days", "Follow-up delay (days)", 1),
      stepper("autoclose_days", "Auto-close age (days)", 1)))
 
-# The panel's "What Usher does" pages that are built here, in the panel's
-# order. Later pages join this list.
-PAGES: tuple[Page, ...] = (MESSAGES, ALARMS, RETRIES, AUTOFIX, TICKETS)
+# The settings that say a connection is set up: its address and its key,
+# the same two the panel's status and the bot's clients go by.
+BAZARR_SETUP = ("bazarr_url", "bazarr_api_key")
+TAUTULLI_SETUP = ("tautulli_url", "tautulli_api_key")
+SABNZBD_SETUP = ("sabnzbd_url", "sabnzbd_api_key")
+
+# Only the options that hold no key or address, in the panel's order. Each
+# shows while its connection is set up.
+CONNECTIONS = Page(
+    "connections", "Connections", "🔌",
+    "Each option shows only while its connection is set up. Auto-bump "
+    "priority applies once per download. Force starts the download even if "
+    "the queue is paused.",
+    (Field("bazarr_fetch_subtitles", "Fetch subtitles for tracked titles",
+           needs=BAZARR_SETUP),
+     stepper("bazarr_searches_per_pass", "Searches per pass", 5,
+             needs=BAZARR_SETUP),
+     stepper("inactive_share_days", "Inactive Share after (days)", 10,
+             needs=TAUTULLI_SETUP),
+     Field("sabnzbd_boost", "Auto-bump priority", "cycler",
+           choices=(("off", "Off"), ("high", "High priority"),
+                    ("force", "Force")),
+           needs=SABNZBD_SETUP)))
+
+# The panel's pages that are built here, in the panel's order (its
+# Connections group, then "What Usher does"). Later pages join this list.
+PAGES: tuple[Page, ...] = (CONNECTIONS, MESSAGES, ALARMS, RETRIES, AUTOFIX,
+                           TICKETS)
 
 
 def _page(key: str) -> Optional[Page]:
     return next((p for p in PAGES if p.key == key), None)
+
+
+def _shown(page: Page, cfg) -> tuple[Field, ...]:
+    """The page's fields that show: a field that needs a connection shows
+    only while every setting it needs holds a value."""
+    return tuple(f for f in page.fields
+                 if all(getattr(cfg, key) for key in f.needs))
 
 
 def _data(*parts: str) -> str:
@@ -185,6 +232,14 @@ def _field_row(page: Page, field: Field, cfg) -> list[InlineKeyboardButton]:
         return [InlineKeyboardButton(
             f"👥 {field.label} ({len(getattr(cfg, field.key))})",
             callback_data=_data(page.key, field.key, "p0"))]
+    if field.kind == "cycler":
+        values = [value for value, _name in field.choices]
+        current = getattr(cfg, field.key)
+        names = dict(field.choices)
+        following = (values.index(current) + 1) % len(values)
+        return [InlineKeyboardButton(
+            f"🔁 {field.label}: {names[current]}",
+            callback_data=_data(page.key, field.key, str(following)))]
     raise ValueError(field.kind)
 
 
@@ -200,6 +255,11 @@ def _changed(field: Field, raw: str) -> tuple[object, str]:
             return None, ""
         return whole_number_in_range(raw, field.range_label, field.min,
                                      field.max)
+    if field.kind == "cycler":
+        number = int(raw) if raw.isdigit() else len(field.choices)
+        if number < len(field.choices):
+            return field.choices[number][0], ""
+        return None, ""
     raise ValueError(field.kind)
 
 
@@ -275,11 +335,16 @@ def render_picker(page: Page, field: Field, cfg, users: list,
     return text, InlineKeyboardMarkup(rows)
 
 
+def _panel_link(cfg, link: bool) -> str:
+    """The admin panel's address, or "" when it is not set or `link` is off."""
+    return public_base_url(cfg.usher_public_url) if link else ""
+
+
 def render_menu(cfg, link: bool = True) -> tuple[str, InlineKeyboardMarkup]:
     rows = hub_rows([InlineKeyboardButton(f"{p.icon} {p.title}",
                                           callback_data=_data(p.key))
                      for p in PAGES])
-    base = public_base_url(cfg.usher_public_url) if link else ""
+    base = _panel_link(cfg, link)
     text = "⚙️ <b>Settings</b>\nPick a page."
     if base:
         rows.append([InlineKeyboardButton("🌐 Open admin panel",
@@ -290,13 +355,25 @@ def render_menu(cfg, link: bool = True) -> tuple[str, InlineKeyboardMarkup]:
     return text, InlineKeyboardMarkup(rows)
 
 
-def render_page(page: Page, cfg) -> tuple[str, InlineKeyboardMarkup]:
-    lines = [f"{page.icon} <b>{page.title}</b>", page.note]
+def render_page(page: Page, cfg,
+                link: bool = True) -> tuple[str, InlineKeyboardMarkup]:
+    """The page's card. A page whose fields all need a connection that is not
+    set up says so instead of its note, with the panel link when `link` and
+    the Usher admin page address allow it."""
+    fields = _shown(page, cfg)
+    rows = [_field_row(page, field, cfg) for field in fields]
+    if fields:
+        lines = [f"{page.icon} <b>{page.title}</b>", page.note]
+    else:
+        lines = [f"{page.icon} <b>{page.title}</b>", NONE_SET_UP]
+        base = _panel_link(cfg, link)
+        if base:
+            rows.append([InlineKeyboardButton("🌐 Open admin panel",
+                                              url=f"{base}/admin")])
     lines += [f"{field.label}: {getattr(cfg, field.key)}{field.unit}"
-              for field in page.fields if field.kind == "stepper"]
+              for field in fields if field.kind == "stepper"]
     lines += [f"{field.label}: {RESTART_NOTE}"
-              for field in page.fields if field.restart]
-    rows = [_field_row(page, field, cfg) for field in page.fields]
+              for field in fields if field.restart]
     rows.append([InlineKeyboardButton("⬅️ Settings",
                                       callback_data=ADMIN_SETTINGS)])
     return "\n".join(lines), InlineKeyboardMarkup(rows)
@@ -310,7 +387,8 @@ async def settings_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     store = ctx.bot_data["settings_store"]
     _, key, name, raw = (q.data.split(":") + ["", "", ""])[:4]
     page = _page(key)
-    field = next((f for f in page.fields if f.key == name), None) if page else None
+    field = (next((f for f in _shown(page, store.settings) if f.key == name),
+                  None) if page else None)
     picker = None  # (users, page number) when the tap is on a users field
     if field and field.kind == "users":
         users = await ctx.bot_data["store"].list_linked_users()
@@ -339,10 +417,11 @@ async def settings_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     else:
         text, markup = render_menu(cfg)
     sent = await edit_or_send(q, text, parse_mode="HTML", reply_markup=markup)
-    if sent is None and not page:
-        # Telegram can reject the menu's link (a localhost address): draw
-        # the menu again without it.
-        text, markup = render_menu(cfg, link=False)
+    if sent is None and not picker and not (page and _shown(page, cfg)):
+        # Telegram can reject the panel link on the menu or on a page with
+        # no option to show (a localhost address): draw it again without it.
+        text, markup = (render_page(page, cfg, link=False) if page
+                        else render_menu(cfg, link=False))
         sent = await edit_or_send(q, text, parse_mode="HTML",
                                   reply_markup=markup)
     record_btn(ctx.application, update.effective_user.id, sent)

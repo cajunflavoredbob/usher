@@ -16,7 +16,7 @@ from bot.hub import hub_rows
 from bot.settings_admin import Field, Page, settings_card
 from settings import SettingsStore
 from tests._handler_harness import make_ctx, make_update
-from webui import TOPICS
+from webui import GROUPS, TOPICS
 
 ADMIN = 999
 # Telegram's cap on a button's callback data, in bytes.
@@ -91,6 +91,21 @@ def _on_disk(store):
     return json.loads(store.path.read_text())
 
 
+CONNECTIONS = ("bazarr", "tautulli", "sabnzbd")
+SECRET_KEYS = {"bazarr": "bz-secret-key", "tautulli": "tt-secret-key",
+               "sabnzbd": "sb-secret-key"}
+ADDRESSES = {"bazarr": "http://bz-host.example:6767",
+             "tautulli": "http://tt-host.example:8181",
+             "sabnzbd": "http://sb-host.example:8080"}
+
+
+def _set_up(store, *names):
+    for name in names:
+        setattr(store.settings, f"{name}_url", ADDRESSES[name])
+        setattr(store.settings, f"{name}_api_key", SECRET_KEYS[name])
+    store.save()
+
+
 # --- the Hub button and the menu (stories 1, 2, 15) ---------------------------
 
 async def test_the_admin_hub_has_a_settings_button_and_at_most_two_per_row():
@@ -108,6 +123,7 @@ async def test_the_menu_lists_the_built_pages_and_goes_back_to_admin(store):
     assert _text(upd).startswith("⚙️ <b>Settings</b>")
     assert upd.callback_query.edits[-1]["parse_mode"] == "HTML"
     assert _buttons(upd) == [
+        ("🔌 Connections", f"{ADMIN_SETTINGS}:connections"),
         ("💬 Messages to Users", f"{ADMIN_SETTINGS}:messages"),
         ("🚨 Alarms", f"{ADMIN_SETTINGS}:alarms"),
         ("🔁 Failed requests", f"{ADMIN_SETTINGS}:retries"),
@@ -117,7 +133,8 @@ async def test_the_menu_lists_the_built_pages_and_goes_back_to_admin(store):
 
 
 def test_the_page_names_and_their_order_match_the_panels():
-    panel = [t.title for t in TOPICS if t.group == "features"]
+    panel = ["Connections"] + [t.title for t in TOPICS
+                               if t.group == "features"]
     names = [p.title for p in settings_admin.PAGES]
     assert names
     assert names == [n for n in panel if n in names]
@@ -125,6 +142,7 @@ def test_the_page_names_and_their_order_match_the_panels():
 
 def test_every_page_names_a_panel_page_by_its_key():
     by_key = {t.key: t.title for t in TOPICS}
+    by_key.update(GROUPS)
     for page in settings_admin.PAGES:
         assert by_key[page.key] == page.title
 
@@ -338,6 +356,7 @@ def test_every_fields_callback_data_fits_telegrams_limit_and_the_route(
 @pytest.mark.parametrize("page", settings_admin.PAGES, ids=lambda p: p.key)
 async def test_every_page_keeps_two_buttons_a_row_and_goes_back_to_settings(
         store, page):
+    _set_up(store, *CONNECTIONS)
     upd = await _tap(store, f"{ADMIN_SETTINGS}:{page.key}")
     rows = _markup(upd).inline_keyboard
     assert all(len(r) <= 2 for r in rows)
@@ -350,7 +369,8 @@ async def test_every_page_keeps_two_buttons_a_row_and_goes_back_to_settings(
 @pytest.mark.parametrize("page", settings_admin.PAGES, ids=lambda p: p.key)
 def test_every_field_is_a_setting_the_store_holds(store, page):
     for field in page.fields:
-        want = {"toggle": bool, "stepper": int, "users": list}[field.kind]
+        want = {"toggle": bool, "stepper": int, "users": list,
+                "cycler": str}[field.kind]
         assert type(getattr(store.settings, field.key)) is want
 
 
@@ -359,6 +379,7 @@ async def test_every_stepper_button_fits_the_route_and_the_limit_at_its_edges(
         store, page):
     # A stepper's offered values change with the setting, so walk its edges
     # as well as its default.
+    _set_up(store, *CONNECTIONS)
     for field in page.fields:
         if field.kind != "stepper":
             continue
@@ -600,9 +621,9 @@ async def test_a_stepper_save_that_fails_is_undone_and_the_admin_is_told(
         "Couldn't save that. Try again.", True)
 
 
-def test_the_alarms_failed_requests_auto_fix_and_tickets_pages_come_after_messages():
+def test_the_pages_follow_the_panels_order_with_connections_first():
     assert [p.key for p in settings_admin.PAGES] == [
-        "messages", "alarms", "retries", "autofix", "tickets"]
+        "connections", "messages", "alarms", "retries", "autofix", "tickets"]
 
 
 # --- the Failed requests page (story 6) -------------------------------------
@@ -1169,3 +1190,318 @@ def test_the_shared_ages_rule_refuses_auto_close_at_or_below_the_delay():
 
 async def test_the_tickets_page_has_no_restart_note(store):
     assert "restart" not in _text(await _tap(store, TICKETS)).lower()
+
+
+# --- the Connections page (stories 13, 14, 15) --------------------------------
+
+CONN = f"{ADMIN_SETTINGS}:connections"
+BOOST_LABEL = "Auto-bump priority"
+SHARE_LABEL = "Inactive Share after (days)"
+SEARCHES_LABEL = "Searches per pass"
+SHARE_REASON = "Inactive Share days must be a whole number of 1 or more."
+SEARCHES_REASON = "Searches per pass must be a whole number from 1 to 500."
+NONE_SET_UP = ("None of the connections these options belong to is set up. "
+               "Set them up in the admin panel.")
+# Each connection's setting keys on the page, by connection.
+CONN_OPTIONS = {
+    "bazarr": ("bazarr_fetch_subtitles", "bazarr_searches_per_pass"),
+    "tautulli": ("inactive_share_days",),
+    "sabnzbd": ("sabnzbd_boost",)}
+
+
+def _option_keys(upd):
+    return {data.split(":")[2] for _, data in _buttons(upd)
+            if data.startswith(f"{CONN}:")}
+
+
+async def test_the_connections_page_has_the_share_days_the_boost_and_the_subtitle_options(
+        store):
+    _set_up(store, *CONNECTIONS)
+    store.settings.inactive_share_days = 60
+    store.settings.bazarr_searches_per_pass = 20
+    store.settings.sabnzbd_boost = "off"
+    upd = await _tap(store, CONN)
+    text = _text(upd)
+    assert text.startswith("🔌 <b>Connections</b>")
+    assert f"{SHARE_LABEL}: 60" in text
+    assert f"{SEARCHES_LABEL}: 20" in text
+    assert _buttons(upd) == [
+        ("✅ Fetch subtitles for tracked titles",
+         f"{CONN}:bazarr_fetch_subtitles:0"),
+        ("➖ 5", f"{CONN}:bazarr_searches_per_pass:15"),
+        ("➕ 5", f"{CONN}:bazarr_searches_per_pass:25"),
+        ("➖ 10", f"{CONN}:inactive_share_days:50"),
+        ("➕ 10", f"{CONN}:inactive_share_days:70"),
+        (f"🔁 {BOOST_LABEL}: Off", f"{CONN}:sabnzbd_boost:1"),
+        ("⬅️ Settings", ADMIN_SETTINGS)]
+
+
+@pytest.mark.parametrize("name", CONNECTIONS)
+async def test_an_option_shows_only_when_its_own_connection_is_set_up(
+        store, name):
+    _set_up(store, name)
+    assert _option_keys(await _tap(store, CONN)) == set(CONN_OPTIONS[name])
+
+
+@pytest.mark.parametrize("blank", ["url", "api_key"])
+@pytest.mark.parametrize("name", CONNECTIONS)
+async def test_a_connection_with_no_address_or_no_key_hides_only_its_own_options(
+        store, name, blank):
+    _set_up(store, *CONNECTIONS)
+    setattr(store.settings, f"{name}_{blank}", "")
+    others = {k for n in CONNECTIONS if n != name for k in CONN_OPTIONS[n]}
+    assert _option_keys(await _tap(store, CONN)) == others
+
+
+async def test_with_no_connection_set_up_the_page_says_so_and_has_no_options(
+        store):
+    store.settings.usher_public_url = ""
+    upd = await _tap(store, CONN)
+    assert NONE_SET_UP in _text(upd)
+    assert _buttons(upd) == [("⬅️ Settings", ADMIN_SETTINGS)]
+
+
+async def test_with_no_connection_set_up_the_page_links_to_the_panel(store):
+    store.settings.usher_public_url = "https://usher.example.com/admin/"
+    upd = await _tap(store, CONN)
+    links = [(b.text, b.url) for row in _markup(upd).inline_keyboard
+             for b in row if b.url]
+    assert links == [("🌐 Open admin panel", "https://usher.example.com/admin")]
+    assert _buttons(upd)[-1] == ("⬅️ Settings", ADMIN_SETTINGS)
+
+
+async def test_a_page_with_a_connection_set_up_does_not_say_none_is_set_up(
+        store):
+    _set_up(store, "tautulli")
+    assert "None of the connections" not in _text(await _tap(store, CONN))
+
+
+async def test_a_rejected_panel_link_redraws_the_empty_connections_page_without_it(
+        store):
+    from telegram.error import BadRequest
+    store.settings.usher_public_url = "http://localhost:8080"
+    upd = make_update(callback_data=CONN, user_id=ADMIN)
+    q = upd.callback_query
+    real_edit = q.edit_message_text
+
+    def refuse_urls(kwargs):
+        if any(b.url for row in kwargs["reply_markup"].inline_keyboard
+               for b in row):
+            raise BadRequest("Button_url_invalid")
+
+    async def edit(text, **kwargs):
+        refuse_urls(kwargs)
+        return await real_edit(text, **kwargs)
+
+    async def reply(text, **kwargs):
+        refuse_urls(kwargs)
+
+    q.edit_message_text = edit
+    q.message.reply_text = reply
+    await settings_card(upd, _ctx(store))
+    shown = q.edits[-1]
+    assert "None of the connections these options belong to is set up." \
+        in shown["text"]
+    assert not [b for row in shown["reply_markup"].inline_keyboard
+                for b in row if b.url]
+
+
+async def test_the_page_shows_no_key_and_no_address(store):
+    _set_up(store, *CONNECTIONS)
+    store.settings.usher_public_url = "https://usher.example.com"
+    upd = await _tap(store, CONN)
+    shown = _text(upd) + " ".join(
+        f"{b.text} {b.callback_data}" for row in _markup(upd).inline_keyboard
+        for b in row)
+    for secret in (*SECRET_KEYS.values(), *ADDRESSES.values()):
+        assert secret not in shown
+
+
+def test_no_field_on_the_page_edits_a_key_address_or_token():
+    from dataclasses import fields
+    from settings import Settings
+    secret = {f.name for f in fields(Settings)
+              if f.name.endswith(("_url", "_api_key", "_token"))}
+    assert {"tautulli_api_key", "sabnzbd_url", "bazarr_api_key"} <= secret
+    page = next(p for p in settings_admin.PAGES if p.key == "connections")
+    assert not secret & {f.key for f in page.fields}
+
+
+@pytest.mark.parametrize("key,tap", [
+    ("inactive_share_days", 50), ("inactive_share_days", 70),
+    ("bazarr_searches_per_pass", 15), ("bazarr_searches_per_pass", 25)])
+async def test_a_number_tap_saves_the_stepped_value_and_redraws(store, key, tap):
+    _set_up(store, *CONNECTIONS)
+    upd = await _tap(store, f"{CONN}:{key}:{tap}")
+    assert getattr(store.settings, key) == tap
+    assert _on_disk(store)[key] == tap
+    label = SHARE_LABEL if key == "inactive_share_days" else SEARCHES_LABEL
+    assert f"{label}: {tap}" in _text(upd)
+
+
+@pytest.mark.parametrize("key,tap,reason", [
+    ("inactive_share_days", 0, SHARE_REASON),
+    ("inactive_share_days", -10, SHARE_REASON),
+    ("bazarr_searches_per_pass", 0, SEARCHES_REASON),
+    ("bazarr_searches_per_pass", 501, SEARCHES_REASON)])
+async def test_a_number_tap_outside_the_panels_range_is_refused_and_nothing_is_saved(
+        store, key, tap, reason):
+    _set_up(store, *CONNECTIONS)
+    before = store.settings.to_dict()
+    upd = await _tap(store, f"{CONN}:{key}:{tap}")
+    assert upd.callback_query.answers[-1] == (reason, True)
+    assert not upd.callback_query.edits
+    assert store.settings.to_dict() == before
+
+
+async def test_a_step_that_would_cross_the_bottom_offers_the_bottom_and_the_button_at_it_offers_a_step_the_card_refuses(
+        store):
+    _set_up(store, *CONNECTIONS)
+    store.settings.inactive_share_days = 4
+    assert ("➖ 10", f"{CONN}:inactive_share_days:1") in _buttons(
+        await _tap(store, CONN))
+    store.settings.inactive_share_days = 1
+    assert ("➖ 10", f"{CONN}:inactive_share_days:-9") in _buttons(
+        await _tap(store, CONN))
+
+
+async def test_the_searches_plus_button_at_the_top_offers_a_step_the_card_refuses(
+        store):
+    _set_up(store, "bazarr")
+    store.settings.bazarr_searches_per_pass = 500
+    assert ("➕ 5", f"{CONN}:bazarr_searches_per_pass:505") in _buttons(
+        await _tap(store, CONN))
+
+
+async def test_the_share_days_have_no_top(store):
+    _set_up(store, "tautulli")
+    await _tap(store, f"{CONN}:inactive_share_days:100000")
+    assert store.settings.inactive_share_days == 100000
+
+
+async def test_the_fetch_toggle_tap_flips_only_that_setting_and_saves_it(store):
+    _set_up(store, *CONNECTIONS)
+    before = store.settings.to_dict()
+    upd = await _tap(store, f"{CONN}:bazarr_fetch_subtitles:0")
+    assert store.settings.bazarr_fetch_subtitles is False
+    assert _on_disk(store)["bazarr_fetch_subtitles"] is False
+    after = store.settings.to_dict()
+    assert {k for k in after if after[k] != before[k]} == {
+        "bazarr_fetch_subtitles"}
+    assert ("⬜ Fetch subtitles for tracked titles",
+            f"{CONN}:bazarr_fetch_subtitles:1") in _buttons(upd)
+
+
+BOOST_NAMES = {"off": "Off", "high": "High priority", "force": "Force"}
+
+
+@pytest.mark.parametrize("current,offered", [
+    ("off", 1), ("high", 2), ("force", 0)])
+async def test_the_boost_button_shows_the_choice_and_offers_the_next_one_round(
+        store, current, offered):
+    _set_up(store, "sabnzbd")
+    store.settings.sabnzbd_boost = current
+    shown = f"🔁 {BOOST_LABEL}: {BOOST_NAMES[current]}"
+    assert (shown, f"{CONN}:sabnzbd_boost:{offered}") in _buttons(
+        await _tap(store, CONN))
+
+
+@pytest.mark.parametrize("tap,want", [(0, "off"), (1, "high"), (2, "force")])
+async def test_a_boost_tap_sets_the_choice_it_carries_and_saves_it(
+        store, tap, want):
+    _set_up(store, "sabnzbd")
+    store.settings.sabnzbd_boost = "high" if want != "high" else "off"
+    upd = await _tap(store, f"{CONN}:sabnzbd_boost:{tap}")
+    assert store.settings.sabnzbd_boost == want
+    assert _on_disk(store)["sabnzbd_boost"] == want
+    assert f"🔁 {BOOST_LABEL}: {BOOST_NAMES[want]}" in [
+        text for text, _ in _buttons(upd)]
+
+
+async def test_a_boost_tap_for_a_choice_that_does_not_exist_changes_nothing_and_redraws(
+        store):
+    _set_up(store, "sabnzbd")
+    store.settings.sabnzbd_boost = "high"
+    before = store.settings.to_dict()
+    upd = await _tap(store, f"{CONN}:sabnzbd_boost:3")
+    assert store.settings.to_dict() == before
+    assert f"🔁 {BOOST_LABEL}: High priority" in [
+        text for text, _ in _buttons(upd)]
+
+
+@pytest.mark.parametrize("tap", [
+    f"{CONN}:inactive_share_days:50", f"{CONN}:sabnzbd_boost:1",
+    f"{CONN}:bazarr_fetch_subtitles:0", f"{CONN}:bazarr_searches_per_pass:25"])
+async def test_a_tap_on_an_option_whose_connection_is_not_set_up_changes_nothing(
+        store, tap):
+    before = store.settings.to_dict()
+    upd = await _tap(store, tap)
+    assert store.settings.to_dict() == before
+    assert NONE_SET_UP in _text(upd)
+
+
+async def test_a_tap_on_a_hidden_option_redraws_the_options_that_are_shown(
+        store):
+    _set_up(store, "tautulli")
+    before = store.settings.to_dict()
+    upd = await _tap(store, f"{CONN}:sabnzbd_boost:1")
+    assert store.settings.to_dict() == before
+    assert _option_keys(upd) == {"inactive_share_days"}
+
+
+@pytest.mark.parametrize("tap,key", [
+    (f"{CONN}:inactive_share_days:50", "inactive_share_days"),
+    (f"{CONN}:sabnzbd_boost:1", "sabnzbd_boost"),
+    (f"{CONN}:bazarr_fetch_subtitles:0", "bazarr_fetch_subtitles")])
+async def test_a_connections_save_that_fails_is_undone_and_the_admin_is_told(
+        store, monkeypatch, tap, key):
+    _set_up(store, *CONNECTIONS)
+    was = getattr(store.settings, key)
+    _break_save(store, monkeypatch)
+    upd = await _tap(store, tap)
+    assert getattr(store.settings, key) == was
+    assert upd.callback_query.answers[-1] == (
+        "Couldn't save that. Try again.", True)
+
+
+CONN_TAPS = [f"{CONN}:inactive_share_days:50", f"{CONN}:sabnzbd_boost:1",
+             f"{CONN}:bazarr_fetch_subtitles:0"]
+
+
+@pytest.mark.parametrize("data", CONN_TAPS)
+async def test_a_user_cannot_tap_the_connections_page_and_nothing_changes(
+        store, data):
+    _set_up(store, *CONNECTIONS)
+    await _assert_user_refused(store, data)
+
+
+@pytest.mark.parametrize("data", CONN_TAPS)
+async def test_the_admin_in_a_group_cannot_tap_the_connections_page_and_nothing_changes(
+        store, data):
+    _set_up(store, *CONNECTIONS)
+    await _assert_group_admin_refused(store, data)
+
+
+def test_the_share_days_and_searches_are_in_the_shared_limits_table():
+    from settings import WHOLE_NUMBER_LIMITS
+    assert WHOLE_NUMBER_LIMITS["inactive_share_days"] == (
+        "Inactive Share days", 1, None)
+    assert WHOLE_NUMBER_LIMITS["bazarr_searches_per_pass"] == (
+        "Searches per pass", 1, 500)
+
+
+async def test_the_connections_page_and_menu_name_no_service(store):
+    _set_up(store, *CONNECTIONS)
+    store.settings.usher_public_url = "https://usher.example.com"
+    shown = _text(await _tap(store, CONN)) + _text(
+        await _tap(store, ADMIN_SETTINGS))
+    assert not re.search(r"Bazarr|Tautulli|SABnzbd|Sonarr|Radarr|Seerr", shown)
+
+
+async def test_a_boost_tap_with_no_value_changes_nothing_and_redraws(store):
+    _set_up(store, "sabnzbd")
+    store.settings.sabnzbd_boost = "force"
+    before = store.settings.to_dict()
+    upd = await _tap(store, f"{CONN}:sabnzbd_boost")
+    assert store.settings.to_dict() == before
+    assert f"🔁 {BOOST_LABEL}: Force" in [text for text, _ in _buttons(upd)]

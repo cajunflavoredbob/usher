@@ -2964,7 +2964,7 @@ async def sonarr_post(request: web.Request) -> web.Response:
     return await _arr_post(request, "sonarr", "Sonarr")
 
 
-BAZARR_SEARCHES_MAX = 500
+BAZARR_SEARCHES_MAX = WHOLE_NUMBER_LIMITS["bazarr_searches_per_pass"][2]
 
 
 async def bazarr_post(request: web.Request) -> web.Response:
@@ -2981,8 +2981,9 @@ async def bazarr_post(request: web.Request) -> web.Response:
     if url_err:
         return await _topic_error_async(
             request, "bazarr", f"Bazarr URL: {url_err}", form)
+    label, low, top = WHOLE_NUMBER_LIMITS["bazarr_searches_per_pass"]
     searches, err = _whole_number(form, s, "bazarr_searches_per_pass",
-                                  "Searches per pass", 1, BAZARR_SEARCHES_MAX)
+                                  label, low, top)
     if err:
         return await _topic_error_async(request, "bazarr", err, form)
     s.bazarr_url = url
@@ -3349,15 +3350,11 @@ async def tautulli_post(request: web.Request) -> web.Response:
     url_err = validate_public_url(value) if value else None
     if url_err:
         return _topic_error(request, "tautulli", f"Tautulli URL: {url_err}", form)
-    days_raw = (form.get("inactive_share_days") or "").strip()
-    try:
-        days = int(days_raw)
-        if days < 1:
-            raise ValueError
-    except ValueError:
-        return _topic_error(
-            request, "tautulli",
-            "Inactive Share days must be a positive integer.", form)
+    label, low, high = WHOLE_NUMBER_LIMITS["inactive_share_days"]
+    days, days_err = whole_number_in_range(
+        form.get("inactive_share_days") or "", label, low, high)
+    if days_err:
+        return _topic_error(request, "tautulli", days_err, form)
     s.tautulli_url = value
     s.tautulli_api_key = _form_secret(
         form, "tautulli_api_key", s.tautulli_api_key, clearable=True)

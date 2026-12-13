@@ -100,7 +100,7 @@ def whole_number_in_range(raw, label: str, low: int,
     return value, ""
 
 
-# The alarm and retry limits: (label in the error, lowest, highest or None).
+# The panel and bot whole-number limits: (label in the error, lowest, highest or None).
 WHOLE_NUMBER_LIMITS = {
     "low_disk_percent": ("Low disk percent", 0, 100),
     "low_disk_gb": ("Low disk GB", 0, None),
@@ -108,6 +108,8 @@ WHOLE_NUMBER_LIMITS = {
     "daily_autofix_limit": ("Per-user daily limit", 1, None),
     "followup_delay_days": ("Follow-up delay", 1, None),
     "autoclose_days": ("Auto-close age", 1, None),
+    "inactive_share_days": ("Inactive Share days", 1, None),
+    "bazarr_searches_per_pass": ("Searches per pass", 1, 500),
 }
 
 
