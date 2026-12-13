@@ -39,6 +39,7 @@ FAMILIES = {
     "tk_fix": f"{cp.TK_FIX}:9",
     "tk_fix_redownload": f"{cp.TK_FIX_REDOWNLOAD}:9",
     "tk_fix_mark_failed": f"{cp.TK_FIX_MARK_FAILED}:9",
+    "tk_fix_confirm": f"{cp.TK_FIX_CONFIRM}:9:d",
     "tk_fix_sub_search": f"{cp.TK_FIX_SUB_SEARCH}:9",
     "tk_fix_sub_replace": f"{cp.TK_FIX_SUB_REPLACE}:9",
     "tk_fix_sub_sync": f"{cp.TK_FIX_SUB_SYNC}:9",

@@ -14,6 +14,7 @@ from bot.shared import new_ticket_dm_kb
 from bot.tickets import apply_fix, tk_back, tk_close_menu, tk_fix
 from fix_result import FixResult
 from seerr import IssueListItem
+from sonarr import FixScope, SonarrEpisode, SonarrSeries
 from tests._handler_harness import make_ctx, make_update
 
 ADMIN_ID = 999
@@ -166,12 +167,18 @@ async def test_mark_failed_that_did_not_run_leaves_reason_and_ticket_back():
     ctx.bot.delete_message.assert_awaited_once()
 
 
-async def test_whole_season_fix_leaves_sonarr_reason_and_ticket_back():
+async def test_whole_season_fix_stops_at_the_confirm_step_with_no_progress_card():
     ctx = _ctx(media_type="tv", problem_season=1, problem_episode=None)
+    ctx.bot_data["seerr"].get_tv_seasons.return_value = ([], 42)
+    ctx.bot_data["sonarr"].read_scope.return_value = (
+        FixScope(series=SonarrSeries(id=8, title="Show"), season=1,
+                 episodes=[SonarrEpisode(1, 1, 1, "Pilot", True, 9)]), None)
     upd = await _fix(ctx)
     edit = upd.callback_query.edits[-1]
-    assert "it has to be fixed by hand" in edit["text"]
-    assert _flat(edit["reply_markup"]) == [TICKET_BACK]
+    assert "This will delete and re-search 1 episode file across 1 season." in edit["text"]
+    assert _flat(edit["reply_markup"]) == [
+        ("✅ Redownload 1 episode file across 1 season", "tkfc:5:d"),
+        ("❌ Cancel", f"{TK_BACK}:5")]
     ctx.bot.send_message.assert_not_awaited()
 
 

@@ -217,12 +217,12 @@ async def test_fix_menu_for_an_episode_says_sonarr_is_not_configured():
     assert "Sonarr: not configured." in text and "Radarr" not in text
 
 
-async def test_fix_menu_for_a_whole_season_ticket_shows_the_refusal_only():
-    ctx = _admin_ctx(problem_episode=None)
+async def test_fix_menu_for_a_resolved_ticket_shows_the_refusal_only():
+    ctx = _admin_ctx(problem_episode=None, status=2)
     upd = make_update(callback_data="tkf:5", user_id=ADMIN)
     await tk_fix(upd, ctx)
     edit = upd.callback_query.edits[-1]
-    assert "only works on individual episodes" in edit["text"]
+    assert "already resolved" in edit["text"]
     callbacks = [b.callback_data for row in edit["reply_markup"].inline_keyboard
                  for b in row]
     assert len(callbacks) == 1 and callbacks[0].endswith(":5")
@@ -233,7 +233,7 @@ async def test_fix_refusal_records_its_message_so_the_gated_back_works():
     import pytest
     from telegram.ext import ApplicationHandlerStop
     from bot.shared import global_btn_gate, record_btn
-    ctx = _admin_ctx(problem_episode=None)
+    ctx = _admin_ctx(problem_episode=None, status=2)
     # A newer button message exists, so the older Ticket DM (id 100) is not
     # the latest one the gate knows about.
     record_btn(ctx.application, ADMIN,

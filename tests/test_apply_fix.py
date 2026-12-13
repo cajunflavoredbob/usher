@@ -10,6 +10,7 @@ import pytest
 
 from bot.tickets import apply_fix
 from fix_result import FixResult
+from sonarr import FixScope, SonarrEpisode, SonarrSeries
 from seerr import IssueListItem
 from tests._handler_harness import make_ctx, make_update
 
@@ -120,19 +121,25 @@ async def test_get_issue_failure_surfaces_friendly_message():
     ctx.bot_data["store"].add_pending_autofix.assert_not_called()
 
 
-# --- whole-season TV rejected ---
+# --- whole-season TV: the Admin's Fix asks for a confirm first (see
+# tests/test_whole_scope_fix.py for the whole-scope Fix itself) ---
 
 
-async def test_whole_season_tv_rejected():
+async def test_whole_season_tv_redownload_stops_at_the_confirm_step():
     upd = make_update(callback_data="tkfd:42", user_id=999)
     ctx = make_ctx(admin_id=999)
     ctx.bot_data["seerr"].get_issue.return_value = _ticket(
         media_type="tv", season=1, episode=None,
     )
+    ctx.bot_data["seerr"].get_tv_seasons.return_value = ([], 42)
+    ctx.bot_data["sonarr"].read_scope.return_value = (
+        FixScope(series=SonarrSeries(id=8, title="Show"), season=1,
+                 episodes=[SonarrEpisode(1, 1, 1, "Pilot", True, 9)]), None)
     await apply_fix(upd, ctx, strategy="redownload")
     text = upd.callback_query.edits[-1]["text"]
-    assert "only works on individual episodes" in text
-    # Neither radarr.auto_fix nor sonarr.auto_fix_episode hit
+    assert "This will delete and re-search 1 episode file across 1 season." in text
+    # Nothing was deleted, searched or enqueued
+    ctx.bot_data["sonarr"].auto_fix_scope.assert_not_called()
     ctx.bot_data["sonarr"].auto_fix_episode.assert_not_called()
     ctx.bot_data["radarr"].auto_fix.assert_not_called()
     ctx.bot_data["store"].add_pending_autofix.assert_not_called()

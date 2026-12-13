@@ -41,7 +41,7 @@ from http_util import user_friendly_message
 from radarr import RadarrClient
 from seerr import ISSUE_STATUS_RESOLVED, PlexTokenInvalidError, SeerrClient
 from radarr import PREVIEW_UNKNOWN_MOVIE
-from sonarr import PREVIEW_UNKNOWN, SonarrClient
+from sonarr import PREVIEW_UNKNOWN, PREVIEW_UNKNOWN_SCOPE, SonarrClient
 from store import UserStore
 
 from bot.ask_admin import mark_failed_button
@@ -56,6 +56,8 @@ from bot.callback_prefixes import (
     TK_CLOSE_DIRECT,
     TK_CLOSE_WITH_COMMENT,
     TK_FIX,
+    TK_FIX_CONFIRM,
+    TK_FIX_MARK_FAILED,
     TK_FIX_REDOWNLOAD,
     TK_FIX_SUB_LANG,
     TK_FIX_SUB_REPLACE,
@@ -574,6 +576,7 @@ async def tk_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     target = ""
     refusal = ""
     subtitle_actions = False
+    whole = False
     seerr = ctx.bot_data.get("seerr")
     sonarr = ctx.bot_data.get("sonarr")
     if seerr is not None:
@@ -582,14 +585,20 @@ async def tk_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await q.edit_message_text(f"🔧 Fix #{ticket_id} - checking...")
         try:
             fix_ctx, err = await resolve_fix_context(
-                seerr, ticket_id, action_name="Fix", preview=True)
+                seerr, ticket_id, action_name="Fix", preview=True,
+                allow_whole=True)
             if fix_ctx is not None:
+                # The subtitle actions stay per episode: a whole season or
+                # show gets Redownload and Mark Failed only.
                 subtitle_actions = (
                     fix_ctx.issue_type == ISSUE_TYPE_SUBTITLES
+                    and not fix_ctx.whole
                     and ctx.bot_data.get("bazarr") is not None
                     and _arr_refusal(ctx.bot_data, fix_ctx.media) == "")
+                whole = fix_ctx.whole
                 target = await describe_fix_target(
-                    fix_ctx.media, fix_ctx.season, fix_ctx.episode, sonarr)
+                    fix_ctx.media, fix_ctx.season, fix_ctx.episode, sonarr,
+                    allow_whole=True)
                 # The line is the Ticket's own kind: a missing arr for that
                 # kind says so, and the other kind's arr is never mentioned.
                 target = _arr_refusal(ctx.bot_data, fix_ctx.media) or target
@@ -626,6 +635,10 @@ async def tk_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         warning = ("Search, Replace and Sync subtitles leave the video alone.\n"
                    "⚠️ Only Redownload and Mark Failed delete the current "
                    "video file from disk before searching for a replacement.")
+    elif whole:
+        warning = ("⚠️ Both options delete every episode file counted above "
+                   "from disk before searching for replacements. You will be "
+                   "asked to confirm first.")
     else:
         warning = ("⚠️ Both options delete the current file from disk before "
                    "searching for a replacement.")
@@ -907,6 +920,18 @@ class _FixContext:
     issue_type: Optional[int] = None   # the Ticket's Issue type (Seerr's number)
     reporter_id: Optional[int] = None  # the Reporter's Seerr user id
 
+    @property
+    def whole(self) -> bool:
+        """True for a whole season or whole show (a TV Ticket with no
+        episode); only the Admin's Fix reaches one."""
+        return self.media.get("type") == "tv" and not self.episode
+
+    @property
+    def scope_season(self) -> Optional[int]:
+        """The season a whole-scope Fix covers; None for a whole show (Seerr
+        writes "all seasons" as season 0, or none)."""
+        return self.season or None
+
 
 # Start of the resolve_fix_context error that a retry can fix.
 _FETCH_FAILED = "Couldn't fetch ticket"
@@ -914,14 +939,18 @@ _FETCH_FAILED = "Couldn't fetch ticket"
 
 async def resolve_fix_context(
     seerr: SeerrClient, ticket_id: int, *, action_name: str,
-    preview: bool = False,
+    preview: bool = False, allow_whole: bool = False,
 ) -> tuple[Optional[_FixContext], Optional[str]]:
     """Fetch the ticket + media title + tvdb_id and return a _FixContext.
     On any unrecoverable failure returns (None, user_facing_error_string).
     Best-effort lookups (title, tvdb_id) don't fail the whole flow.
     preview: the caller only needs the media to describe the target, so the
     title lookup (the label goes unused) is skipped for TV; a movie keeps it
-    because its title is the line the preview shows."""
+    because its title is the line the preview shows.
+    allow_whole: only the Admin's Fix menu, apply_fix and its confirm step
+    pass it; a TV Ticket with no episode (a whole season, or a whole show)
+    then resolves instead of being refused. Every other caller keeps the
+    refusal."""
     try:
         ticket = await seerr.get_issue(ticket_id)
     except Exception as exc:
@@ -939,7 +968,8 @@ async def resolve_fix_context(
     # season may be None on garbage/fork payloads even when episode is set;
     # letting that through would query Sonarr with an empty seasonNumber
     # filter (= every episode in the series) ahead of a delete workflow.
-    if media_type == "tv" and (season is None or not episode):
+    if media_type == "tv" and (season is None or not episode) and not (
+            allow_whole and not episode):
         return None, (
             f"{action_name} only works on individual episodes or movies, not "
             f"whole seasons or shows. For #{ticket_id}, it has to be fixed by hand."
@@ -1117,8 +1147,71 @@ class _ProgressCard:
         self.message_id = None
 
 
-async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *, strategy: str) -> None:
+_CONFIRM_LETTER: Final = {"redownload": "d", "mark_failed": "m"}
+_STRATEGY_FOR_LETTER: Final = {v: k for k, v in _CONFIRM_LETTER.items()}
+
+
+async def _confirm_whole_fix(q, ctx, fix: "_FixContext", strategy: str,
+                             action_name: str, back: str) -> None:
+    """The confirm step of a whole-season or whole-show Fix: reads how many
+    episode files it would delete and shows the count with a confirm button
+    and Cancel (the Ticket card, as the Fix menu's Back goes). Nothing is
+    deleted or searched here. A scope the download system can't read, or one
+    with no file in it, ends with the reason and a Ticket back button."""
+    sonarr: Optional[SonarrClient] = ctx.bot_data.get("sonarr")
+    ticket_id = fix.ticket_id
+    ticket_back = InlineKeyboardMarkup([[InlineKeyboardButton(
+        "⬅️ Ticket", callback_data=f"{back}:{ticket_id}")]])
+    refusal = _arr_refusal(ctx.bot_data, fix.media)
+    tvdb_id = fix.media.get("tvdb_id")
+    if not refusal and not tvdb_id:
+        refusal = "Couldn't find TVDb ID for this show."
+    scope = None
+    if not refusal:
+        try:
+            scope, err = await sonarr.read_scope(tvdb_id, fix.scope_season)
+        except Exception as exc:
+            logger.exception("couldn't read the scope for #%d", ticket_id)
+            err = FixResult.failed(user_friendly_message(exc))
+        if err is not None:
+            refusal = err.message
+    if refusal:
+        await _edit_result(q, ctx, f"⚠️ {action_name} for #{ticket_id} didn't "
+                           f"run: {refusal}", ticket_back)
+        return
+    text = (f"⚠️ {action_name} for #{ticket_id}\n{fix.label}\n"
+            f"{scope.line}\n\n"
+            f"This will delete and re-search {scope.count_text}.")
+    kb = InlineKeyboardMarkup([[
+        InlineKeyboardButton(
+            f"✅ {action_name} {scope.count_text}",
+            callback_data=f"{TK_FIX_CONFIRM}:{ticket_id}:{_CONFIRM_LETTER[strategy]}"),
+        InlineKeyboardButton("❌ Cancel", callback_data=f"{back}:{ticket_id}"),
+    ]])
+    await _edit_result(q, ctx, text, kb)
+
+
+async def tk_fix_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Admin tapped the confirm button of a whole-season or whole-show Fix:
+    runs it. Redownload and Mark Failed on such a Ticket only get here."""
+    q = update.callback_query
+    if not await require_admin(q, ctx, action_label="tk_fix_confirm"):
+        return
+    strategy = _STRATEGY_FOR_LETTER.get(q.data.rsplit(":", 1)[-1])
+    if strategy is None:
+        await q.answer()
+        logger.warning("Unparseable callback data: %r", q.data)
+        return
+    await apply_fix(update, ctx, strategy=strategy, confirmed=True)
+
+
+async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
+                    strategy: str, confirmed: bool = False) -> None:
     """Shared admin-fix path. strategy is 'redownload' or 'mark_failed'.
+
+    A whole-season or whole-show Ticket (no episode) first shows a confirm
+    step with the count of episode files (see _confirm_whole_fix); only the
+    confirm button, which calls this with confirmed=True, runs the Fix.
 
     Once the Fix starts (the ticket resolved and no other fix runs on the
     title), the Ticket card shows the Ticket again with its buttons and the
@@ -1133,14 +1226,17 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *, strategy:
         return
     await q.answer()
     try:
-        ticket_id = int(q.data.split(":", 1)[1])
+        ticket_id = int(q.data.split(":")[1])
     except (ValueError, IndexError):
         logger.warning("Unparseable callback data: %r", q.data)
         return
     # Read before the first edit below strips the keyboard.
     from_list = _opened_from_list(q.message)
     from_dm = _opened_from_dm(q.message)
-    retry = q.data
+    # Try again always goes back through the Fix button itself (and, on a
+    # whole season or show, its confirm step).
+    retry = (f"{TK_FIX_REDOWNLOAD if strategy == 'redownload' else TK_FIX_MARK_FAILED}"
+             f":{ticket_id}")
     seerr: SeerrClient = ctx.bot_data["seerr"]
     radarr: Optional[RadarrClient] = ctx.bot_data.get("radarr")
     sonarr: Optional[SonarrClient] = ctx.bot_data.get("sonarr")
@@ -1151,13 +1247,19 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *, strategy:
     # tapped again while the Seerr calls run.
     await edit_or_send(q, f"⏳ Starting {action_name} for #{ticket_id}...")
 
-    fix, err = await resolve_fix_context(seerr, ticket_id, action_name=action_name)
+    fix, err = await resolve_fix_context(seerr, ticket_id, action_name=action_name,
+                                         allow_whole=True)
     if err is not None:
         fetch_failed = err.startswith(_FETCH_FAILED)
         await _edit_result(q, ctx, err, _fix_end_markup(
             ticket_id, from_list, retry if fetch_failed else None, from_dm))
         return
     assert fix is not None
+    if fix.whole and not confirmed:
+        await _confirm_whole_fix(
+            q, ctx, fix, strategy, action_name,
+            TK_BACK_LIST if from_list else TK_BACK_DM if from_dm else TK_BACK)
+        return
 
     # Per-media serialization: a second trigger for the same
     # title - a racing double-tap that beat the edit above, or a user autofix
@@ -1178,13 +1280,16 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *, strategy:
         await _restore_ticket_card(update, q, ctx, ticket_id, from_list, from_dm)
 
         # Read before the Fix deletes anything, so the folder is known.
-        plex_target = await read_plex_target(
+        # A whole season or show doesn't wait for Plex: it is complete when
+        # the download system has the files.
+        plex_target = PlexTarget() if fix.whole else await read_plex_target(
             ctx.bot_data.get("plex_server"), rating_key=fix.rating_key,
             media_type=fix.media["type"], season=fix.season,
             episode=fix.episode)
         action: FixAction = "fix" if strategy == "redownload" else "mark_failed"
         result = await run_arr_action(
             fix.media, fix.season, fix.episode, radarr, sonarr, action=action,
+            allow_whole=True,
         )
 
         if result.status == "failed":
@@ -1626,11 +1731,15 @@ async def run_arr_action(
     sonarr: Optional[SonarrClient],
     *,
     action: FixAction,
+    allow_whole: bool = False,
 ) -> FixResult:
     """Run the configured Arr action against the media. `action="fix"` is the
     plain delete+search (Auto-fix); `action="mark_failed"` adds the blocklist
     step (Mark Failed). Returns FixResult (see fix_result.py for the
-    ok/partial/failed status semantics and should_poll heuristic)."""
+    ok/partial/failed status semantics and should_poll heuristic).
+    A TV title with no episode (a whole season or show) is refused unless
+    `allow_whole` is set; only apply_fix, the Admin's Fix, passes it, after
+    its confirm step."""
     op_label = "Auto-fix" if action == "fix" else "Mark Failed"
     try:
         if media["type"] == "movie":
@@ -1642,7 +1751,7 @@ async def run_arr_action(
         if media["type"] == "tv":
             if not sonarr:
                 return FixResult.failed("The download system isn't set up for shows.")
-            if not episode:
+            if not episode and not allow_whole:
                 # Whole-season / whole-show variants are too destructive.
                 return FixResult.failed(
                     f"{op_label} only works on individual episodes, not whole seasons."
@@ -1650,6 +1759,10 @@ async def run_arr_action(
             tvdb_id = media.get("tvdb_id")
             if not tvdb_id:
                 return FixResult.failed("Couldn't find TVDb ID for this show.")
+            if not episode:
+                if action == "fix":
+                    return await sonarr.auto_fix_scope(tvdb_id, season or None)
+                return await sonarr.mark_failed_scope(tvdb_id, season or None)
             if action == "fix":
                 return await sonarr.auto_fix_episode(tvdb_id, season, episode)
             return await sonarr.mark_failed_episode(tvdb_id, season, episode)
@@ -1661,14 +1774,21 @@ async def run_arr_action(
 
 async def describe_fix_target(
     media: dict, season: Optional[int], episode: Optional[int],
-    sonarr: Optional[SonarrClient],
+    sonarr: Optional[SonarrClient], *, allow_whole: bool = False,
 ) -> str:
     """The file a Fix is about to delete, shown first so a wrong pick is
     visible. A movie: "Movie: <Title> (<Year>)" from the picked title
     ("couldn't check which movie this is" when the media carries no title). A TV episode: "Episode: " and the Sonarr episode (and
     any other episodes its file holds) the typed number resolves to; '' for
     whole seasons or when Sonarr is missing, "couldn't check" when the TVDb
-    id is missing. Never raises."""
+    id is missing. With `allow_whole` (the Admin's Fix menu), a whole season
+    or show gives the count of its episode files instead, such as "Season 2:
+    10 episode files". Never raises."""
+    if (allow_whole and media.get("type") == "tv" and not episode
+            and sonarr is not None):
+        if not media.get("tvdb_id"):
+            return PREVIEW_UNKNOWN_SCOPE
+        return await sonarr.describe_scope(media["tvdb_id"], season or None)
     if media.get("type") == "movie":
         title = media.get("title")
         if not title:

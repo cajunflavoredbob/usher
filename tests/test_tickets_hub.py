@@ -620,14 +620,14 @@ async def test_fix_from_list_fetch_failure_offers_try_again_and_ticket_back():
     assert _flat(edit["reply_markup"]) == [("🔁 Try again", "tkfd:5"), LIST_TICKET_BACK]
 
 
-async def test_fix_from_list_on_a_whole_season_ends_with_ticket_back_only():
+async def test_fix_from_list_on_a_resolved_ticket_ends_with_ticket_back_only():
     ctx = make_ctx(admin_id=ADMIN_ID)
     ctx.bot_data["seerr"].get_issue.return_value = _ticket(
-        id=5, media_type="tv", problem_season=1, problem_episode=None)
+        id=5, media_type="tv", problem_season=1, problem_episode=None, status=2)
     upd = _from_list_submenu(make_update(callback_data="tkfd:5", user_id=ADMIN_ID))
     await apply_fix(upd, ctx, strategy="redownload")
     edit = upd.callback_query.edits[-1]
-    assert "only works on individual episodes or movies" in edit["text"]
+    assert "already resolved" in edit["text"]
     assert _flat(edit["reply_markup"]) == [LIST_TICKET_BACK]
 
 

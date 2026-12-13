@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Fix a whole season or a whole show**: on a Ticket for a whole season, or for all seasons (made in Seerr's own UI), the Admin's Fix menu now offers Redownload and Mark failed, with a line counting its episode files, such as "Season 2: 10 episode files". Tapping either first asks to confirm, naming what it will do ("This will delete and re-search 10 episode files across 1 season."), and Cancel changes nothing. It deletes and searches again only the episodes that have a file, so episodes that never downloaded are not searched, and a whole show covers every season from 1 up and leaves Specials out. With no file in scope it says so and does nothing. Mark failed blocklists each release once, so a season pack is blocklisted once, and deletes a file shared by several episodes once. One Progress card follows the whole run and does not wait for Plex. If some files fail the run carries on with the rest and the card says which episodes failed. A Reporter's Auto-fix on a whole season, the subtitle actions and Auto-fix blocklists on a repeat still work on one episode only.
+
 ### Changed
 
 - **Coming soon message**: users get a Coming soon message on the Digest's Daily, Weekly and Monthly slots, listing the titles Requested on this server that the server has no record of, or holds as unknown, pending or processing, since the last one (available, partly available, deleted and blocklisted titles are left out), each with a details button and Subscribe. It has its own page under Account, Notifications, with its own Daily, Weekly and Monthly ticks (everyone starts on Weekly) and the same 5, 10 or 20 titles setting as the Digest. It leaves out titles the user Requested or Subscribes to, ranks by popularity with "and N more", and never says who Requested a title. The first one opens with an intro and a Notification settings button. With the Coming soon switch off on the panel nothing sends and its button is hidden. Nothing sends for an empty period, and a restart inside the send hour never sends it twice.

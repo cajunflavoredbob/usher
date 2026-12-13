@@ -187,6 +187,10 @@ def make_ctx(*, admin_id: int = 999, user_data: Optional[dict] = None,
         get_series_by_tvdb=AsyncMock(return_value=None),
         get_queue_progress=AsyncMock(return_value=None),
         describe_episode=AsyncMock(return_value=""),
+        describe_scope=AsyncMock(return_value=""),
+        read_scope=AsyncMock(),
+        auto_fix_scope=AsyncMock(),
+        mark_failed_scope=AsyncMock(),
     )
     store = SimpleNamespace(
         get=AsyncMock(return_value=link),

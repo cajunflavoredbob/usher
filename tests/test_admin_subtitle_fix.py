@@ -129,13 +129,21 @@ async def test_without_bazarr_a_subtitles_ticket_keeps_todays_menu(fresh_store):
     assert "Both options" in edit["text"]
 
 
-async def test_a_whole_season_subtitles_ticket_gets_no_fix_choices_at_all(
+async def test_a_whole_season_subtitles_ticket_gets_no_subtitle_actions(
         fresh_store):
     ctx = await _ctx(fresh_store, media_type="tv", season=1, episode=None)
     upd = await _tap(tk_fix, ctx, "tkf:5")
     edit = upd.callback_query.edits[-1]
-    assert _flat(edit["reply_markup"]) == [("⬅️ Back", f"{TK_BACK}:5")]
+    assert _flat(edit["reply_markup"]) == OLD_BUTTONS
+
+
+async def test_a_subtitle_action_on_a_whole_season_ticket_is_refused(
+        fresh_store):
+    ctx = await _ctx(fresh_store, media_type="tv", season=1, episode=None)
+    upd = await _tap(tk_fix_subtitles, ctx, f"{TK_FIX_SUB_SEARCH}:5")
+    edit = upd.callback_query.edits[-1]
     assert "only works on individual episodes or movies" in edit["text"]
+    assert _flat(edit["reply_markup"]) == [("⬅️ Ticket", f"{TK_BACK}:5")]
 
 
 async def test_a_movie_with_no_radarr_is_not_offered_subtitle_actions_that_would_always_be_refused(

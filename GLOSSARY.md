@@ -71,7 +71,7 @@ The kind of problem a Ticket describes: Video, Audio, Subtitles, or Other.
 The part of a show a Ticket covers: one episode, one season, or all seasons. The bot itself offers one episode or a whole season (Specials go to Seerr as season 0, which Seerr treats as all seasons) and has no all-seasons button; a whole-show Ticket is made in Seerr's own UI.
 
 **Fix**:
-Replacing a bad file named in a Ticket.
+Replacing a bad file named in a Ticket. The Admin can also Fix a whole season or a whole show: Redownload or Mark failed first shows a confirm with the count of episode files, then replaces only the episodes that have a file (Specials are left out of a whole show), with one Progress card for the run.
 
 **Redownload**:
 A Fix that deletes the file and searches for it again.

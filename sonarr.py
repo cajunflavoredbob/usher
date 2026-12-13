@@ -43,6 +43,55 @@ class SonarrEpisode:
     episode_file_id: Optional[int]
 
 
+def _plural(n: int, noun: str) -> str:
+    return f"{n} {noun}" + ("" if n == 1 else "s")
+
+
+class _GrabFailed(Exception):
+    """A grab this run already failed to blocklist (a season pack's other
+    files share it), so the file is left alone too."""
+
+
+@dataclass
+class FixScope:
+    """The episodes with a file in a whole season (`season` set) or a whole
+    show (`season` None), for the Admin's whole-scope Fix."""
+    series: SonarrSeries
+    season: Optional[int]
+    episodes: list[SonarrEpisode]
+
+    @property
+    def files(self) -> int:
+        return len({e.episode_file_id for e in self.episodes})
+
+    @property
+    def seasons(self) -> int:
+        return len({e.season for e in self.episodes})
+
+    @property
+    def where(self) -> str:
+        return f"season {self.season}" if self.season else "whole show"
+
+    @property
+    def count_text(self) -> str:
+        """"10 episode files across 1 season", as the confirm step says it."""
+        return (f"{_plural(self.files, 'episode file')} across "
+                f"{_plural(self.seasons, 'season')}")
+
+    @property
+    def line(self) -> str:
+        """The Fix menu's line for this scope."""
+        if self.season:
+            return f"Season {self.season}: {_plural(self.files, 'episode file')}"
+        return f"Whole show: {self.count_text}"
+
+
+def _scope_failure(failed: "list[SonarrEpisode]", reasons: list[str]) -> str:
+    codes = ", ".join(episode_code(e) for e in failed)
+    why = f" ({'; '.join(dict.fromkeys(reasons))})" if reasons else ""
+    return f"Couldn't handle {codes}{why}."
+
+
 def _parse_date_added(value) -> Optional[datetime]:
     """An ISO 8601 dateAdded as an aware UTC time (one without an offset is
     read as UTC), or None."""
@@ -62,6 +111,7 @@ def episode_code(e: "SonarrEpisode") -> str:
 
 
 PREVIEW_UNKNOWN = "Episode: couldn't check which episode this is."
+PREVIEW_UNKNOWN_SCOPE = "Couldn't check which episode files this covers."
 
 
 def _sibling_note(siblings: "list[SonarrEpisode]") -> str:
@@ -427,7 +477,7 @@ class SonarrClient:
         return await self._run_episode_workflow(
             series=series, match=match, blocklist=False, siblings=siblings)
 
-    # NOTE: the whole-season workflow (auto_fix_season / SeasonSearch /
+    # NOTE: the old whole-season workflow (auto_fix_season / SeasonSearch /
     # season_files_present) was removed in 0.12.0 as dead code -- no caller
     # ever produced a season-shaped poll_info. The sonarr_season column is
     # kept for when the feature is actually wired up; expected_episode_ids is
@@ -445,6 +495,166 @@ class SonarrClient:
             return err
         return await self._run_episode_workflow(
             series=series, match=match, blocklist=True, siblings=siblings)
+
+    # --- whole season / whole show (Admin Fix only) ---
+
+    async def read_scope(
+        self, tvdb_id: int, season: Optional[int]
+    ) -> tuple[Optional[FixScope], Optional[FixResult]]:
+        """The episodes that have a file in one season (season >= 1) or in
+        every season from 1 up (season None). Episodes with no file are left
+        out, as are Specials (season 0) of a whole show. Returns (scope,
+        None), or (None, a failed FixResult saying why): the show or its
+        episodes can't be read, or no episode in scope has a file."""
+        try:
+            series = await self.get_series_by_tvdb(tvdb_id)
+        except APIError as exc:
+            return None, FixResult.failed(
+                f"Couldn't look up the series {user_friendly_message(exc)}")
+        if series is None:
+            return None, FixResult.failed("Series isn't in the download system.")
+        try:
+            if season:
+                found = await self.get_episodes(series.id, season)
+            else:
+                found = await self.get_series_episodes(series.id)
+        except APIError as exc:
+            return None, FixResult.failed(
+                f"Couldn't look up the episodes {user_friendly_message(exc)}")
+        episodes = sorted(
+            (e for e in found
+             if e.has_file and e.episode_file_id
+             and e.season is not None and e.season >= 1
+             and (not season or e.season == season)),
+            key=lambda e: (e.season, e.episode or 0))
+        if not episodes:
+            where = f"season {season}" if season else "the show"
+            return None, FixResult.failed(
+                f"No episode in {where} has a file, so there is nothing to "
+                "delete.")
+        return FixScope(series=series, season=season or None,
+                        episodes=episodes), None
+
+    async def describe_scope(self, tvdb_id: int, season: Optional[int]) -> str:
+        """Read-only: the line the Fix menu shows for a whole season or show
+        ("Season 2: 10 episode files"), or why Sonarr can't say. Never
+        raises."""
+        try:
+            scope, err = await self.read_scope(tvdb_id, season)
+        except Exception:
+            logger.warning("%s: couldn't preview the scope", _SERVICE,
+                           exc_info=True)
+            return PREVIEW_UNKNOWN_SCOPE
+        if err is not None:
+            return err.message
+        return scope.line
+
+    async def auto_fix_scope(self, tvdb_id: int,
+                             season: Optional[int]) -> FixResult:
+        """Redownload every episode file of a season or a whole show."""
+        scope, err = await self.read_scope(tvdb_id, season)
+        if err is not None:
+            return err
+        return await self._run_scope_workflow(scope=scope, blocklist=False)
+
+    async def mark_failed_scope(self, tvdb_id: int,
+                                season: Optional[int]) -> FixResult:
+        """Mark Failed on every episode file of a season or a whole show."""
+        scope, err = await self.read_scope(tvdb_id, season)
+        if err is not None:
+            return err
+        return await self._run_scope_workflow(scope=scope, blocklist=True)
+
+    async def _run_scope_workflow(self, *, scope: FixScope,
+                                  blocklist: bool) -> FixResult:
+        """The episode workflow over many files: per distinct file, an
+        optional blocklist of its grab (each distinct grab once, so a season
+        pack is blocklisted once) and a delete (a file several episodes
+        share is deleted once); then one search over every episode whose file
+        went. A file that fails to blocklist or delete is left alone and the
+        run carries on: the result is partial and says which episodes
+        failed. Failed only when nothing ran. The before-fingerprint is left
+        empty, so a whole-scope Fix is never judged a Repeat of one file."""
+        series = scope.series
+        by_file: dict[int, list[SonarrEpisode]] = {}
+        for e in scope.episodes:
+            by_file.setdefault(e.episode_file_id, []).append(e)
+        steps: list[str] = []
+        touched: list[SonarrEpisode] = []
+        failed: list[SonarrEpisode] = []
+        reasons: list[str] = []
+        grabs: dict = {}        # grab key -> True when blocklisted, False when it failed
+        blocklisted = 0
+        for group in by_file.values():
+            anchor = group[0]
+            grab = None
+            if blocklist:
+                try:
+                    _records, grab = await self._episode_history(anchor.id)
+                    if grab is not None:
+                        key = grab.get("downloadId") or grab["id"]
+                        if key not in grabs:
+                            await execute(
+                                self._client, "POST",
+                                f"/history/failed/{grab['id']}", service=_SERVICE)
+                            grabs[key] = True
+                            blocklisted += 1
+                        elif not grabs[key]:
+                            raise _GrabFailed()
+                except _GrabFailed:
+                    failed.extend(group)
+                    continue
+                except APIError as exc:
+                    if grab is not None:
+                        grabs[grab.get("downloadId") or grab["id"]] = False
+                    failed.extend(group)
+                    reasons.append(f"couldn't blocklist {user_friendly_message(exc)}")
+                    continue
+            try:
+                await self.delete_episode_file(anchor.episode_file_id)
+            except APIError as exc:
+                if not await self._file_is_gone(
+                        exc, lambda a=anchor: self.episode_has_file(a.id)):
+                    failed.extend(group)
+                    reasons.append(f"couldn't delete a file {user_friendly_message(exc)}")
+                    continue
+            touched.extend(group)
+        if blocklisted:
+            steps.append("blocklist")
+        if touched:
+            steps.append("delete")
+        if not touched and not steps:
+            return FixResult.failed(_scope_failure(failed, reasons))
+        ids = [e.id for e in touched]
+        poll_info = ({"series_id": series.id, "episode_id": ids[0],
+                      "episode_ids": ids} if ids else None)
+        if not touched:
+            return FixResult.partial(
+                "Blocklisted a release but couldn't delete any file. "
+                + _scope_failure(failed, reasons), steps_done=steps)
+        try:
+            await self.trigger_episode_search(ids)
+            steps.append("search")
+        except APIError as exc:
+            return FixResult.partial(
+                f"Cleaned up {len(ids)} episodes but couldn't trigger search "
+                f"{user_friendly_message(exc)}", steps_done=steps,
+                poll_info=poll_info)
+        did = f"deleted {_plural(len({e.episode_file_id for e in touched}), 'episode file')}"
+        if blocklist:
+            did = (f"blocklisted {_plural(blocklisted, 'release')}, " + did
+                   if blocklisted else
+                   "couldn't identify a release, so nothing was blocklisted; "
+                   + did)
+        message = (f"'{series.title}' {scope.where}: {did}, and triggered "
+                   f"re-search for {_plural(len(ids), 'episode')}.")
+        if failed:
+            codes = ", ".join(episode_code(e) for e in failed)
+            return FixResult.partial(
+                f"{message} Couldn't handle {codes}"
+                + (f" ({'; '.join(dict.fromkeys(reasons))})" if reasons else "")
+                + ".", steps_done=steps, poll_info=poll_info)
+        return FixResult.success(message, steps_done=steps, poll_info=poll_info)
 
     async def refresh_monitored_downloads(self) -> None:
         """Ask the arr to sync with its download clients NOW. The arrs only
