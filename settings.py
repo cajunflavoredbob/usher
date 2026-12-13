@@ -100,7 +100,11 @@ def whole_number_in_range(raw, label: str, low: int,
     return value, ""
 
 
-# The panel and bot whole-number limits: (label in the error, lowest, highest or None).
+# The saved values of the SABnzbd queue-priority boost, off first.
+SABNZBD_BOOST_CHOICES = ("off", "high", "force")
+
+# The panel and bot whole-number limits: (label in the error, lowest,
+# highest or None).
 WHOLE_NUMBER_LIMITS = {
     "low_disk_percent": ("Low disk percent", 0, 100),
     "low_disk_gb": ("Low disk GB", 0, None),
@@ -352,7 +356,7 @@ class Settings:
             sabnzbd_url=data.get("sabnzbd_url", "") or "",
             sabnzbd_api_key=data.get("sabnzbd_api_key", "") or "",
             sabnzbd_boost=(data.get("sabnzbd_boost") or "off")
-            if (data.get("sabnzbd_boost") or "off") in ("off", "high", "force")
+            if (data.get("sabnzbd_boost") or "off") in SABNZBD_BOOST_CHOICES
             else "off",
             tautulli_url=data.get("tautulli_url", "") or "",
             tautulli_api_key=data.get("tautulli_api_key", "") or "",

@@ -1,13 +1,12 @@
-"""The Admin Hub's Settings menu and its pages. The menu lists the panel's
-"What Usher does" pages in the panel's names and order, only the ones built
-here, with a link to the panel for keys and connection setup, there only when
-the Usher admin page address is set. A page is a
-list of fields; this module draws a page's card and handles a tap on any of
-its fields, so a page is data, not handler code. A field can name the
+"""The Admin Hub's Settings menu and its pages. The menu lists the
+Connections page and the panel's "What Usher does" pages in the panel's names
+and order, only the ones built here, with a link to the panel for keys and
+connection setup, there only when the Usher admin page address is set. A page
+is a list of fields; this module draws a page's card and handles a tap on any
+of its fields, so a page is data, not handler code. A field can name the
 connection settings it needs, and then shows only while that connection has
-an address and a key. Admin-only and DM-only
-through the Admin gate, edited in place, each page ending with "⬅️ Settings"
-and the menu with "⬅️ Admin".
+an address and a key. Admin-only and DM-only through the Admin gate, edited in
+place, each page ending with "⬅️ Settings" and the menu with "⬅️ Admin".
 
 Every tap changes the one setting its field names in the live settings the
 panel edits, saves at once, and redraws the card (see bot.settings_save)."""
@@ -27,16 +26,17 @@ from bot.callback_prefixes import ADMIN_SETTINGS
 from bot.hub import back_button, hub_rows
 from bot.settings_save import mark, save_setting
 from bot.shared import edit_or_send, record_btn
-from settings import (WHOLE_NUMBER_LIMITS, public_base_url, ticket_ages_error,
-                      whole_number_in_range)
+from settings import (SABNZBD_BOOST_CHOICES, WHOLE_NUMBER_LIMITS,
+                      public_base_url, ticket_ages_error, whole_number_in_range)
 
 logger = logging.getLogger("usher")
 
 # adst (the menu), adst:<page> (a page) or adst:<page>:<field>:<value> (a tap
 # on one of its fields, carrying the value the card offered: 1 or 0 for a
 # toggle, a whole number for a stepper, with a minus sign when the step goes
-# below zero, the number of a choice for a cycler; for a users field a letter and a number: a<id> adds that Linked
-# user, r<id> removes it, p<n> shows page n).
+# below zero, the number of a choice for a cycler; for a users field a letter
+# and a number: a<id> adds that Linked user, r<id> removes it, p<n> shows
+# page n).
 PATTERN = re.compile(
     rf"^{ADMIN_SETTINGS}(:[a-z_0-9]+(:[a-z_0-9]+(:(-?[0-9]+|[arp][0-9]+))?)?)?$")
 
@@ -177,8 +177,8 @@ CONNECTIONS = Page(
      stepper("inactive_share_days", "Inactive Share after (days)", 10,
              needs=TAUTULLI_SETUP),
      Field("sabnzbd_boost", "Auto-bump priority", "cycler",
-           choices=(("off", "Off"), ("high", "High priority"),
-                    ("force", "Force")),
+           choices=tuple(zip(SABNZBD_BOOST_CHOICES,
+                             ("Off", "High priority", "Force"))),
            needs=SABNZBD_SETUP)))
 
 # The panel's pages that are built here, in the panel's order (its
@@ -256,9 +256,8 @@ def _changed(field: Field, raw: str) -> tuple[object, str]:
         return whole_number_in_range(raw, field.range_label, field.min,
                                      field.max)
     if field.kind == "cycler":
-        number = int(raw) if raw.isdigit() else len(field.choices)
-        if number < len(field.choices):
-            return field.choices[number][0], ""
+        if raw.isdigit() and int(raw) < len(field.choices):
+            return field.choices[int(raw)][0], ""
         return None, ""
     raise ValueError(field.kind)
 
@@ -340,6 +339,11 @@ def _panel_link(cfg, link: bool) -> str:
     return public_base_url(cfg.usher_public_url) if link else ""
 
 
+def _panel_row(base: str) -> list[InlineKeyboardButton]:
+    """The row holding the button that opens the admin panel at `base`."""
+    return [InlineKeyboardButton("🌐 Open admin panel", url=f"{base}/admin")]
+
+
 def render_menu(cfg, link: bool = True) -> tuple[str, InlineKeyboardMarkup]:
     rows = hub_rows([InlineKeyboardButton(f"{p.icon} {p.title}",
                                           callback_data=_data(p.key))
@@ -347,8 +351,7 @@ def render_menu(cfg, link: bool = True) -> tuple[str, InlineKeyboardMarkup]:
     base = _panel_link(cfg, link)
     text = "⚙️ <b>Settings</b>\nPick a page."
     if base:
-        rows.append([InlineKeyboardButton("🌐 Open admin panel",
-                                          url=f"{base}/admin")])
+        rows.append(_panel_row(base))
         text += (" Keys, addresses and connection setup are only in the "
                  "admin panel.")
     rows.append([back_button(ADMIN_HUB)])
@@ -368,8 +371,7 @@ def render_page(page: Page, cfg,
         lines = [f"{page.icon} <b>{page.title}</b>", NONE_SET_UP]
         base = _panel_link(cfg, link)
         if base:
-            rows.append([InlineKeyboardButton("🌐 Open admin panel",
-                                              url=f"{base}/admin")])
+            rows.append(_panel_row(base))
     lines += [f"{field.label}: {getattr(cfg, field.key)}{field.unit}"
               for field in fields if field.kind == "stepper"]
     lines += [f"{field.label}: {RESTART_NOTE}"

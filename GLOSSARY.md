@@ -154,7 +154,7 @@ A command in the bot's menu that opens one message of buttons for an area of the
 _Avoid_: menu (the command list itself), panel (the web admin panel)
 
 **Settings**:
-The Admin Hub's ⚙️ Settings button and the menu it opens: the panel's Connections page and its "What Usher does" pages in the panel's names and order, only the ones built so far, and a link to the panel for keys and connection setup that shows only when the Usher admin page address is set. Each page is one card of fields that save at once to the same settings the panel edits. Digests is its own Admin Hub button, not a Settings page. The Connections page holds only the options that are not keys or addresses (inactive Share days, the download queue boost, subtitle fetch and its searches per pass), each shown only while its connection has an address and a key; with none set up it says so and links to the panel.
+The Admin Hub's ⚙️ Settings button and the menu it opens: a Connections page (for the panel's Connections group) and the panel's "What Usher does" pages, in the panel's names and order, only the ones built so far, and a link to the panel for keys and connection setup that shows only when the Usher admin page address is set. Each page is one card of fields that save at once to the same settings the panel edits. Digests is its own Admin Hub button, not a Settings page. The Connections page holds only the options that are not keys or addresses (inactive Share days, the download queue boost, subtitle fetch and its searches per pass), each shown only while its connection has an address and a key; with none set up it says so, and links to the panel when the Usher admin page address is set (and Telegram accepts the link).
 _Avoid_: options, preferences
 
 **Progress card**:

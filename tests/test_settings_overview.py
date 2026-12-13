@@ -552,12 +552,12 @@ async def test_a_bad_connection_save_keeps_what_the_admin_typed(
 
 
 @pytest.mark.parametrize("bad", ["0", "-3", "x", "", "1.5"])
-async def test_the_share_days_save_refuses_a_number_the_shared_range_rule_refuses(
+async def test_the_share_days_save_refuses_a_value_that_is_not_a_whole_number_of_1_or_more(
         client, bad):
     s = client.store.settings
     days = s.inactive_share_days
     r = await _post(client, "/admin/tautulli", {
-        "tautulli_url": "http://192.0.2.10:8181", "inactive_share_days": bad})
+        **SAVE_ROUTES["tautulli"], "inactive_share_days": bad})
     assert r.status == 400
     assert ("Inactive Share days must be a whole number of 1 or more."
             in await r.text())
@@ -567,6 +567,6 @@ async def test_the_share_days_save_refuses_a_number_the_shared_range_rule_refuse
 async def test_the_share_days_save_takes_a_number_the_shared_range_rule_takes(
         client):
     r = await _post(client, "/admin/tautulli", {
-        "tautulli_url": "http://192.0.2.10:8181", "inactive_share_days": "90"})
+        **SAVE_ROUTES["tautulli"], "inactive_share_days": "90"})
     assert r.status == 200
     assert client.store.settings.inactive_share_days == 90

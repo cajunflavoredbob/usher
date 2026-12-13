@@ -95,6 +95,7 @@ from settings import (
     DEFAULT_FOLLOWUP_DELAY_DAYS,
     MONTHLY_WHEN,
     PBKDF2_ITERATIONS,
+    SABNZBD_BOOST_CHOICES,
     Settings,
     SettingsStore,
     WHOLE_NUMBER_LIMITS,
@@ -1517,8 +1518,8 @@ def _form_sabnzbd(c: _Ctx) -> str:
     boost = v.text("sabnzbd_boost")
     boost_options = "".join(
         f'<option value="{val}"{" selected" if boost == val else ""}>{label}</option>'
-        for val, label in (("off", "Off"), ("high", "High priority"),
-                           ("force", "Force")))
+        for val, label in zip(SABNZBD_BOOST_CHOICES,
+                              ("Off", "High priority", "Force")))
     return f"""
 <form id="sabnzbd-form" method="POST" action="{_u('/admin/sabnzbd')}">
   {c.csrf}
@@ -2964,7 +2965,7 @@ async def sonarr_post(request: web.Request) -> web.Response:
     return await _arr_post(request, "sonarr", "Sonarr")
 
 
-BAZARR_SEARCHES_MAX = WHOLE_NUMBER_LIMITS["bazarr_searches_per_pass"][2]
+_, _, BAZARR_SEARCHES_MAX = WHOLE_NUMBER_LIMITS["bazarr_searches_per_pass"]
 
 
 async def bazarr_post(request: web.Request) -> web.Response:
@@ -3396,7 +3397,7 @@ async def sabnzbd_post(request: web.Request) -> web.Response:
     s.sabnzbd_api_key = _form_secret(
         form, "sabnzbd_api_key", s.sabnzbd_api_key, clearable=True)
     boost = (form.get("sabnzbd_boost") or "off").strip()
-    s.sabnzbd_boost = boost if boost in ("off", "high", "force") else "off"
+    s.sabnzbd_boost = boost if boost in SABNZBD_BOOST_CHOICES else "off"
     return await _save_and_render(request, topic="sabnzbd",
                                   test_key="sabnzbd")
 
