@@ -153,6 +153,10 @@ A message listing the titles Requested on this server that are not on it yet, so
 A command in the bot's menu that opens one message of buttons for an area of the bot, such as requests, Tickets, the Link, or the Admin's tools. Every flow started from a Hub ends with a way back to it.
 _Avoid_: menu (the command list itself), panel (the web admin panel)
 
+**Settings**:
+The Admin Hub's ⚙️ Settings button and the menu it opens: the panel's "What Usher does" pages in the panel's names and order, only the ones built so far, and a link to the panel for keys and connection setup that shows only when the Usher admin page address is set. Each page is one card of fields that save at once to the same settings the panel edits. Digests is its own Admin Hub button, not a Settings page.
+_Avoid_: options, preferences
+
 **Progress card**:
 A bot message that edits itself in place as a Request or fix moves along.
 _Avoid_: morphing card, request watch

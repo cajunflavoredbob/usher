@@ -163,6 +163,10 @@ def test_the_digests_card_file_is_in_the_service_name_scan():
     assert ROOT / "bot" / "digest_admin.py" in SCANNED
 
 
+def test_the_settings_card_file_is_in_the_service_name_scan():
+    assert ROOT / "bot" / "settings_admin.py" in SCANNED
+
+
 def test_every_admin_only_entry_still_exists():
     present = set()
     for path in SCANNED:

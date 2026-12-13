@@ -21,6 +21,7 @@ from bot.callback_prefixes import ADMIN_DIGESTS
 from bot.digest import (SLOTS, schedule_line, slot_on, weekday_words,
                         zone_label)
 from bot.hub import back_button
+from bot.settings_save import save_setting
 from bot.shared import edit_or_send, record_btn, zone_of
 from settings import MONTHLY_WHEN
 
@@ -35,8 +36,6 @@ SLOT_SWITCHES = {slot: f"{slot}_on" for slot in SLOTS}
 HOURS = tuple(f"{slot}_hour" for slot in SLOTS)
 _MONTHLY_BUTTON = {"start": "the 1st", "middle": "the 15th",
                    "end": "the last day"}
-NOT_SAVED = "Usher is restarting; your change was not saved."
-SAVE_FAILED = "Couldn't save that. Try again."
 
 
 def _mark(on: bool) -> str:
@@ -105,21 +104,7 @@ async def digests_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     _, name, step = (q.data.split(":") + ["", ""])[:3]
     change = _changed(cfg, name, step)
     if change:
-        key, value = change
-        old = getattr(cfg, key)
-        setattr(cfg, key, value)
-        try:
-            saved = await store.save_async()
-        except Exception:
-            logger.exception("Digests card: saving the settings failed")
-            saved = None
-        if not saved:
-            # Undo only while the value is still the one this tap set, so a
-            # tap that changed it meanwhile keeps its change.
-            if getattr(cfg, key) == value:
-                setattr(cfg, key, old)
-            await q.answer(NOT_SAVED if saved is False else SAVE_FAILED,
-                           show_alert=True)
+        if not await save_setting(q, store, *change, "Digests card"):
             return
     try:
         await q.answer()
