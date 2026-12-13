@@ -778,6 +778,8 @@ async def test_the_auto_fix_page_has_the_two_switches_the_list_the_limit_and_the
     assert _buttons(upd) == [
         ("⬜ Allow all users", f"{AUTOFIX}:autofix_allow_all:1"),
         ("👥 Auto-fix list (3)", f"{PICKER}:p0"),
+        ("⬜ Add new Linked users to the Auto-fix list",
+         f"{AUTOFIX}:autofix_add_new_linked:1"),
         ("➖ 1", f"{AUTOFIX}:daily_autofix_limit:3"),
         ("➕ 1", f"{AUTOFIX}:daily_autofix_limit:5"),
         ("⬜ Unlimited", f"{AUTOFIX}:daily_autofix_unlimited:1"),
@@ -794,6 +796,7 @@ async def test_the_auto_fix_page_never_names_a_service_to_the_admin(store):
 
 @pytest.mark.parametrize("field,start", [
     ("autofix_allow_all", False), ("autofix_allow_all", True),
+    ("autofix_add_new_linked", False), ("autofix_add_new_linked", True),
     ("daily_autofix_unlimited", False), ("daily_autofix_unlimited", True),
     ("autofix_blocklist_on_repeat", False),
     ("autofix_blocklist_on_repeat", True)])

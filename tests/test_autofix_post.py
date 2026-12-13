@@ -257,3 +257,25 @@ async def test_the_page_renders_the_switch_with_its_three_risks(client):
     assert "good release can be blocklisted when the download client was at fault" in body
     assert "only available release can be removed" in body
     assert "blocklist grows" in body
+
+
+async def test_the_add_new_linked_users_box_is_off_by_default_and_saves_on_and_off(client):
+    html = await _page(client)
+    assert "Add new Linked users to the Auto-fix list" in html
+    box = re.search(r'<input type="checkbox"[^>]*name="autofix_add_new_linked"[^>]*>',
+                    html).group(0)
+    assert "checked" not in box
+    await _post(client, {"autofix_add_new_linked": "on"})
+    assert client.store.settings.autofix_add_new_linked is True
+    box = re.search(r'<input type="checkbox"[^>]*name="autofix_add_new_linked"[^>]*>',
+                    await _page(client)).group(0)
+    assert "checked" in box
+    await _post(client, {})
+    assert client.store.settings.autofix_add_new_linked is False
+
+
+async def test_turning_the_add_new_linked_users_box_on_leaves_the_list_as_it_is(client):
+    client.store.settings.allowed_autofix_telegram_ids = [1000]
+    await _post(client, {"autofix_add_new_linked": "on",
+                         "autofix_shown": SHOWN, "autofix_ids": "1000"})
+    assert client.store.settings.allowed_autofix_telegram_ids == [1000]

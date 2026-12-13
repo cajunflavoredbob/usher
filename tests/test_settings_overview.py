@@ -286,7 +286,7 @@ async def test_the_telegram_and_autofix_pages_still_hold_today_fields(client):
     af = await (await _get(client, "/admin/autofix")).text()
     for name in ("autofix_allow_all", "autofix_ids",
                  "daily_autofix_unlimited", "daily_autofix_limit",
-                 "autofix_blocklist_on_repeat"):
+                 "autofix_blocklist_on_repeat", "autofix_add_new_linked"):
         assert f'name="{name}"' in af
     for name in ("radarr_url", "sonarr_api_key", "autoclose_days"):
         assert f'name="{name}"' not in af
@@ -360,7 +360,7 @@ async def test_saving_one_page_never_changes_another_pages_fields(client, page):
         "autofix": {
             "allowed_autofix_telegram_ids", "autofix_allow_all",
             "daily_autofix_limit", "daily_autofix_unlimited",
-            "autofix_blocklist_on_repeat"},
+            "autofix_blocklist_on_repeat", "autofix_add_new_linked"},
         "tickets": {"ticket_followups_enabled", "followup_delay_days",
                     "autoclose_days"},
     }[page]

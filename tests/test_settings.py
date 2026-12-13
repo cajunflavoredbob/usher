@@ -56,6 +56,12 @@ def test_autofix_flags_default_false():
     assert s.daily_autofix_unlimited is False
 
 
+def test_add_new_linked_users_to_the_auto_fix_list_is_off_by_default_and_roundtrips():
+    assert Settings.from_dict({}).autofix_add_new_linked is False
+    s2 = Settings.from_dict(Settings(autofix_add_new_linked=True).to_dict())
+    assert s2.autofix_add_new_linked is True
+
+
 def test_autofix_flags_roundtrip_when_set():
     s = Settings(
         allowed_autofix_telegram_ids=[10, 20],

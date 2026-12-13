@@ -1957,6 +1957,11 @@ def _form_autofix(c: _Ctx) -> str:
   </label>
   {_autofix_people_html(c)}
   <div class="note">Tick the Linked users who can use Auto-fix. Nobody ticked means the Admin only. Allow all users lets everyone use it and keeps the list as it is. A name marked no longer Linked stays on the list until you untick it.</div>
+  <label class="inline-check" for="autofix-add-new-linked">
+    <input type="checkbox" id="autofix-add-new-linked" name="autofix_add_new_linked"{v.checked("autofix_add_new_linked")}>
+    Add new Linked users to the Auto-fix list
+  </label>
+  <div class="note">When someone links their Plex account, Usher puts them on the Auto-fix list, and you can still untick anyone later. People who linked before are not added, and someone who unlinks and links again is added again. Allow all users is different: it lets everyone use Auto-fix with no one left out.</div>
 
   <label>Per-user daily limit</label>
   <label class="inline-check" for="daily-unlimited">
@@ -3386,6 +3391,7 @@ async def autofix_post(request: web.Request) -> web.Response:
         s.allowed_autofix_telegram_ids = kept + [
             i for i in dict.fromkeys(picked) if i in linked and i not in kept]
     s.autofix_allow_all = form.get("autofix_allow_all") is not None
+    s.autofix_add_new_linked = form.get("autofix_add_new_linked") is not None
     s.daily_autofix_unlimited = unlimited
     s.autofix_blocklist_on_repeat = (
         form.get("autofix_blocklist_on_repeat") is not None)

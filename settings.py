@@ -245,6 +245,10 @@ class Settings:
     # When True, every linked user may auto-fix regardless of the allowlist
     # (the admin is always allowed). The list above is retained either way.
     autofix_allow_all: bool = False
+    # When True, a person who completes a new Link is put on the Auto-fix
+    # list. Unlike autofix_allow_all it only fills the list at link time, so
+    # the Admin can still take anyone off it.
+    autofix_add_new_linked: bool = False
     daily_autofix_limit: int = DEFAULT_DAILY_AUTOFIX_LIMIT
     # When True, the per-user daily cap is not enforced. The numeric limit
     # above is retained for when this is turned back off.
@@ -405,6 +409,7 @@ class Settings:
             allowed_autofix_telegram_ids=parse_id_list(
                 data.get("allowed_autofix_telegram_ids") or []),
             autofix_allow_all=bool(data.get("autofix_allow_all")),
+            autofix_add_new_linked=bool(data.get("autofix_add_new_linked")),
             daily_autofix_limit=daily_limit,
             daily_autofix_unlimited=bool(data.get("daily_autofix_unlimited")),
             autofix_blocklist_on_repeat=bool(data.get("autofix_blocklist_on_repeat")),

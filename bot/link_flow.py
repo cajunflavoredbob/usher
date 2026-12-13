@@ -286,6 +286,26 @@ def _end_kwargs(hub: Optional[str], retry: Optional[str] = None) -> dict:
     return {} if hub is None else {"reply_markup": end_markup(hub, retry)}
 
 
+async def _add_to_autofix_list(ctx: ContextTypes.DEFAULT_TYPE,
+                               tg_id: int) -> None:
+    """With "Add new Linked users to the Auto-fix list" on, put a new Link's
+    Telegram ID on the Auto-fix list unless it is already there. A save that
+    fails is logged and put back; the Link itself stands."""
+    settings_store = ctx.bot_data["settings_store"]
+    cfg = settings_store.settings
+    if not cfg.autofix_add_new_linked or tg_id in cfg.allowed_autofix_telegram_ids:
+        return
+    cfg.allowed_autofix_telegram_ids = [*cfg.allowed_autofix_telegram_ids, tg_id]
+    try:
+        saved = await settings_store.save_async()
+    except Exception:
+        logger.exception("Adding %s to the Auto-fix list: saving failed", tg_id)
+        saved = None
+    if not saved:
+        cfg.allowed_autofix_telegram_ids = [
+            i for i in cfg.allowed_autofix_telegram_ids if i != tg_id]
+
+
 async def _finalize_link(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                          auth_token: str, *, hub: Optional[str] = None) -> None:
     """Shared post-auth path: Seerr login + persist link + success/failure reply."""
@@ -328,6 +348,8 @@ async def _finalize_link(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         # (link_with_plex then keeps a re-link's stored username and uuid).
         logger.warning("Linking %s without a Plex username: plex.tv user "
                        "lookup failed", tg_id)
+    # Read before the write: only a Link that did not exist counts as new.
+    is_new_link = await store.get(tg_id) is None
     await store.link_with_plex(
         telegram_id=tg_id,
         seerr_id=seerr_id,
@@ -336,6 +358,8 @@ async def _finalize_link(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         plex_uuid=plex_user.uuid if plex_user else "",
         plex_username=plex_user.username if plex_user else "",
     )
+    if is_new_link:
+        await _add_to_autofix_list(ctx, tg_id)
 
     # HTML + escape: a Plex display name containing `_` or `*` makes
     # Telegram reject the Markdown send. The link is ALREADY STORED at this

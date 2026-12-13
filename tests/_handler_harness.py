@@ -261,6 +261,8 @@ def make_ctx(*, admin_id: int = 999, user_data: Optional[dict] = None,
         "allowlist": {admin_id},
         "settings_store": SimpleNamespace(
             settings=SimpleNamespace(daily_autofix_limit=3,
+                                     autofix_add_new_linked=False,
+                                     allowed_autofix_telegram_ids=[],
                                      sabnzbd_boost="off",
                                      tg_notify_requester=True,
                                      tg_notify_admin_requests=True,

@@ -148,6 +148,8 @@ AUTOFIX = Page(
     "list is kept while Allow all users is on.",
     (Field("autofix_allow_all", "Allow all users"),
      Field("allowed_autofix_telegram_ids", "Auto-fix list", "users"),
+     Field("autofix_add_new_linked",
+           "Add new Linked users to the Auto-fix list"),
      stepper("daily_autofix_limit", "Per-user daily limit", 1),
      Field("daily_autofix_unlimited", "Unlimited"),
      Field("autofix_blocklist_on_repeat", "Auto-fix blocklists on a repeat")))
