@@ -131,8 +131,9 @@ def _data(*parts: str) -> str:
 def _target(field: Field, current: int, direction: int) -> int:
     """The value a stepper button offers: one step from `current`. Going
     down, a step past the bottom offers the bottom itself (when the value is
-    above it); at the bottom, or past a top, it offers the step past the
-    edge, which the card then refuses."""
+    above it). Otherwise it offers current plus or minus one step, even when
+    that is outside the range (down from the bottom, up from the top or above
+    it). The card then refuses a value outside the range."""
     target = current + direction * field.step
     if direction < 0 and target < field.min < current:
         return field.min
