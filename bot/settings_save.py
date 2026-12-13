@@ -5,6 +5,11 @@ from __future__ import annotations
 
 import logging
 
+def mark(on: bool) -> str:
+    """The check or empty box in front of a switch's label."""
+    return "✅" if on else "⬜"
+
+
 NOT_SAVED = "Usher is restarting; your change was not saved."
 SAVE_FAILED = "Couldn't save that. Try again."
 

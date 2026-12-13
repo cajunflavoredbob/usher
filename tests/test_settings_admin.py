@@ -127,17 +127,17 @@ async def test_the_menu_rows_hold_at_most_two_buttons_with_many_pages(
 
 # --- the Messages to Users page (story 3) -----------------------------------
 
-async def test_the_messages_page_has_a_toggle_for_every_panel_switch(store):
+async def test_the_messages_page_has_a_toggle_for_each_of_the_six_notification_switches(store):
     upd = await _tap(store, f"{ADMIN_SETTINGS}:messages")
     assert _text(upd).startswith("💬 <b>Messages to Users</b>")
     assert "Off silences that class for everyone." in _text(upd)
     assert _buttons(upd) == [
-        (f"✅ {label}", f"{ADMIN_SETTINGS}:messages:{key}")
+        (f"✅ {label}", f"{ADMIN_SETTINGS}:messages:{key}:0")
         for key, label in MESSAGE_FLAGS
     ] + [("⬅️ Settings", ADMIN_SETTINGS)]
 
 
-async def test_the_messages_page_leaves_the_digest_fields_to_the_digests_card(
+async def test_the_messages_page_has_no_digest_coming_soon_slot_or_time_zone_callback(
         store):
     data = " ".join(d for _, d in _buttons(
         await _tap(store, f"{ADMIN_SETTINGS}:messages")))
@@ -149,7 +149,7 @@ async def test_the_messages_page_leaves_the_digest_fields_to_the_digests_card(
 async def test_a_switch_that_is_off_shows_off(store):
     store.settings.tg_notify_issues = False
     upd = await _tap(store, f"{ADMIN_SETTINGS}:messages")
-    assert ("⬜ Ticket DMs", f"{ADMIN_SETTINGS}:messages:tg_notify_issues") \
+    assert ("⬜ Ticket DMs", f"{ADMIN_SETTINGS}:messages:tg_notify_issues:1") \
         in _buttons(upd)
 
 
@@ -159,48 +159,48 @@ async def test_a_switch_that_is_off_shows_off(store):
 async def test_a_toggle_tap_flips_only_that_setting_and_saves_it(
         store, key, label):
     before = store.settings.to_dict()
-    upd = await _tap(store, f"{ADMIN_SETTINGS}:messages:{key}")
+    upd = await _tap(store, f"{ADMIN_SETTINGS}:messages:{key}:0")
     assert getattr(store.settings, key) is False
     assert _on_disk(store)[key] is False
     after = store.settings.to_dict()
     assert {k for k in after if after[k] != before[k]} == {key}
-    assert (f"⬜ {label}", f"{ADMIN_SETTINGS}:messages:{key}") in _buttons(upd)
-    upd = await _tap(store, f"{ADMIN_SETTINGS}:messages:{key}")
+    assert (f"⬜ {label}", f"{ADMIN_SETTINGS}:messages:{key}:1") in _buttons(upd)
+    upd = await _tap(store, f"{ADMIN_SETTINGS}:messages:{key}:1")
     assert getattr(store.settings, key) is True
-    assert (f"✅ {label}", f"{ADMIN_SETTINGS}:messages:{key}") in _buttons(upd)
+    assert (f"✅ {label}", f"{ADMIN_SETTINGS}:messages:{key}:0") in _buttons(upd)
 
 
 async def test_a_change_made_in_the_bot_reaches_a_fresh_load_of_the_settings(
         store):
-    await _tap(store, f"{ADMIN_SETTINGS}:messages:tg_notify_follows")
+    await _tap(store, f"{ADMIN_SETTINGS}:messages:tg_notify_follows:0")
     assert SettingsStore(store.path).settings.tg_notify_follows is False
 
 
-async def test_a_change_saved_elsewhere_shows_on_the_next_card(store):
+async def test_a_change_made_on_the_live_settings_shows_on_the_next_card(store):
     store.settings.tg_notify_requester = False
     store.save()
     upd = await _tap(store, f"{ADMIN_SETTINGS}:messages")
     assert ("⬜ Request updates to requesters",
-            f"{ADMIN_SETTINGS}:messages:tg_notify_requester") in _buttons(upd)
+            f"{ADMIN_SETTINGS}:messages:tg_notify_requester:1") in _buttons(upd)
 
 
 async def test_an_unknown_field_changes_nothing_and_redraws_the_page(store):
     before = store.settings.to_dict()
-    upd = await _tap(store, f"{ADMIN_SETTINGS}:messages:time_zone")
+    upd = await _tap(store, f"{ADMIN_SETTINGS}:messages:time_zone:1")
     assert store.settings.to_dict() == before
     assert _text(upd).startswith("💬 <b>Messages to Users</b>")
 
 
 async def test_an_unknown_page_draws_the_menu_and_changes_nothing(store):
     before = store.settings.to_dict()
-    upd = await _tap(store, f"{ADMIN_SETTINGS}:nope:tg_notify_issues")
+    upd = await _tap(store, f"{ADMIN_SETTINGS}:nope:tg_notify_issues:0")
     assert store.settings.to_dict() == before
     assert _text(upd).startswith("⚙️ <b>Settings</b>")
 
 
 async def test_a_save_a_restore_froze_is_undone_and_the_admin_is_told(store):
     store.write_restored(b"{}")
-    upd = await _tap(store, f"{ADMIN_SETTINGS}:messages:tg_notify_issues")
+    upd = await _tap(store, f"{ADMIN_SETTINGS}:messages:tg_notify_issues:0")
     assert store.settings.tg_notify_issues is True
     assert upd.callback_query.answers[-1] == (
         "Usher is restarting; your change was not saved.", True)
@@ -211,7 +211,7 @@ async def test_a_save_that_fails_is_undone_and_the_admin_is_told(
     def boom():
         raise OSError("disk full")
     monkeypatch.setattr(store, "save", boom)
-    upd = await _tap(store, f"{ADMIN_SETTINGS}:messages:tg_notify_issues")
+    upd = await _tap(store, f"{ADMIN_SETTINGS}:messages:tg_notify_issues:0")
     assert store.settings.tg_notify_issues is True
     assert upd.callback_query.answers[-1] == (
         "Couldn't save that. Try again.", True)
@@ -220,18 +220,20 @@ async def test_a_save_that_fails_is_undone_and_the_admin_is_told(
 async def test_a_failed_save_keeps_a_change_another_tap_made_meanwhile(
         store, monkeypatch):
     async def fails_after_another_tap():
-        store.settings.tg_notify_issues = True
+        store.settings.tg_notify_issues = False
         return False
     store.settings.tg_notify_issues = True
     monkeypatch.setattr(store, "save_async", fails_after_another_tap)
-    await _tap(store, f"{ADMIN_SETTINGS}:messages:tg_notify_issues")
-    assert store.settings.tg_notify_issues is True
+    # A stale card offers True while the setting is already True, so the
+    # put-back value equals the tap's value and differs from the other tap's.
+    await _tap(store, f"{ADMIN_SETTINGS}:messages:tg_notify_issues:1")
+    assert store.settings.tg_notify_issues is False
 
 
 async def test_a_telegram_error_on_the_answer_still_redraws_the_card(store):
     from telegram.error import BadRequest
     upd = make_update(
-        callback_data=f"{ADMIN_SETTINGS}:messages:tg_notify_issues",
+        callback_data=f"{ADMIN_SETTINGS}:messages:tg_notify_issues:0",
         user_id=ADMIN)
     real = upd.callback_query.answer
 
@@ -242,7 +244,7 @@ async def test_a_telegram_error_on_the_answer_still_redraws_the_card(store):
     upd.callback_query.answer = late
     await settings_card(upd, _ctx(store))
     assert store.settings.tg_notify_issues is False
-    assert ("⬜ Ticket DMs", f"{ADMIN_SETTINGS}:messages:tg_notify_issues") \
+    assert ("⬜ Ticket DMs", f"{ADMIN_SETTINGS}:messages:tg_notify_issues:1") \
         in _buttons(upd)
 
 
@@ -250,7 +252,7 @@ async def test_a_telegram_error_on_the_answer_still_redraws_the_card(store):
 
 @pytest.mark.parametrize("data", [
     ADMIN_SETTINGS, f"{ADMIN_SETTINGS}:messages",
-    f"{ADMIN_SETTINGS}:messages:tg_notify_issues"])
+    f"{ADMIN_SETTINGS}:messages:tg_notify_issues:0"])
 async def test_a_user_is_refused_and_nothing_changes(store, data):
     before = store.settings.to_dict()
     upd = await _tap(store, data, user_id=42)
@@ -261,7 +263,7 @@ async def test_a_user_is_refused_and_nothing_changes(store, data):
 
 @pytest.mark.parametrize("data", [
     ADMIN_SETTINGS, f"{ADMIN_SETTINGS}:messages",
-    f"{ADMIN_SETTINGS}:messages:tg_notify_issues"])
+    f"{ADMIN_SETTINGS}:messages:tg_notify_issues:0"])
 async def test_the_admin_in_a_group_is_refused_and_nothing_changes(store, data):
     before = store.settings.to_dict()
     upd = make_update(callback_data=data, user_id=ADMIN)
@@ -281,8 +283,8 @@ async def test_a_field_the_panel_flags_for_a_restart_carries_the_note(
         Field("tg_notify_follows", "New-episode pings", restart=True)))
     monkeypatch.setattr(settings_admin, "PAGES", (page,))
     text = _text(await _tap(store, f"{ADMIN_SETTINGS}:demo"))
-    assert "New-episode pings: Changing this restarts Usher." in text
-    assert "Ticket DMs: Changing" not in text
+    assert "New-episode pings: Saving restarts Usher." in text
+    assert "Ticket DMs: Saving" not in text
 
 
 async def test_the_messages_page_has_no_restart_note(store):
@@ -301,10 +303,11 @@ def _every_field():
     return [(p.key, f.key) for p in settings_admin.PAGES for f in p.fields]
 
 
+@pytest.mark.parametrize("value", ["0", "1"])
 @pytest.mark.parametrize("page,field", _every_field())
 def test_every_fields_callback_data_fits_telegrams_limit_and_the_route(
-        page, field):
-    data = f"{ADMIN_SETTINGS}:{page}:{field}"
+        page, field, value):
+    data = f"{ADMIN_SETTINGS}:{page}:{field}:{value}"
     assert len(data.encode()) <= 64
     assert settings_admin.PATTERN.match(data)
 
@@ -325,3 +328,86 @@ async def test_every_page_keeps_two_buttons_a_row_and_goes_back_to_settings(
 def test_every_field_is_a_setting_the_store_holds(store, page):
     for field in page.fields:
         assert isinstance(getattr(store.settings, field.key), bool)
+
+
+# --- the value a tap carries ------------------------------------------------
+
+async def test_a_tap_on_a_stale_card_sets_the_value_the_card_offered(store):
+    # The card showed the switch on and offered 0; it was turned off on the
+    # panel meanwhile. The tap must leave it off, not flip it back on.
+    store.settings.tg_notify_issues = False
+    await _tap(store, f"{ADMIN_SETTINGS}:messages:tg_notify_issues:0")
+    assert store.settings.tg_notify_issues is False
+    assert _on_disk(store)["tg_notify_issues"] is False
+
+
+async def test_a_tap_with_no_value_changes_nothing_and_redraws_the_page(store):
+    before = store.settings.to_dict()
+    upd = await _tap(store, f"{ADMIN_SETTINGS}:messages:tg_notify_issues")
+    assert store.settings.to_dict() == before
+    assert _text(upd).startswith("💬 <b>Messages to Users</b>")
+
+
+# --- the card reads the settings after the save -----------------------------
+
+async def test_the_card_is_drawn_from_the_settings_as_they_are_after_the_save(
+        store, monkeypatch):
+    async def save_that_swaps_the_settings():
+        swapped = SettingsStore(store.path).settings
+        swapped.tg_notify_follows = False
+        store.settings = swapped
+        return True
+    monkeypatch.setattr(store, "save_async", save_that_swaps_the_settings)
+    upd = await _tap(store, f"{ADMIN_SETTINGS}:messages:tg_notify_issues:0")
+    assert ("⬜ New-episode pings",
+            f"{ADMIN_SETTINGS}:messages:tg_notify_follows:1") in _buttons(upd)
+
+
+# --- the menu's link and Telegram rejecting it ------------------------------
+
+async def test_the_keys_line_shows_only_with_the_panel_link(store):
+    store.settings.usher_public_url = "https://usher.example.com"
+    with_link = _text(await _tap(store))
+    store.settings.usher_public_url = ""
+    without = _text(await _tap(store))
+    line = "Keys, addresses and connection setup are only in the admin panel."
+    assert line in with_link
+    assert line not in without
+
+
+async def test_a_rejected_panel_link_redraws_the_menu_without_it(store):
+    from telegram.error import BadRequest
+    store.settings.usher_public_url = "http://localhost:8080"
+    upd = make_update(callback_data=ADMIN_SETTINGS, user_id=ADMIN)
+    q = upd.callback_query
+    real_edit = q.edit_message_text
+
+    def refuse_urls(kwargs):
+        if any(b.url for row in kwargs["reply_markup"].inline_keyboard
+               for b in row):
+            raise BadRequest("Button_url_invalid")
+
+    async def edit(text, **kwargs):
+        refuse_urls(kwargs)
+        return await real_edit(text, **kwargs)
+
+    async def reply(text, **kwargs):
+        refuse_urls(kwargs)
+
+    q.edit_message_text = edit
+    q.message.reply_text = reply
+    await settings_card(upd, _ctx(store))
+    shown = q.edits[-1]
+    rows = shown["reply_markup"].inline_keyboard
+    assert shown["text"].startswith("⚙️ <b>Settings</b>")
+    assert "Keys, addresses" not in shown["text"]
+    assert not [b for row in rows for b in row if b.url]
+    assert ("⬅️ Admin", "hubo:admin") in [
+        (b.text, b.callback_data) for row in rows for b in row]
+
+
+def test_the_restart_note_is_the_panels_own_words():
+    from pathlib import Path
+    import webui
+    panel = Path(webui.__file__).read_text(encoding="utf-8")
+    assert f"<strong>{settings_admin.RESTART_NOTE}</strong>" in panel

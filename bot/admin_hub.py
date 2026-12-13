@@ -1,16 +1,16 @@
-"""The Admin Hub (/admin): Invite, Shares, Status, Broadcast, Digests and Settings,
-for the Admin in a DM only. See ADR 0009 and the Hub, Share, Invite and Uninvite
-entries in GLOSSARY.md.
+"""The Admin Hub (/admin): Invite, Shares, Status, Broadcast, Digests and
+Settings, for the Admin in a DM only. See ADR 0009 and the Hub, Share, Invite
+and Uninvite entries in GLOSSARY.md.
 
 Holds the Hub's render function, its registration, /admin itself and the
 Admin-and-DM gate that the Admin commands and the Hub's Invite, Shares,
-Status and Digests buttons run first (the Share confirm card's Remove and Keep
-check Admin only). The button handlers live in the modules that own their
-flows (bot.invite_flow for Invite and Shares, bot.app for Status,
-bot.broadcast for Broadcast, bot.digest_admin for Digests, bot.settings_admin for Settings,
-bot.downloads for
-the Downloads button shown when SABnzbd is linked), and each imports ADMIN_HUB
-from here, which registers the Hub as a side effect."""
+Status, Digests and Settings buttons run first (the Share confirm card's
+Remove and Keep check Admin only). The button handlers live in the modules
+that own their flows (bot.invite_flow for Invite and Shares, bot.app for
+Status, bot.broadcast for Broadcast, bot.digest_admin for Digests,
+bot.settings_admin for Settings, bot.downloads for the Downloads button shown
+when SABnzbd is linked), and each imports ADMIN_HUB from here, which registers
+the Hub as a side effect."""
 from __future__ import annotations
 
 from telegram import InlineKeyboardButton

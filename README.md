@@ -37,7 +37,7 @@ The bot's command menu lists the Hubs plus `/help`. A Hub is a command that open
 
 | Menu entry | Shown to | What it holds |
 |---|---|---|
-| `/admin` | the Admin only (first menu entry in the Admin's chat) | **Admin Hub**: Invite, Shares (the Share list), Status, Broadcast, Digests, Settings (a menu of the panel's pages in the panel's order, with a link to the panel, Messages to Users built so far), and Downloads when SABnzbd is connected. DM only. |
+| `/admin` | the Admin only (first menu entry in the Admin's chat) | **Admin Hub**: Invite, Shares (the Share list), Status, Broadcast, Digests, Settings (a menu of the panel's pages in the panel's order, with a link to the panel when the Usher admin page address is set, Messages to Users built so far), and Downloads when SABnzbd is connected. DM only. |
 | `/request` | everyone | **Requests Hub**: New request, My requests, Trending, Coming this week, and for the Admin Request for someone (pick a Linked user, then request as them: Seerr applies their permissions and quota, and they get the Requester DMs). `/request <title>` skips the Hub and starts a Request for that title. |
 | `/tickets` | everyone | **Tickets Hub**: Report a problem, and My tickets (Open tickets for the Admin). |
 | `/account` | everyone | **Account Hub**: Link, or Unlink once linked, Notifications, a menu of Subscriptions, Digest and Coming soon that shows only what the server has on, and Subtitles, the languages to fetch subtitles in, shown only when subtitles are set up on the server. |

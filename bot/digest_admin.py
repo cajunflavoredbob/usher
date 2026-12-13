@@ -21,7 +21,7 @@ from bot.callback_prefixes import ADMIN_DIGESTS
 from bot.digest import (SLOTS, schedule_line, slot_on, weekday_words,
                         zone_label)
 from bot.hub import back_button
-from bot.settings_save import save_setting
+from bot.settings_save import mark, save_setting
 from bot.shared import edit_or_send, record_btn, zone_of
 from settings import MONTHLY_WHEN
 
@@ -36,10 +36,6 @@ SLOT_SWITCHES = {slot: f"{slot}_on" for slot in SLOTS}
 HOURS = tuple(f"{slot}_hour" for slot in SLOTS)
 _MONTHLY_BUTTON = {"start": "the 1st", "middle": "the 15th",
                    "end": "the last day"}
-
-
-def _mark(on: bool) -> str:
-    return "✅" if on else "⬜"
 
 
 def render_text(cfg, zone) -> str:
@@ -62,11 +58,11 @@ def render_markup(cfg) -> InlineKeyboardMarkup:
                 _button("Later ➡️", f"{slot}_hour:1")]
 
     def switch(slot: str) -> InlineKeyboardButton:
-        return _button(f"{_mark(slot_on(cfg, slot))} {slot.capitalize()}",
+        return _button(f"{mark(slot_on(cfg, slot))} {slot.capitalize()}",
                        f"{slot}_on")
 
     return InlineKeyboardMarkup([
-        [_button(f"{_mark(getattr(cfg, name))} {label}", name)
+        [_button(f"{mark(getattr(cfg, name))} {label}", name)
          for name, label in SWITCHES.items()],
         [switch("daily")], hours("daily"),
         [switch("weekly"),
