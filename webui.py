@@ -3897,10 +3897,12 @@ _PING_VERSION_PREFIX = {"seerr": "v", "radarr": "v", "sonarr": "v",
 # 40 to 45 seconds; a save waits for its Test, so the Test stops here and says the
 # service did not answer.
 PING_DEADLINE_S = 20.0
-# Bazarr's Test reads its warnings after the ping, with a wait of their own:
-# a slow read costs the warnings, never the PASS. The daily check's backstop
-# (connection_check_job.TEST_TIMEOUT_S) sits above the sum.
+# Bazarr's Test reads its warnings after the ping, each read with a wait of
+# its own: a slow read costs its own warning, never the PASS. The whole
+# warnings step has BAZARR_WARNINGS_BACKSTOP_S more as a backstop. The daily
+# check's backstop (connection_check_job.TEST_TIMEOUT_S) sits above the sum.
 BAZARR_WARNINGS_DEADLINE_S = 5.0
+BAZARR_WARNINGS_BACKSTOP_S = 2.0
 # The longest the Bazarr page waits on the settings lock, or on one read or write of Bazarr's languages.
 BAZARR_LANGUAGES_DEADLINE_S = 8.0
 # The user store the Bazarr Test reads chosen languages from (set by
@@ -3920,6 +3922,7 @@ async def _ping_connection(key: str, url: str, secret: str) -> tuple[bool, str]:
     after PING_DEADLINE_S."""
     try:
         budget = PING_DEADLINE_S + (BAZARR_WARNINGS_DEADLINE_S
+                                    + BAZARR_WARNINGS_BACKSTOP_S
                                     if key == "bazarr" else 0.0)
         return await asyncio.wait_for(_ping_once(key, url, secret), budget)
     except asyncio.TimeoutError:
@@ -3972,8 +3975,9 @@ async def _ping_once(key: str, url: str, secret: str) -> tuple[bool, str]:
             # never a FAIL.
             try:
                 warnings = await asyncio.wait_for(
-                    bazarr_warnings(client, await _chosen_languages()),
-                    BAZARR_WARNINGS_DEADLINE_S)
+                    bazarr_warnings(client, await _chosen_languages(),
+                                    BAZARR_WARNINGS_DEADLINE_S),
+                    BAZARR_WARNINGS_DEADLINE_S + BAZARR_WARNINGS_BACKSTOP_S)
             except asyncio.TimeoutError:
                 warnings = ["Could not read all of Bazarr's details in time."]
             if warnings:

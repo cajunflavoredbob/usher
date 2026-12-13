@@ -261,8 +261,29 @@ class BazarrClient:
 
     async def count_titles_without_profile(self, kind: str) -> tuple[int, int]:
         """(titles with no language profile, titles in all) for "series" or
-        "movies". Pages through the list and counts a null profileId itself,
-        so it does not depend on a filter an older Bazarr may not have."""
+        "movies". Bazarr 1.6.1 and later filter with `profileid=none` and
+        send the list's `total`, so two one-row requests give both numbers.
+        When the filter is ignored or `total` is missing, it pages through the
+        list and counts a null profileId itself."""
+        if kind not in ("series", "movies"):
+            raise ValueError(kind)
+        everything = await self._get(f"/{kind}", f"{kind} list",
+                                     params={"length": 1})
+        total = _total(everything)
+        if total is not None:
+            body = await self._get(f"/{kind}", f"{kind} list",
+                                   params={"profileid": "none", "length": 1})
+            without = _total(body)
+            filtered = (without is not None and without <= total
+                        and all(isinstance(row, dict)
+                                and row.get("profileId") is None
+                                for row in _rows(body, f"{kind} list"))
+                        # Equal totals could be a server that ignored the
+                        # filter, so a library with no profile anywhere is
+                        # checked by paging.
+                        and not (without == total and total > 0))
+            if filtered:
+                return without, total
         total = without = 0
         async for rows in self._title_pages(kind):
             total += len(rows)
@@ -274,26 +295,30 @@ class BazarrClient:
     async def list_titles_without_profile(self, kind: str) -> list[int]:
         """The ids (Sonarr series ids for "series", Radarr movie ids for
         "movies") of the titles Bazarr holds with no language profile, paged
-        the way count_titles_without_profile pages."""
+        the way count_titles_without_profile pages, asking for only those
+        rows (`profileid=none`) and still dropping any row with a profile, for
+        a Bazarr older than 1.6.1."""
         id_key = "sonarrSeriesId" if kind == "series" else "radarrId"
         out: list[int] = []
-        async for rows in self._title_pages(kind):
+        async for rows in self._title_pages(kind, only_without=True):
             out += [row[id_key] for row in rows
                     if isinstance(row, dict) and row.get("profileId") is None
                     and isinstance(row.get(id_key), int)]
         return out
 
-    async def _title_pages(self, kind: str):
+    async def _title_pages(self, kind: str, only_without: bool = False):
         """Yield each page of rows of the "series" or "movies" list, a page of
         _PAGE_SIZE at a time and at most _MAX_PAGES pages (ValueError for any
-        other kind)."""
+        other kind). `only_without` adds `profileid=none`, which a Bazarr
+        older than 1.6.1 ignores."""
         if kind not in ("series", "movies"):
             raise ValueError(kind)
         previous = None
         for page in range(_MAX_PAGES):
-            body = await self._get(
-                f"/{kind}", f"{kind} list",
-                params={"start": page * _PAGE_SIZE, "length": _PAGE_SIZE})
+            params = {"start": page * _PAGE_SIZE, "length": _PAGE_SIZE}
+            if only_without:
+                params["profileid"] = "none"
+            body = await self._get(f"/{kind}", f"{kind} list", params=params)
             rows = _rows(body, f"{kind} list")
             if rows and rows == previous:
                 break  # the server ignored start/length: same page again
@@ -576,6 +601,11 @@ def _title_subtitles(row: dict, item_id: int) -> TitleSubtitles:
                           profile_id=_profile_id(row))
 
 
+def _total(body: dict) -> Optional[int]:
+    """The list's `total` when Bazarr sent a whole number, else None."""
+    return _int_or_none(body.get("total"))
+
+
 def _rows(body: dict, what: str) -> list:
     rows = body.get("data")
     if not isinstance(rows, list):
@@ -601,7 +631,8 @@ async def _no_read() -> None:
 
 
 async def collect_warnings(client: BazarrClient,
-                           chosen_languages: Optional[list[str]] = None
+                           chosen_languages: Optional[list[str]] = None,
+                           read_deadline_s: Optional[float] = None
                            ) -> list[str]:
     """What Bazarr is missing, as short sentences for the Test's detail line.
     `chosen_languages` are the code2s Users chose; when there are any, the
@@ -609,13 +640,21 @@ async def collect_warnings(client: BazarrClient,
     warning.
     Every read is its own try: a read that fails adds a warning saying so,
     and never turns a Test that reached Bazarr into a FAIL. The reads run
-    together so a slow one does not add up."""
+    together so a slow one does not add up. With `read_deadline_s`, each read
+    has that long on its own: one that runs over adds its own "in time"
+    warning and the others still report."""
+    def bound(read):
+        if read_deadline_s is None:
+            return read
+        return asyncio.wait_for(read, read_deadline_s)
+
     results = await asyncio.gather(
-        client.get_health(), client.get_language_profiles(),
-        client.get_providers(), client.count_titles_without_profile("series"),
-        client.count_titles_without_profile("movies"),
-        client.get_plex_refresh(),
-        client.get_languages() if chosen_languages else _no_read(),
+        bound(client.get_health()), bound(client.get_language_profiles()),
+        bound(client.get_providers()),
+        bound(client.count_titles_without_profile("series")),
+        bound(client.count_titles_without_profile("movies")),
+        bound(client.get_plex_refresh()),
+        bound(client.get_languages() if chosen_languages else _no_read()),
         return_exceptions=True)
     health, profiles, providers, series, movies, plex, languages = results
     out: list[str] = []
@@ -623,7 +662,8 @@ async def collect_warnings(client: BazarrClient,
     def unread(label: str, exc: BaseException) -> None:
         logger.info("Bazarr Test: could not read %s (%s)", label,
                     type(exc).__name__)
-        out.append(f"Could not read Bazarr's {label}.")
+        late = " in time" if isinstance(exc, asyncio.TimeoutError) else ""
+        out.append(f"Could not read Bazarr's {label}{late}.")
 
     if isinstance(health, BaseException):
         unread("health", health)

@@ -94,13 +94,17 @@ async def test_titles_without_a_profile_are_counted_across_pages(monkeypatch):
     seen = []
 
     def series(request):
-        start = int(request.url.params["start"])
+        start = int(request.url.params.get("start", 0))
+        if request.url.params["length"] == "1":
+            return httpx.Response(200, json={"data": pages[0][:1],
+                                             "total": 5})
         assert request.url.params["length"] == "2"
         return httpx.Response(200, json={"data": pages[start], "total": 5})
 
     client = _client({"/api/series": series}, seen)
     assert await client.count_titles_without_profile("series") == (3, 5)
-    assert [int(r.url.params["start"]) for r in seen] == [0, 2, 4]
+    assert [int(r.url.params["start"]) for r in seen
+            if "start" in r.url.params] == [0, 2, 4]
     await client.close()
 
 
@@ -111,7 +115,120 @@ async def test_a_server_that_ignores_paging_is_not_counted_many_times(monkeypatc
     rows = [{"profileId": None}, {"profileId": 3}]
     client = _client({"/api/series": {"data": rows, "total": 2}}, seen)
     assert await client.count_titles_without_profile("series") == (1, 2)
+    assert len([r for r in seen if "start" in r.url.params]) == 2
+    await client.close()
+
+
+def _library(rows, honours_filter=True, send_total=True):
+    """A /series or /movies route over `rows`. It honours length and, when
+    asked, profileid=none and the response `total`; otherwise it behaves like
+    a Bazarr older than 1.6.1, which hands back the whole list."""
+    def route(request):
+        params = request.url.params
+        picked = rows
+        if honours_filter and params.get("profileid") == "none":
+            picked = [r for r in rows if r["profileId"] is None]
+        start = int(params.get("start", 0))
+        length = int(params.get("length", len(picked)))
+        body = {"data": picked[start:start + length]}
+        if send_total:
+            body["total"] = len(picked)
+        return httpx.Response(200, json=body)
+    return route
+
+
+def _titles(without, with_profile):
+    return ([{"profileId": None}] * without
+            + [{"profileId": 1}] * with_profile)
+
+
+async def test_a_new_bazarr_counts_titles_with_two_small_requests():
+    seen = []
+    client = _client({"/api/series": _library(_titles(3, 4)),
+                      "/api/movies": _library(_titles(0, 6))}, seen)
+    assert await client.count_titles_without_profile("series") == (3, 7)
+    assert await client.count_titles_without_profile("movies") == (0, 6)
+    await client.close()
+    series = [r for r in seen if r.url.path == "/api/series"]
+    assert [(r.url.params.get("profileid"), r.url.params["length"])
+            for r in series] == [(None, "1"), ("none", "1")]
+    assert len([r for r in seen if r.url.path == "/api/movies"]) == 2
+
+
+async def test_a_bazarr_that_ignores_the_filter_is_counted_by_paging(monkeypatch):
+    import bazarr
+    monkeypatch.setattr(bazarr, "_PAGE_SIZE", 2)
+    seen = []
+    client = _client({"/api/series": _library(_titles(2, 3),
+                                              honours_filter=False)}, seen)
+    assert await client.count_titles_without_profile("series") == (2, 5)
+    await client.close()
+    assert [r.url.params.get("start") for r in seen][2:] == ["0", "2", "4"]
+
+
+async def test_a_bazarr_that_sends_no_total_is_counted_by_paging(monkeypatch):
+    import bazarr
+    monkeypatch.setattr(bazarr, "_PAGE_SIZE", 2)
+    seen = []
+    client = _client({"/api/series": _library(_titles(2, 3),
+                                              send_total=False)}, seen)
+    assert await client.count_titles_without_profile("series") == (2, 5)
+    await client.close()
+    assert [r.url.params.get("profileid") for r in seen] == [None] * 4
+
+
+async def test_a_filter_that_is_ignored_on_an_all_unset_library_is_checked_by_paging(monkeypatch):
+    import bazarr
+    monkeypatch.setattr(bazarr, "_PAGE_SIZE", 2)
+    seen = []
+    # Every returned row has no profile, so the filter looks honoured; only
+    # the two totals being equal makes the count worth a check by paging.
+    client = _client({"/api/series": _library(_titles(3, 0),
+                                              honours_filter=False)}, seen)
+    assert await client.count_titles_without_profile("series") == (3, 3)
+    await client.close()
+    assert len(seen) == 4
+
+
+async def test_a_filtered_total_above_the_whole_total_is_counted_by_paging(monkeypatch):
+    import bazarr
+    monkeypatch.setattr(bazarr, "_PAGE_SIZE", 2)
+    honest = _library(_titles(1, 3))
+
+    def route(request):
+        if request.url.params.get("profileid") == "none":
+            return httpx.Response(200, json={
+                "data": [{"profileId": None}], "total": 99})
+        return honest(request)
+
+    client = _client({"/api/series": route})
+    assert await client.count_titles_without_profile("series") == (1, 4)
+    await client.close()
+
+
+async def test_an_empty_library_counts_zero_of_zero():
+    seen = []
+    client = _client({"/api/series": _library([])}, seen)
+    assert await client.count_titles_without_profile("series") == (0, 0)
+    await client.close()
     assert len(seen) == 2
+
+
+async def test_listing_titles_without_a_profile_asks_for_the_filter():
+    seen = []
+    rows = [{"sonarrSeriesId": i, "profileId": None} for i in (5, 6)]
+    rows += [{"sonarrSeriesId": 9, "profileId": 1}]
+    client = _client({"/api/series": _library(rows)}, seen)
+    assert await client.list_titles_without_profile("series") == [5, 6]
+    await client.close()
+    assert seen[0].url.params["profileid"] == "none"
+
+
+async def test_listing_still_drops_rows_with_a_profile_from_an_old_bazarr():
+    rows = [{"radarrId": 5, "profileId": None},
+            {"radarrId": 9, "profileId": 1}]
+    client = _client({"/api/movies": _library(rows, honours_filter=False)})
+    assert await client.list_titles_without_profile("movies") == [5]
     await client.close()
 
 
@@ -184,6 +301,41 @@ async def test_a_read_that_fails_is_a_warning_not_an_error():
     assert await collect_warnings(client) == [
         "Could not read Bazarr's providers."]
     await client.close()
+
+
+async def test_a_read_slower_than_its_deadline_warns_alone_while_the_rest_report():
+    import asyncio
+
+    client = _client(_healthy(**{
+        "/api/providers": {"data": []},
+        "/api/movies": {"data": [{"profileId": 1}], "total": 1}}))
+    real = client.count_titles_without_profile
+
+    async def count(kind):
+        if kind == "movies":
+            await asyncio.sleep(5)
+        return await real(kind)
+
+    client.count_titles_without_profile = count
+    warnings = await collect_warnings(client, None, read_deadline_s=0.2)
+    await client.close()
+    assert warnings == ["Could not read Bazarr's movies list in time.",
+                        "No subtitle providers are on in Bazarr."]
+
+
+async def test_every_read_has_its_own_wait_so_one_slow_read_names_only_itself():
+    import asyncio
+    client = _client(_healthy())
+
+    async def hang(*a, **k):
+        await asyncio.sleep(5)
+
+    client.get_health = hang
+    client.get_plex_refresh = hang
+    warnings = await collect_warnings(client, None, read_deadline_s=0.2)
+    await client.close()
+    assert warnings == ["Could not read Bazarr's health in time.",
+                        "Could not read Bazarr's settings in time."]
 
 
 # Subtitle reads and the search start

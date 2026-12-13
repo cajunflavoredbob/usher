@@ -388,6 +388,60 @@ async def test_a_slow_warnings_read_still_passes_with_a_note(client, monkeypatch
     body = await _body(await _post(client, "bazarr", BAZARR_FIELDS))
     assert body["ok"] is True
     assert body["detail"].startswith("Connected (Bazarr v1.6.2)")
+    assert "Could not read Bazarr's health in time." in body["detail"]
+    assert "Could not read all of" not in body["detail"]
+
+
+async def test_a_slow_movies_read_adds_its_own_note_and_the_other_reads_still_show(client, monkeypatch):
+    import asyncio
+    monkeypatch.setattr(webui, "BAZARR_WARNINGS_DEADLINE_S", 0.1)
+
+    class SlowMovies(_FakeBazarr):
+        async def count_titles_without_profile(self, kind):
+            if kind == "movies":
+                await asyncio.sleep(5)
+            return (2, 9)
+
+        async def get_providers(self):
+            return []
+
+    monkeypatch.setattr(webui, "BazarrClient", lambda *a, **k: SlowMovies())
+    body = await _body(await _post(client, "bazarr", BAZARR_FIELDS))
+    assert body["ok"] is True
+    assert "Could not read Bazarr's movies list in time." in body["detail"]
+    assert "No language profile on 2 of 9 shows." in body["detail"]
+    assert "No subtitle providers are on in Bazarr." in body["detail"]
+
+
+async def test_the_warnings_step_may_run_past_the_ping_deadline_without_failing_the_test(client, monkeypatch):
+    import asyncio
+    monkeypatch.setattr(webui, "PING_DEADLINE_S", 0.2)
+    monkeypatch.setattr(webui, "BAZARR_WARNINGS_DEADLINE_S", 0.3)
+    monkeypatch.setattr(webui, "BAZARR_WARNINGS_BACKSTOP_S", 0.3)
+
+    async def late(client_, languages, deadline):
+        await asyncio.sleep(0.55)
+        return ["Late but there."]
+
+    monkeypatch.setattr(webui, "bazarr_warnings", late)
+    monkeypatch.setattr(webui, "BazarrClient", lambda *a, **k: _FakeBazarr())
+    body = await _body(await _post(client, "bazarr", BAZARR_FIELDS))
+    assert body["ok"] is True
+    assert "Late but there." in body["detail"]
+
+
+async def test_the_whole_warnings_step_has_a_backstop_past_the_per_read_wait(client, monkeypatch):
+    import asyncio
+    monkeypatch.setattr(webui, "BAZARR_WARNINGS_DEADLINE_S", 0.1)
+    monkeypatch.setattr(webui, "BAZARR_WARNINGS_BACKSTOP_S", 0.1)
+
+    async def stuck(client_, languages, deadline):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(webui, "bazarr_warnings", stuck)
+    monkeypatch.setattr(webui, "BazarrClient", lambda *a, **k: _FakeBazarr())
+    body = await _body(await _post(client, "bazarr", BAZARR_FIELDS))
+    assert body["ok"] is True
     assert "Could not read all of Bazarr's details in time." in body["detail"]
 
 
