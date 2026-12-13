@@ -38,9 +38,9 @@ logger = logging.getLogger("usher")
 # toggle, a whole number for a stepper, with a minus sign when the step goes
 # below zero, the number of a choice for a cycler; for a users field a letter
 # and a number: a<id> adds that Linked user, r<id> removes it, p<n> shows
-# page n).
+# page n, c0 removes every listed ID that is no longer a Linked user).
 PATTERN = re.compile(
-    rf"^{ADMIN_SETTINGS}(:[a-z_0-9]+(:[a-z_0-9]+(:(-?[0-9]+|[arp][0-9]+))?)?)?$")
+    rf"^{ADMIN_SETTINGS}(:[a-z_0-9]+(:[a-z_0-9]+(:(-?[0-9]+|[arpc][0-9]+))?)?)?$")
 
 # The kinds of field a page can hold. A new kind adds its name here, its
 # button to _field_row and its change to _changed (a users field's taps are
@@ -279,7 +279,9 @@ def _picker_tap(field: Field, raw: str, cfg,
                 users: list) -> tuple[Optional[list[int]], int]:
     """(ids to save, page to draw): ids is the list a tap on a users field's
     picker sets, None when it changes nothing (a name already on the list or
-    not Linked, a name not on the list to remove, a page tap). The page is
+    not Linked, a name not on the list to remove, a page tap, a clear tap
+    when every listed ID is Linked). A clear tap (c) removes every listed ID
+    that is not a Linked user and keeps the Linked ones. The page is
     the one holding the tapped name when it is a Linked user, the one asked
     for on a page tap, and page 0 for an a or r tap of an id that is not
     Linked, or a tap that is none of these."""
@@ -292,6 +294,9 @@ def _picker_tap(field: Field, raw: str, cfg,
         ids = current + [number]
     elif verb == "r" and number in current:
         ids = [i for i in current if i != number]
+    elif verb == "c":
+        kept = [i for i in current if i in linked]
+        ids = kept if len(kept) < len(current) else None
     if verb in ("a", "r") and number in linked:
         return ids, linked.index(number) // PICKER_PER_PAGE
     return ids, number if verb == "p" else 0
@@ -304,6 +309,7 @@ def render_picker(page: Page, field: Field, cfg, users: list,
     pages = max(1, -(-len(users) // PICKER_PER_PAGE))
     number = min(max(number, 0), pages - 1)
     chosen = set(getattr(cfg, field.key))
+    away = len(chosen.difference(tg for tg, _seerr, _name in users))
     chunk = users[number * PICKER_PER_PAGE:(number + 1) * PICKER_PER_PAGE]
     buttons = [InlineKeyboardButton(
         f"{mark(tg in chosen)} {linked_user_label(seerr_id, name)}",
@@ -320,6 +326,10 @@ def render_picker(page: Page, field: Field, cfg, users: list,
             "Next ▶️", callback_data=_data(page.key, field.key, f"p{number + 1}")))
     if nav:
         rows.append(nav)
+    if away:
+        rows.append([InlineKeyboardButton(
+            f"🧹 Remove {away} no longer Linked",
+            callback_data=_data(page.key, field.key, "c0"))])
     rows.append([InlineKeyboardButton(f"⬅️ {page.title}",
                                       callback_data=_data(page.key))])
     text = f"👥 <b>{field.label}</b>\n"
@@ -329,7 +339,6 @@ def render_picker(page: Page, field: Field, cfg, users: list,
         text += "Tap a name to add or remove it."
         if pages > 1:
             text += f" (page {number + 1} of {pages})"
-    away = len(chosen.difference(tg for tg, _seerr, _name in users))
     if away:
         text += (f"\n{away} on the list are no longer Linked users and "
                  "are kept.")
