@@ -96,8 +96,8 @@ def weekday_words(day: int) -> str:
 
 def zone_label(zone=None) -> str:
     """The short zone name times are shown with: the zone's own (such as
-    "CST"), or "UTC" when it has none (no zone chosen and TZ not set). The
-    one rule behind both the schedule lines and the card's UTC note."""
+    "CST"), or "UTC" when it has none (no zone chosen and TZ not set, or TZ
+    not a known zone). The one rule behind both the schedule lines and the card's UTC note."""
     return now_local(zone).tzname() or "UTC"
 
 
