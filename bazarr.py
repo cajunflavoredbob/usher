@@ -271,7 +271,8 @@ class BazarrClient:
         `profileid=none` and sends the list's `total`, so two one-row requests
         (made together) give both numbers. An older Bazarr, a version that
         cannot be read, or a reply with no `total` is read in full: it pages
-        through the list and counts a null profileId itself."""
+        through the list (at most 200 pages of 500) and counts a null profileId
+        itself."""
         if await self._has_profile_filter():
             without, total = await self._filtered_totals(kind)
             if without is not None and total is not None:
@@ -295,7 +296,7 @@ class BazarrClient:
     async def _filtered_totals(self, kind: str
                                ) -> tuple[Optional[int], Optional[int]]:
         """(titles with no profile, titles in all), each None when Bazarr sent
-        no `total` for it."""
+        no whole-number `total` for it."""
         whole, without = await asyncio.gather(
             self._title_list(kind, length=1),
             self._title_list(kind, profileid="none", length=1))
@@ -311,7 +312,7 @@ class BazarrClient:
         return without, total
 
     async def _title_list(self, kind: str, **params) -> dict:
-        """One request to the "series" or "movies" list (ValueError for any
+        """One call to the "series" or "movies" list (ValueError for any
         other kind)."""
         if kind not in ("series", "movies"):
             raise ValueError(kind)

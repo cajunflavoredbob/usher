@@ -121,8 +121,9 @@ def _titles(without, with_profile):
 
 def _bazarr(version, series=(), movies=(), **library):
     """A Bazarr of `version`: it reports it on /system/status and lists the
-    given titles. From 1.6.1 on it honours profileid=none; an older one hands
-    back the whole list whatever the filter."""
+    given titles. From 1.6.1 (1.6.x, 1.7 and 2.0 in these tests) it honours
+    profileid=none; an older one hands back the whole list whatever the
+    filter."""
     new = version.lstrip("v")[:3] in ("1.6", "1.7", "2.0") and (
         version.lstrip("v")[:5] != "1.6.0")
     library.setdefault("honours_filter", new)
@@ -148,7 +149,7 @@ async def test_a_new_bazarr_counts_titles_with_two_small_requests():
     assert len(_paths(seen, "/api/movies")) == 2
 
 
-async def test_a_new_bazarr_with_no_profile_on_any_title_is_counted_without_paging():
+async def test_a_new_bazarr_where_every_title_has_no_profile_is_counted_without_paging():
     seen = []
     client = _client(_bazarr("1.6.2", _titles(3, 0)), seen)
     assert await client.count_titles_without_profile("series") == (3, 3)
@@ -262,7 +263,7 @@ async def test_a_new_bazarr_with_no_titles_counts_zero_of_zero():
     assert len(_paths(seen, "/api/series")) == 2
 
 
-async def test_counting_an_unknown_kind_is_refused():
+async def test_counting_an_unknown_kind_is_refused_on_a_new_bazarr():
     client = _client(_bazarr("1.6.2"))
     with pytest.raises(ValueError):
         await client.count_titles_without_profile("shows")
