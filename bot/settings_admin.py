@@ -28,7 +28,8 @@ from bot.hub import back_button, hub_rows
 from bot.settings_save import mark, save_setting
 from bot.shared import edit_or_send, record_btn
 from settings import (SABNZBD_BOOST_CHOICES, WHOLE_NUMBER_LIMITS,
-                      public_base_url, ticket_ages_error, whole_number_in_range)
+                      linked_user_label, public_base_url, ticket_ages_error,
+                      whole_number_in_range)
 
 logger = logging.getLogger("usher")
 
@@ -305,7 +306,7 @@ def render_picker(page: Page, field: Field, cfg, users: list,
     chosen = set(getattr(cfg, field.key))
     chunk = users[number * PICKER_PER_PAGE:(number + 1) * PICKER_PER_PAGE]
     buttons = [InlineKeyboardButton(
-        f"{mark(tg in chosen)} {name or f'User {seerr_id}'}",
+        f"{mark(tg in chosen)} {linked_user_label(seerr_id, name)}",
         callback_data=_data(page.key, field.key,
                             f"{'r' if tg in chosen else 'a'}{tg}"))
         for tg, seerr_id, name in chunk]

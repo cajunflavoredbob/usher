@@ -126,6 +126,12 @@ def ticket_ages_error(delay_days: int, close_days: int) -> str:
     return ""
 
 
+def linked_user_label(seerr_id: int, name: str) -> str:
+    """How a Linked user is named in the panel's and the bot's Auto-fix
+    pickers: their display name, else `User <Seerr id>`."""
+    return name or f"User {seerr_id}"
+
+
 @dataclass
 class AdminAccount:
     username: str = ""

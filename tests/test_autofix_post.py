@@ -2,6 +2,8 @@
 retention of the underlying allowlist / daily-limit values."""
 from __future__ import annotations
 
+import re
+
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
@@ -15,6 +17,20 @@ _SESSION = webui._make_session_cookie(SECRET, "admin")
 CSRF = webui.generate_csrf_token(SECRET, _SESSION.rsplit(".", 1)[-1])
 
 
+class _Linked:
+    """The panel's user store: the Linked users list_linked_users gives, or
+    a failure when `broken`."""
+
+    def __init__(self):
+        self.users = [(1000, 20, "Ana"), (1001, 21, ""), (1002, 22, "Ben")]
+        self.broken = False
+
+    async def list_linked_users(self):
+        if self.broken:
+            raise RuntimeError("database is locked")
+        return list(self.users)
+
+
 @pytest.fixture
 async def client(tmp_path, monkeypatch):
     monkeypatch.delenv("USHER_WEBHOOK_SECRET", raising=False)
@@ -24,6 +40,7 @@ async def client(tmp_path, monkeypatch):
     store.settings.admin.password_hash = "x"
     store.save()
 
+    linked = _Linked()
     app = web.Application()
     webui.attach_webui(
         app,
@@ -32,9 +49,11 @@ async def client(tmp_path, monkeypatch):
         data_dir=tmp_path,
         settings_path=settings_path,
         db_path=tmp_path / "mappings.sqlite",
+        user_store=linked,
     )
     async with TestClient(TestServer(app)) as c:
         c.store = store  # type: ignore[attr-defined]
+        c.linked = linked  # type: ignore[attr-defined]
         yield c
 
 
@@ -50,24 +69,114 @@ async def _post(c, fields):
     return await c.post("/admin/autofix", data=data, cookies=_cookies())
 
 
-async def test_allow_all_checked_sets_flag_and_retains_ids(client):
-    r = await _post(client, {
-        "allowed_autofix_telegram_ids": "111,222",
-        "autofix_allow_all": "on",
-    })
+SHOWN = ("1000", "1001", "1002")
+
+
+async def _page(c):
+    return await (await c.get("/admin/autofix", cookies=_cookies())).text()
+
+
+def _box(html, tg):
+    """The checkbox of a person on the page, or None."""
+    return re.search(rf'<input type="checkbox" name="autofix_ids" '
+                     rf'value="{tg}"[^>]*>', html)
+
+
+async def test_allow_all_checked_sets_flag_and_retains_the_list(client):
+    client.store.settings.allowed_autofix_telegram_ids = [1000, 1002]
+    r = await _post(client, {"autofix_allow_all": "on", "autofix_shown": SHOWN,
+                             "autofix_ids": ["1000", "1002"]})
     assert r.status == 200
     s = client.store.settings
     assert s.autofix_allow_all is True
-    assert s.allowed_autofix_telegram_ids == [111, 222]  # retained
+    assert s.allowed_autofix_telegram_ids == [1000, 1002]  # retained
 
 
-async def test_allow_all_unchecked_clears_flag(client):
+async def test_allow_all_unchecked_clears_flag_and_keeps_the_list(client):
     client.store.settings.autofix_allow_all = True
-    r = await _post(client, {"allowed_autofix_telegram_ids": "333"})
+    client.store.settings.allowed_autofix_telegram_ids = [1001]
+    r = await _post(client, {"autofix_shown": SHOWN, "autofix_ids": "1001"})
     assert r.status == 200
     s = client.store.settings
     assert s.autofix_allow_all is False
-    assert s.allowed_autofix_telegram_ids == [333]
+    assert s.allowed_autofix_telegram_ids == [1001]
+
+
+async def test_the_page_lists_linked_users_by_name_with_the_bots_fallback(client):
+    html = await _page(client)
+    assert "Ana" in html and "Ben" in html
+    assert "User 21" in html  # no display name: the bot picker's fallback
+    assert "1001" not in re.sub(r'value="1001"', "", html)  # no raw ID shown
+    assert 'name="allowed_autofix_telegram_ids"' not in html
+    assert 'type="text" id="allowed-ids"' not in html
+
+
+async def test_a_ticked_name_is_on_the_list_and_an_unticked_one_is_not(client):
+    client.store.settings.allowed_autofix_telegram_ids = [1002]
+    html = await _page(client)
+    assert "checked" in _box(html, 1002).group(0)
+    assert "checked" not in _box(html, 1000).group(0)
+
+
+async def test_saving_ticked_names_stores_their_telegram_ids(client):
+    r = await _post(client, {"autofix_shown": SHOWN,
+                             "autofix_ids": ["1002", "1000"]})
+    assert r.status == 200
+    assert client.store.settings.allowed_autofix_telegram_ids == [1002, 1000]
+
+
+async def test_unticking_a_listed_name_takes_it_off_the_list(client):
+    client.store.settings.allowed_autofix_telegram_ids = [1000, 1001]
+    await _post(client, {"autofix_shown": SHOWN, "autofix_ids": "1001"})
+    assert client.store.settings.allowed_autofix_telegram_ids == [1001]
+
+
+async def test_an_id_that_is_not_linked_and_not_listed_is_not_added(client):
+    client.store.settings.allowed_autofix_telegram_ids = [1000]
+    await _post(client, {"autofix_shown": SHOWN,
+                         "autofix_ids": ["1000", "555", "abc"]})
+    assert client.store.settings.allowed_autofix_telegram_ids == [1000]
+
+
+async def test_a_no_longer_linked_id_is_shown_as_such_and_stays_until_unticked(
+        client):
+    client.store.settings.allowed_autofix_telegram_ids = [1000, 777]
+    html = await _page(client)
+    assert "777 (no longer Linked)" in html
+    assert "checked" in _box(html, 777).group(0)
+    await _post(client, {"autofix_shown": SHOWN + ("777",),
+                         "autofix_ids": ["1000", "777"]})
+    assert client.store.settings.allowed_autofix_telegram_ids == [1000, 777]
+    await _post(client, {"autofix_shown": SHOWN + ("777",),
+                         "autofix_ids": "1000"})
+    assert client.store.settings.allowed_autofix_telegram_ids == [1000]
+
+
+async def test_a_save_changes_only_the_people_the_page_showed(client):
+    # 888 joined the list (from the bot) after this page was drawn.
+    client.store.settings.allowed_autofix_telegram_ids = [1000, 888]
+    await _post(client, {"autofix_shown": SHOWN, "autofix_ids": "1002"})
+    assert client.store.settings.allowed_autofix_telegram_ids == [888, 1002]
+
+
+async def test_with_no_linked_users_the_page_says_so_and_saves(client):
+    client.linked.users = []
+    client.store.settings.allowed_autofix_telegram_ids = [9]
+    html = await _page(client)
+    assert "No one has linked their Plex account yet." in html
+    r = await _post(client, {"daily_autofix_limit": "4"})
+    assert r.status == 200
+    assert client.store.settings.daily_autofix_limit == 4
+    assert client.store.settings.allowed_autofix_telegram_ids == [9]
+
+
+async def test_when_the_linked_users_cannot_be_read_the_list_is_kept(client):
+    client.linked.broken = True
+    client.store.settings.allowed_autofix_telegram_ids = [1000]
+    assert "Could not read the Linked users." in await _page(client)
+    r = await _post(client, {"daily_autofix_limit": "4"})
+    assert r.status == 200
+    assert client.store.settings.allowed_autofix_telegram_ids == [1000]
 
 
 async def test_unlimited_checked_sets_flag_and_retains_limit(client):

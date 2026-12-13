@@ -83,6 +83,9 @@ A Fix that blocklists the current release (when one is found), deletes the file,
 A Fix the Reporter starts themselves on one episode or movie, allowed by the Admin's allowlist and daily limit: a Redownload, or a Mark failed on an Audio Ticket. On an Audio Ticket the release on disk is skipped if it can be identified, so it is not grabbed again. The Admin approved Users triggering a blocklist this way for Audio Tickets only.
 _Avoid_: self-fix, re-search
 
+**Auto-fix list**:
+The Linked users the Admin lets use Auto-fix, held as their Telegram IDs. The Admin picks them by name on the panel's Auto-fix page, where a Linked user with no display name shows as `User` and their Seerr number, and in the bot's Settings, Auto-fix page. Only Linked users can be added. An ID on the list whose person is no longer a Linked user stays on it, is shown on the panel's Auto-fix page as no longer Linked, and leaves when the Admin unticks it there. Allow all users lets everyone use Auto-fix and leaves the list as it is.
+
 **Repeat**:
 A finished Fix whose replacement looks like it did not fix the problem, for one of two reasons. Same release: it looks like the same release as the file it replaced. The bot compares release name, or else group, quality and size. Language: on an Audio Ticket the new file's audio lacks the title's original language, or on a Subtitles Ticket the new file has none of the Reporter's Subtitle languages, built in or separate in Bazarr. The message names it, such as "no English audio". Either reason counts, whatever the other says. A Repeat is a hint, not proof. A wanted language Usher does not know, an unknown original language or audio track, or an unreadable service is never a reason. A Repeat for a missing subtitle never blocklists, because the subtitle service may not have fetched yet, though it still refunds and offers Ask the Admin.
 

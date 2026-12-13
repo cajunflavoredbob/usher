@@ -102,6 +102,7 @@ from settings import (
     hash_password,
     public_base_url,
     iterations_of,
+    linked_user_label,
     ticket_ages_error,
     validate_bot_token,
     validate_public_url,
@@ -893,7 +894,7 @@ SCRIPT = """
     inp.type = 'text';
     if (show) show.textContent = 'Hide';
   });
-  // Allow-all / Unlimited toggles: a checked box makes its paired input
+  // Unlimited toggle: a checked box makes its paired input
   // readonly + dimmed (value retained, still submitted) and back on un-check.
   function bindLock(cbId, inputId) {
     var cb = document.getElementById(cbId);
@@ -906,7 +907,6 @@ SCRIPT = """
     cb.addEventListener('change', sync);
     sync();
   }
-  bindLock('autofix-allow-all', 'allowed-ids');
   bindLock('daily-unlimited', 'daily-limit');
   // Theme toggle: swaps dark <-> light on <html> and persists the choice;
   // THEME_BOOT reads it back before paint on every page.
@@ -1423,6 +1423,8 @@ class _Ctx:
     webhook_url: str
     # Bazarr page only: what the Subtitle languages section shows.
     languages: Optional[_LanguagesView] = None
+    # Auto-fix page only: the Linked users the list is picked from.
+    people: Optional[_PeopleView] = None
 
 
 def _form_seerr(c: _Ctx) -> str:
@@ -1725,6 +1727,16 @@ _DEFAULTS_TARGET = "bazarr-defaults"
 
 
 @dataclass
+class _PeopleView:
+    """What the Auto-fix page's list of people shows. `problem` says why the
+    Linked users are not shown (they could not be read); otherwise `users`
+    holds (telegram id, Seerr id, display name) for every Linked user, in the
+    bot picker's order."""
+    problem: str = ""
+    users: list[tuple[int, int, str]] = field(default_factory=list)
+
+
+@dataclass
 class _LanguagesView:
     """What the Bazarr page's Subtitle languages section shows. `problem`
     says why the list is not shown (Bazarr not connected, or not answering);
@@ -1893,28 +1905,58 @@ def _relies_on_html(s: Settings, keys) -> str:
             f'{"".join(pills)}</div>{"".join(notes)}')
 
 
+def _autofix_people_html(c: _Ctx) -> str:
+    """The Auto-fix list: each Linked user by name with a box that puts them
+    on or off it, then each listed ID that is no longer a Linked user. Every
+    row also posts its id as `autofix_shown`, so a save changes only the
+    people the Admin was shown."""
+    s, v = c.s, c.v
+    people = c.people or _PeopleView()
+    if people.problem:
+        return f'<div class="note">{_esc(people.problem)}</div>'
+    on = set(s.allowed_autofix_telegram_ids)
+    if v.form is not None:
+        posted = _posted_ints(v.form, "autofix_ids")
+        on = set(posted)
+
+    def row(tg: int, text: str) -> str:
+        box = " checked" if tg in on else ""
+        return (f'<label class="inline-check">'
+                f'<input type="hidden" name="autofix_shown" value="{tg}">'
+                f'<input type="checkbox" name="autofix_ids" value="{tg}"{box}> '
+                f'{_esc(text)}</label>')
+
+    rows = [row(tg, linked_user_label(seerr_id, name))
+            for tg, seerr_id, name in people.users]
+    linked = {tg for tg, _seerr, _name in people.users}
+    rows += [row(tg, f"{tg} (no longer Linked)")
+             for tg in s.allowed_autofix_telegram_ids if tg not in linked]
+    if not people.users:
+        rows.insert(0, '<div class="note">No one has linked their Plex '
+                       'account yet.</div>')
+    return "".join(rows)
+
+
 def _form_autofix(c: _Ctx) -> str:
     s, v = c.s, c.v
     allow_all = v.checked("autofix_allow_all")
     unlimited = v.checked("daily_autofix_unlimited")
-    ids_str = ",".join(str(i) for i in s.allowed_autofix_telegram_ids)
     # The checkbox reflects the flag; the paired input is rendered
     # readonly+dimmed while it is set (JS keeps it in sync on toggle).
-    # readonly, not disabled, so the retained list/number still posts and
+    # readonly, not disabled, so the retained number still posts and
     # survives a later un-check.
-    ids_lock = ' readonly class="locked"' if allow_all else ""
     limit_lock = ' readonly class="locked"' if unlimited else ""
     return f"""
 {_relies_on_html(s, ("radarr", "sonarr"))}
 <form id="autofix-form" method="POST" action="{_u('/admin/autofix')}">
   {c.csrf}
-  <label>Allowed Telegram User IDs</label>
+  <label>Auto-fix list</label>
   <label class="inline-check" for="autofix-allow-all">
     <input type="checkbox" id="autofix-allow-all" name="autofix_allow_all"{allow_all}>
     Allow all users
   </label>
-  <input type="text" id="allowed-ids" name="allowed_autofix_telegram_ids" value="{_esc(v.text("allowed_autofix_telegram_ids", ids_str))}" placeholder="123456,789012"{ids_lock}>
-  <div class="note">Comma-separated. Empty = admin only.</div>
+  {_autofix_people_html(c)}
+  <div class="note">Tick the Linked users who can use Auto-fix. Nobody ticked means the Admin only. Allow all users lets everyone use it and keeps the list as it is. A name marked no longer Linked stays on the list until you untick it.</div>
 
   <label>Per-user daily limit</label>
   <label class="inline-check" for="daily-unlimited">
@@ -2090,6 +2132,14 @@ def _overview_page(s: Settings, *, csrf_token: str = "") -> str:
 """, header_actions=_topbar(_csrf_input(csrf_token)))
 
 
+def _posted_ints(form, name: str) -> list[int]:
+    """The whole numbers posted under `name`, in order, anything else
+    left out."""
+    getall = getattr(form, "getall", None)
+    raw = getall(name, []) if getall else [form[name]] if name in form else []
+    return [int(x) for x in raw if str(x).strip().isdigit()]
+
+
 def _topic_page(
     topic: str,
     s: Settings,
@@ -2101,6 +2151,7 @@ def _topic_page(
     csrf_token: str = "",
     form=None,
     languages: Optional[_LanguagesView] = None,
+    people: Optional[_PeopleView] = None,
 ) -> str:
     """One topic's page: a Back link, the heading, a lede and the form card.
     The saved or error marker sits beside the Save button of marker_target
@@ -2119,7 +2170,7 @@ def _topic_page(
         return ""
 
     card = _FORMS[topic](_Ctx(s, _Vals(s, form), csrf, marker, webhook_url,
-                                  languages))
+                                  languages, people))
     return _page(t.title, f"""
 <a class="back" href="{_u('/admin')}">&larr; Back to Settings</a>
 <h1>{_esc(t.title)}</h1>
@@ -2646,6 +2697,7 @@ def _topic_response(
     csrf_token: Optional[str] = None,
     headers: Optional[dict] = None,
     languages: Optional[_LanguagesView] = None,
+    people: Optional[_PeopleView] = None,
 ) -> web.Response:
     """Render one topic page. form is the posted form after a failed save, so
     the page keeps what the Admin typed."""
@@ -2655,6 +2707,7 @@ def _topic_response(
             topic, s, message=message, error=error,
             webhook_url=_webhook_url_from_request(request),
             marker_target=marker_target, form=form, languages=languages,
+            people=people,
             csrf_token=csrf_token or csrf_for_request(request)),
         content_type="text/html", status=status, headers=headers)
 
@@ -2666,7 +2719,8 @@ async def _topic_error_async(request: web.Request, topic: str, error: str,
     return _topic_response(
         request, topic, error=error, form=form, status=status,
         marker_target=marker_target,
-        languages=await _languages_for(request, topic))
+        languages=await _languages_for(request, topic),
+        people=await _people_for(request, topic))
 
 
 def _topic_error(request: web.Request, topic: str, error: str, form=None,
@@ -2693,7 +2747,8 @@ def _make_topic_get(topic: str):
     async def topic_get(request: web.Request) -> web.Response:
         csrf = csrf_for_request(request)
         resp = _topic_response(request, topic, csrf_token=csrf,
-                               languages=await _languages_for(request, topic))
+                               languages=await _languages_for(request, topic),
+                               people=await _people_for(request, topic))
         attach_csrf_cookie(resp, csrf, secure=request_is_secure(request))
         return resp
     return topic_get
@@ -2765,7 +2820,8 @@ async def _save_and_render(
     csrf = csrf_for_request(request)
     resp = _topic_response(request, topic, message=msg, error=err,
                            csrf_token=csrf, marker_target=marker_target,
-                           languages=await _languages_for(request, topic))
+                           languages=await _languages_for(request, topic),
+                           people=await _people_for(request, topic))
     attach_csrf_cookie(resp, csrf, secure=request_is_secure(request))
     return resp
 
@@ -3047,6 +3103,24 @@ async def _chosen_for(request: web.Request) -> Optional[list[str]]:
         return None
 
 
+async def _people_for(request: web.Request,
+                      topic: str) -> Optional[_PeopleView]:
+    """The Linked users the Auto-fix page lists (None for any other page),
+    read from the same store the bot's picker reads. A read that fails gives
+    a `problem` line, never an error: the rest of the page still works."""
+    if topic != "autofix":
+        return None
+    store = request.app.get("user_store")
+    if store is None:
+        return _PeopleView(problem="Could not read the Linked users.")
+    try:
+        return _PeopleView(users=list(await store.list_linked_users()))
+    except Exception as exc:
+        logger.warning("Auto-fix list: could not read Linked users (%s)",
+                       type(exc).__name__)
+        return _PeopleView(problem="Could not read the Linked users.")
+
+
 async def _languages_for(request: web.Request,
                          topic: str) -> Optional[_LanguagesView]:
     """What the Bazarr page's Subtitle languages section shows (None for any
@@ -3298,16 +3372,18 @@ async def autofix_post(request: web.Request) -> web.Response:
         if unlimited:
             limit = s.daily_autofix_limit or DEFAULT_DAILY_AUTOFIX_LIMIT
         else:
-            return _topic_error(request, "autofix", err, form)
-    ids_raw = form.get("allowed_autofix_telegram_ids") or ""
-    parsed_ids: list[int] = []
-    for chunk in ids_raw.split(","):
-        chunk = chunk.strip()
-        if chunk.isdigit():
-            parsed_ids.append(int(chunk))
-    # The allowlist is always retained even when "Allow all" is on, so an
-    # un-check later restores exactly the IDs that were entered.
-    s.allowed_autofix_telegram_ids = parsed_ids
+            return await _topic_error_async(request, "autofix", err, form)
+    # Only the people the page showed change, so the list is kept for
+    # everyone else, "Allow all" or not. A name is added only when it is a
+    # Linked user.
+    people = await _people_for(request, "autofix")
+    linked = {tg for tg, _seerr, _name in people.users}
+    shown = set(_posted_ints(form, "autofix_shown"))
+    picked = _posted_ints(form, "autofix_ids")
+    kept = [i for i in s.allowed_autofix_telegram_ids
+            if i not in shown or i in picked]
+    s.allowed_autofix_telegram_ids = kept + [
+        i for i in dict.fromkeys(picked) if i in linked and i not in kept]
     s.autofix_allow_all = form.get("autofix_allow_all") is not None
     s.daily_autofix_unlimited = unlimited
     s.autofix_blocklist_on_repeat = (

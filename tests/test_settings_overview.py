@@ -51,6 +51,13 @@ def _reset_flag():
     procutil.reset_restart_pending()
 
 
+class _LinkedUsers:
+    """The panel's user store: one Linked user, as list_linked_users gives."""
+
+    async def list_linked_users(self):
+        return [(111, 5, "Ana")]
+
+
 @pytest.fixture
 async def client(tmp_path, monkeypatch):
     monkeypatch.delenv("USHER_WEBHOOK_SECRET", raising=False)
@@ -67,7 +74,8 @@ async def client(tmp_path, monkeypatch):
     app = web.Application()
     webui.attach_webui(
         app, settings_store=store, session_secret=SECRET, data_dir=tmp_path,
-        settings_path=settings_path, db_path=tmp_path / "mappings.sqlite")
+        settings_path=settings_path, db_path=tmp_path / "mappings.sqlite",
+        user_store=_LinkedUsers())
     async with TestClient(TestServer(app)) as c:
         c.store = store  # type: ignore[attr-defined]
         yield c
@@ -276,7 +284,7 @@ async def test_the_telegram_and_autofix_pages_still_hold_today_fields(client):
         for name in names:
             assert f'name="{name}"' in html
     af = await (await _get(client, "/admin/autofix")).text()
-    for name in ("autofix_allow_all", "allowed_autofix_telegram_ids",
+    for name in ("autofix_allow_all", "autofix_ids",
                  "daily_autofix_unlimited", "daily_autofix_limit",
                  "autofix_blocklist_on_repeat"):
         assert f'name="{name}"' in af
@@ -402,13 +410,13 @@ async def test_a_bad_seerr_save_keeps_typed_urls_but_never_echoes_secrets(client
 async def test_a_bad_autofix_save_keeps_the_typed_checkboxes_and_limit(client):
     r = await _post(client, "/admin/autofix", {
         "daily_autofix_limit": "abc", "autofix_blocklist_on_repeat": "on",
-        "allowed_autofix_telegram_ids": "111,222"})
+        "autofix_shown": "111", "autofix_ids": "111"})
     html = await r.text()
     assert r.status == 400
     assert "Per-user daily limit must be a whole number of 1 or more." in html
     assert 'name="daily_autofix_limit" value="abc"' in html
     assert re.search(r'name="autofix_blocklist_on_repeat"[^>]*checked', html)
-    assert 'value="111,222"' in html
+    assert re.search(r'name="autofix_ids" value="111" checked', html)
     assert client.store.settings.allowed_autofix_telegram_ids == []
 
 
