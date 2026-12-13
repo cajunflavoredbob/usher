@@ -2134,7 +2134,8 @@ def _overview_page(s: Settings, *, csrf_token: str = "") -> str:
 
 def _posted_ints(form, name: str) -> list[int]:
     """The ids posted under `name` (a MultiDict), in order: ASCII digits with
-    an optional leading '-'. Anything else is left out."""
+    an optional leading '-', surrounding whitespace ignored. Anything else
+    is left out."""
     return [int(x) for x in form.getall(name, [])
             if re.fullmatch(r"-?[0-9]+", str(x).strip())]
 

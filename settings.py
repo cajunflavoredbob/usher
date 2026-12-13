@@ -69,10 +69,10 @@ def _code_list(values) -> list[str]:
 
 
 def parse_id_list(values) -> list[int]:
-    """Coerce an iterable of Telegram-id-ish values to ints, dropping junk.
-    One parser for both allowlist writers (settings.json load, env seed) so
-    their semantics can't drift; tolerates a leading '-' since
-    hand-edited files have carried negative ids."""
+    """Coerce an iterable of Telegram-id-ish values to ints.
+    One parser for the two places the list is read in from outside
+    (settings.json load, env seed), so their semantics can't drift. The web
+    form uses webui `_posted_ints`. Tolerates a leading '-'."""
     out: list[int] = []
     for v in values:
         v = str(v).strip()
