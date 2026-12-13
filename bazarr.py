@@ -35,6 +35,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 import weakref
 from dataclasses import dataclass, field
 from typing import Optional
@@ -86,6 +87,9 @@ async def settings_write_lock_within(seconds: float):
 # answer cannot spin forever (200 x 500 = 100,000 titles).
 _PAGE_SIZE = 500
 _MAX_PAGES = 200
+
+# The `profileid` filter on the series and movies lists arrived in Bazarr 1.6.1.
+_PROFILE_FILTER_SINCE = (1, 6, 1)
 
 # The blacklist call answers only after Bazarr ran its own search, so it gets
 # a longer wait than the client's other calls (the shared request ceiling in
@@ -161,6 +165,8 @@ class BazarrClient:
             headers={"X-API-KEY": api_key, "Accept": "application/json"},
             timeout=timeout,
         )
+        self._profile_filter: Optional[bool] = None
+        self._version_lock = asyncio.Lock()
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -261,29 +267,41 @@ class BazarrClient:
 
     async def count_titles_without_profile(self, kind: str) -> tuple[int, int]:
         """(titles with no language profile, titles in all) for "series" or
-        "movies". Bazarr 1.6.1 and later filter with `profileid=none` and
-        send the list's `total`, so two one-row requests give both numbers.
-        When the filter is ignored or `total` is missing, it pages through the
-        list and counts a null profileId itself."""
-        if kind not in ("series", "movies"):
-            raise ValueError(kind)
-        everything = await self._get(f"/{kind}", f"{kind} list",
-                                     params={"length": 1})
-        total = _total(everything)
-        if total is not None:
-            body = await self._get(f"/{kind}", f"{kind} list",
-                                   params={"profileid": "none", "length": 1})
-            without = _total(body)
-            filtered = (without is not None and without <= total
-                        and all(isinstance(row, dict)
-                                and row.get("profileId") is None
-                                for row in _rows(body, f"{kind} list"))
-                        # Equal totals could be a server that ignored the
-                        # filter, so a library with no profile anywhere is
-                        # checked by paging.
-                        and not (without == total and total > 0))
-            if filtered:
+        "movies". A Bazarr of version 1.6.1 or later filters with
+        `profileid=none` and sends the list's `total`, so two one-row requests
+        (made together) give both numbers. An older Bazarr, a version that
+        cannot be read, or a reply with no `total` is read in full: it pages
+        through the list and counts a null profileId itself."""
+        if await self._has_profile_filter():
+            without, total = await self._filtered_totals(kind)
+            if without is not None and total is not None:
                 return without, total
+        return await self._count_by_paging(kind)
+
+    async def _has_profile_filter(self) -> bool:
+        """True when Bazarr's version (read once per client, from
+        /system/status) is 1.6.1 or later. A version that cannot be read or
+        parsed is False, and a failed read is tried again next time."""
+        async with self._version_lock:
+            if self._profile_filter is None:
+                try:
+                    version = _parse_version(await self.ping())
+                except Exception:
+                    return False
+                self._profile_filter = (version is not None
+                                        and version >= _PROFILE_FILTER_SINCE)
+            return self._profile_filter
+
+    async def _filtered_totals(self, kind: str
+                               ) -> tuple[Optional[int], Optional[int]]:
+        """(titles with no profile, titles in all), each None when Bazarr sent
+        no `total` for it."""
+        whole, without = await asyncio.gather(
+            self._title_list(kind, length=1),
+            self._title_list(kind, profileid="none", length=1))
+        return _total(without), _total(whole)
+
+    async def _count_by_paging(self, kind: str) -> tuple[int, int]:
         total = without = 0
         async for rows in self._title_pages(kind):
             total += len(rows)
@@ -291,6 +309,13 @@ class BazarrClient:
                            if isinstance(row, dict)
                            and row.get("profileId") is None)
         return without, total
+
+    async def _title_list(self, kind: str, **params) -> dict:
+        """One request to the "series" or "movies" list (ValueError for any
+        other kind)."""
+        if kind not in ("series", "movies"):
+            raise ValueError(kind)
+        return await self._get(f"/{kind}", f"{kind} list", params=params)
 
     async def list_titles_without_profile(self, kind: str) -> list[int]:
         """The ids (Sonarr series ids for "series", Radarr movie ids for
@@ -311,14 +336,12 @@ class BazarrClient:
         _PAGE_SIZE at a time and at most _MAX_PAGES pages (ValueError for any
         other kind). `only_without` adds `profileid=none`, which a Bazarr
         older than 1.6.1 ignores."""
-        if kind not in ("series", "movies"):
-            raise ValueError(kind)
         previous = None
         for page in range(_MAX_PAGES):
             params = {"start": page * _PAGE_SIZE, "length": _PAGE_SIZE}
             if only_without:
                 params["profileid"] = "none"
-            body = await self._get(f"/{kind}", f"{kind} list", params=params)
+            body = await self._title_list(kind, **params)
             rows = _rows(body, f"{kind} list")
             if rows and rows == previous:
                 break  # the server ignored start/length: same page again
@@ -601,6 +624,13 @@ def _title_subtitles(row: dict, item_id: int) -> TitleSubtitles:
                           profile_id=_profile_id(row))
 
 
+def _parse_version(text: str) -> Optional[tuple[int, int, int]]:
+    """(major, minor, patch) from a Bazarr version such as "1.6.2", "v1.6.2"
+    or "1.6.3-beta.54", else None."""
+    found = re.match(r"v?(\d+)\.(\d+)\.(\d+)", text.strip())
+    return tuple(int(n) for n in found.groups()) if found else None
+
+
 def _total(body: dict) -> Optional[int]:
     """The list's `total` when Bazarr sent a whole number, else None."""
     return _int_or_none(body.get("total"))
@@ -630,6 +660,10 @@ async def _no_read() -> None:
     return None
 
 
+class _ReadTimedOut(Exception):
+    """A read in collect_warnings ran past its own wait."""
+
+
 async def collect_warnings(client: BazarrClient,
                            chosen_languages: Optional[list[str]] = None,
                            read_deadline_s: Optional[float] = None
@@ -643,10 +677,20 @@ async def collect_warnings(client: BazarrClient,
     together so a slow one does not add up. With `read_deadline_s`, each read
     has that long on its own: one that runs over adds its own "in time"
     warning and the others still report."""
-    def bound(read):
+    async def bound(read):
         if read_deadline_s is None:
-            return read
-        return asyncio.wait_for(read, read_deadline_s)
+            return await read
+        task = asyncio.ensure_future(read)
+        try:
+            done, _ = await asyncio.wait({task}, timeout=read_deadline_s)
+            if not done:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+                raise _ReadTimedOut
+        finally:
+            task.cancel()
+        return task.result()
 
     results = await asyncio.gather(
         bound(client.get_health()), bound(client.get_language_profiles()),
@@ -662,7 +706,7 @@ async def collect_warnings(client: BazarrClient,
     def unread(label: str, exc: BaseException) -> None:
         logger.info("Bazarr Test: could not read %s (%s)", label,
                     type(exc).__name__)
-        late = " in time" if isinstance(exc, asyncio.TimeoutError) else ""
+        late = " in time" if isinstance(exc, _ReadTimedOut) else ""
         out.append(f"Could not read Bazarr's {label}{late}.")
 
     if isinstance(health, BaseException):
