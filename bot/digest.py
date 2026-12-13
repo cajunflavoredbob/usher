@@ -94,22 +94,23 @@ def weekday_words(day: int) -> str:
     return _WEEKDAYS[day]
 
 
-def monthly_words(when: str) -> str:
-    """"start" as "the 1st", "middle" as "the 15th", "end" as "the last day
-    of the month"."""
-    return _MONTHLY_WORDS[when]
+def zone_label(zone=None) -> str:
+    """The short zone name times are shown with: the zone's own (such as
+    "CST"), or "UTC" when it has none (no zone chosen and TZ not set). The
+    one rule behind both the schedule lines and the card's UTC note."""
+    return now_local(zone).tzname() or "UTC"
 
 
 def schedule_line(cfg, slot: str, zone=None) -> str:
     """A slot's schedule in plain words, in the server's local time with the
     zone's short name, such as "Weekly: Sundays at 6:00 PM CST"."""
-    name = now_local(zone).tzname() or "UTC"
+    name = zone_label(zone)
     if slot == "daily":
         when, hour = "every day", cfg.daily_hour
     elif slot == "weekly":
         when, hour = weekday_words(cfg.weekly_day), cfg.weekly_hour
     else:
-        when, hour = monthly_words(cfg.monthly_when), cfg.monthly_hour
+        when, hour = _MONTHLY_WORDS[cfg.monthly_when], cfg.monthly_hour
     return f"{slot.capitalize()}: {when} at {hour_text(hour)} {name}"
 
 

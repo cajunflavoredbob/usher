@@ -23,7 +23,7 @@ ADMIN = 999
 @pytest.fixture
 def store(tmp_path):
     s = SettingsStore(tmp_path / "settings.json")
-    s.settings.time_zone = "America/Chicago"
+    s.settings.time_zone = "Asia/Kolkata"
     return s
 
 
@@ -88,9 +88,9 @@ async def test_one_card_holds_both_switches_and_all_three_slots(store):
 
 async def test_the_card_names_each_slot_with_its_schedule(store):
     text = _text(await _tap(store))
-    assert "Daily: every day at 6:00 PM CST" in text
-    assert "Weekly: Sundays at 6:00 PM CST" in text
-    assert "Monthly: the 1st at 6:00 PM CST" in text
+    assert "Daily: every day at 6:00 PM IST" in text
+    assert "Weekly: Sundays at 6:00 PM IST" in text
+    assert "Monthly: the 1st at 6:00 PM IST" in text
 
 
 async def test_no_card_row_holds_more_than_two_buttons(store):
@@ -107,7 +107,7 @@ async def test_a_switch_shows_off_when_the_setting_is_off(store):
     labels = [t for t, _ in _buttons(upd)]
     assert labels[:2] == ["⬜ Digest", "⬜ Coming soon"]
     assert {"⬜ Daily", "⬜ Weekly", "⬜ Monthly"} <= set(labels)
-    assert "Daily: every day at 6:00 PM CST (off)" in _text(upd)
+    assert "Daily: every day at 6:00 PM IST (off)" in _text(upd)
 
 
 async def test_the_monthly_button_names_the_day_it_is_on(store):
@@ -154,8 +154,8 @@ async def test_hours_wrap_between_23_and_0(store):
 
 async def test_an_hour_tap_shows_the_new_hour_on_the_card(store):
     text = _text(await _tap(store, f"{ADMIN_DIGESTS}:weekly_hour:1"))
-    assert "Weekly: Sundays at 7:00 PM CST" in text
-    assert "Daily: every day at 6:00 PM CST" in text
+    assert "Weekly: Sundays at 7:00 PM IST" in text
+    assert "Daily: every day at 6:00 PM IST" in text
 
 
 async def test_the_weekday_button_steps_forward_and_wraps_after_sunday(store):
@@ -177,17 +177,17 @@ async def test_the_monthly_button_cycles_start_middle_end(store):
     assert _on_disk(store)["monthly_when"] == "middle"
 
 
-async def test_a_change_made_in_the_bot_is_in_the_file_the_panel_reads(store):
+async def test_a_change_made_in_the_bot_is_saved_to_settings_json(store):
     await _tap(store, f"{ADMIN_DIGESTS}:daily_hour:1")
     assert SettingsStore(store.path).settings.daily_hour == 19
 
 
-async def test_a_change_made_on_the_panel_shows_on_the_next_card(store):
+async def test_a_saved_change_to_the_settings_shows_on_the_next_card(store):
     store.settings.weekly_hour = 9
     store.settings.monthly_when = "middle"
     store.save()
     upd = await _tap(store)
-    assert "Weekly: Sundays at 9:00 AM CST" in _text(upd)
+    assert "Weekly: Sundays at 9:00 AM IST" in _text(upd)
     assert ("📅 the 15th", f"{ADMIN_DIGESTS}:monthly_when") in _buttons(upd)
 
 
@@ -198,7 +198,7 @@ async def test_an_unknown_setting_changes_nothing_and_redraws(store):
     assert _text(upd).startswith("📰 <b>Digests</b>")
 
 
-async def test_a_step_that_is_not_one_hour_changes_nothing(store):
+async def test_a_step_that_is_not_one_hour_changes_nothing_in_the_handler(store):
     await _tap(store, f"{ADMIN_DIGESTS}:daily_hour:5")
     await _tap(store, f"{ADMIN_DIGESTS}:daily_hour:x")
     assert store.settings.daily_hour == 18
@@ -223,7 +223,33 @@ async def test_a_save_that_fails_is_undone_and_the_admin_is_told(
         "Couldn't save that. Try again.", True)
 
 
-# --- the time zone note (story 46) ------------------------------------------
+async def test_a_failed_save_keeps_a_change_another_tap_made_meanwhile(
+        store, monkeypatch):
+    async def fails_after_another_tap():
+        store.settings.daily_hour = 7
+        return False
+    monkeypatch.setattr(store, "save_async", fails_after_another_tap)
+    await _tap(store, f"{ADMIN_DIGESTS}:daily_hour:1")
+    assert store.settings.daily_hour == 7
+
+
+async def test_a_telegram_error_on_the_answer_still_redraws_the_card(store):
+    from telegram.error import BadRequest
+    upd = make_update(callback_data=f"{ADMIN_DIGESTS}:daily_on",
+                      user_id=ADMIN)
+    real = upd.callback_query.answer
+
+    async def late(text="", show_alert=False):
+        if not text:
+            raise BadRequest("Query is too old")
+        await real(text, show_alert)
+    upd.callback_query.answer = late
+    await digests_card(upd, _ctx(store))
+    assert store.settings.daily_on is False
+    assert "(off)" in _text(upd)
+
+
+# --- the UTC note (story 46) ------------------------------------------
 
 async def test_the_card_says_times_are_in_utc_when_the_zone_is_utc(store):
     store.settings.time_zone = "UTC"
@@ -237,6 +263,25 @@ async def test_with_no_zone_chosen_the_containers_utc_gets_the_note(
     store.settings.time_zone = ""
     monkeypatch.setenv("TZ", "UTC")
     assert "Times are in UTC." in _text(await _tap(store))
+
+
+async def test_with_no_zone_and_no_tz_set_the_lines_say_utc_and_so_does_the_note(
+        store, monkeypatch):
+    store.settings.time_zone = ""
+    monkeypatch.delenv("TZ", raising=False)
+    text = _text(await _tap(store))
+    assert "Weekly: Sundays at 6:00 PM UTC" in text
+    assert "Times are in UTC. Change the time zone in the panel." in text
+
+
+@pytest.mark.parametrize("zone", ["", "UTC", "Asia/Kolkata"])
+async def test_the_note_shows_exactly_when_the_lines_say_utc(
+        store, monkeypatch, zone):
+    store.settings.time_zone = zone
+    monkeypatch.delenv("TZ", raising=False)
+    text = _text(await _tap(store))
+    says_utc = "Daily: every day at 6:00 PM UTC" in text
+    assert says_utc == ("Times are in UTC." in text)
 
 
 async def test_the_card_has_no_utc_note_in_another_zone(store):
@@ -269,7 +314,7 @@ async def test_the_admin_in_a_group_is_told_to_dm_and_nothing_changes(
 
 
 def test_the_digests_handler_is_registered_before_the_catch_all():
-    src = Path("bot/app.py").read_text(encoding="utf-8")
+    src = (Path(__file__).resolve().parent.parent / "bot" / "app.py").read_text(encoding="utf-8")
     last = src.index("CallbackQueryHandler(unmatched_callback)")
     found = re.search(r"CallbackQueryHandler\(digests_card,", src)
     assert found and found.start() < last

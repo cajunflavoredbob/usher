@@ -159,7 +159,7 @@ def test_no_user_facing_string_names_a_backend_service():
         + "\n".join(offenders))
 
 
-def test_the_digests_card_text_is_scanned_for_service_names():
+def test_the_digests_card_file_is_in_the_service_name_scan():
     assert ROOT / "bot" / "digest_admin.py" in SCANNED
 
 

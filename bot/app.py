@@ -138,8 +138,7 @@ from bot.admin_hub import ADMIN_HUB, cmd_admin, refuse_outside_admin_dm
 from bot.broadcast import (_BC_KEYS, _broadcast_conversation,
                            broadcast_cancel_late, cancel_broadcast_tasks,
                            resume_broadcasts)
-from bot import digest_admin
-from bot.digest_admin import digests_card
+from bot.digest_admin import PATTERN as DIGESTS_PATTERN, digests_card
 from bot.downloads import downloads
 from bot.nowplaying import now_playing_section, stop_ask, stop_confirmed
 from bot.auto_retry import (AUTO_RETRY_FIRST_DELAY_S, AUTO_RETRY_INTERVAL_S,
@@ -787,7 +786,7 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(CallbackQueryHandler(admin_hub_status,
                                          pattern=fr"^{ADMIN_STATUS}$"))
     app.add_handler(CallbackQueryHandler(digests_card,
-                                         pattern=digest_admin.PATTERN))
+                                         pattern=DIGESTS_PATTERN))
     app.add_handler(CallbackQueryHandler(
         downloads,
         pattern=(fr"^({DOWNLOADS_VIEW}|{DOWNLOADS_PAUSE}|{DOWNLOADS_PAUSE_30}"

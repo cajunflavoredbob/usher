@@ -13,8 +13,8 @@ from telegram.ext import ConversationHandler
 
 from bot import hub
 from bot.admin_hub import ADMIN_HUB, cmd_admin
-from bot.callback_prefixes import (ADMIN_INVITE, ADMIN_SHARES, ADMIN_STATUS,
-                                   HUB_OPEN, SHARE_EXPIRY, SHARE_MATCHES,
+from bot.callback_prefixes import (ADMIN_DIGESTS, ADMIN_INVITE,
+                                   ADMIN_SHARES, ADMIN_STATUS, HUB_OPEN, SHARE_EXPIRY, SHARE_MATCHES,
                                    SHARE_REMOVE,
                                    SHARE_VIEW, UNINV_KEEP)
 from bot.invite_flow import (_INV_KEYS, _invite_conversation, _invite_timeout,
@@ -290,7 +290,7 @@ async def test_admin_shows_five_button_hub():
     assert _flat(reply["reply_markup"]) == [
         ("📨 Invite", ADMIN_INVITE), ("👥 Shares", f"{ADMIN_SHARES}:0"),
         ("📶 Status", ADMIN_STATUS), ("📣 Broadcast", "bcst"),
-        ("📰 Digests", "admd")]
+        ("📰 Digests", ADMIN_DIGESTS)]
 
 
 async def test_admin_from_user_says_admin_only():

@@ -10,16 +10,18 @@ from __future__ import annotations
 
 import logging
 import re
+from typing import Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from bot.admin_hub import ADMIN_HUB, refuse_outside_admin_dm
 from bot.callback_prefixes import ADMIN_DIGESTS
-from bot.digest import SLOTS, schedule_line, slot_on, weekday_words
+from bot.digest import (SLOTS, schedule_line, slot_on, weekday_words,
+                        zone_label)
 from bot.hub import back_button
 from bot.shared import edit_or_send, record_btn, zone_of
-from local_time import now_local
 from settings import MONTHLY_WHEN
 
 logger = logging.getLogger("usher")
@@ -46,7 +48,7 @@ def render_text(cfg, zone) -> str:
     for slot in SLOTS:
         line = schedule_line(cfg, slot, zone)
         lines.append(line if slot_on(cfg, slot) else f"{line} (off)")
-    if now_local(zone).tzname() == "UTC":
+    if zone_label(zone) == "UTC":
         lines.append("\nTimes are in UTC. Change the time zone in the panel.")
     return "\n".join(lines)
 
@@ -78,19 +80,19 @@ def render_markup(cfg) -> InlineKeyboardMarkup:
     ])
 
 
-def _changed(cfg, name: str, step: str) -> dict:
-    """The new value for the one setting a tap names, as {name: value}, or {}
-    when the tap names nothing this card sets."""
+def _changed(cfg, name: str, step: str) -> Optional[tuple[str, object]]:
+    """The one setting a tap names and its new value, as (name, value), or
+    None when the tap names nothing this card sets."""
     if name in SWITCHES or name in SLOT_SWITCHES.values():
-        return {name: not getattr(cfg, name)}
+        return name, not getattr(cfg, name)
     if name in HOURS and step in ("-1", "1"):
-        return {name: (getattr(cfg, name) + int(step)) % 24}
+        return name, (getattr(cfg, name) + int(step)) % 24
     if name == "weekly_day":
-        return {name: (cfg.weekly_day + 1) % 7}
+        return name, (cfg.weekly_day + 1) % 7
     if name == "monthly_when":
         at = MONTHLY_WHEN.index(cfg.monthly_when)
-        return {name: MONTHLY_WHEN[(at + 1) % len(MONTHLY_WHEN)]}
-    return {}
+        return name, MONTHLY_WHEN[(at + 1) % len(MONTHLY_WHEN)]
+    return None
 
 
 async def digests_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -101,23 +103,29 @@ async def digests_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     store = ctx.bot_data["settings_store"]
     cfg = store.settings
     _, name, step = (q.data.split(":") + ["", ""])[:3]
-    new = _changed(cfg, name, step)
-    if new:
-        old = {k: getattr(cfg, k) for k in new}
-        for k, v in new.items():
-            setattr(cfg, k, v)
+    change = _changed(cfg, name, step)
+    if change:
+        key, value = change
+        old = getattr(cfg, key)
+        setattr(cfg, key, value)
         try:
             saved = await store.save_async()
         except Exception:
             logger.exception("Digests card: saving the settings failed")
             saved = None
         if not saved:
-            for k, v in old.items():
-                setattr(cfg, k, v)
+            # Undo only while the value is still the one this tap set, so a
+            # tap that changed it meanwhile keeps its change.
+            if getattr(cfg, key) == value:
+                setattr(cfg, key, old)
             await q.answer(NOT_SAVED if saved is False else SAVE_FAILED,
                            show_alert=True)
             return
-    await q.answer()
+    try:
+        await q.answer()
+    except TelegramError as exc:
+        # A late answer raises; the redraw must still go out.
+        logger.debug("callback answer failed", exc_info=exc)
     sent = await edit_or_send(q, render_text(cfg, zone_of(ctx.bot_data)),
                               parse_mode="HTML", reply_markup=render_markup(cfg))
     record_btn(ctx.application, update.effective_user.id, sent)
