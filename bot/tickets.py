@@ -636,7 +636,7 @@ async def tk_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                    "⚠️ Only Redownload and Mark Failed delete the current "
                    "video file from disk before searching for a replacement.")
     elif whole:
-        warning = ("⚠️ Both options delete every episode file in this scope "
+        warning = ("⚠️ Both options try to delete every episode file in this scope "
                    "from disk before searching for replacements. You will be "
                    "asked to confirm first.")
     else:

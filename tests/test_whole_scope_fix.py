@@ -1,7 +1,8 @@
 """The Admin's Fix on a whole season or a whole show: the Sonarr workflow over
 many files, the confirm step in front of it, one Progress card for the run,
 and the paths that must keep refusing a whole season (run_arr_action,
-resolve_fix_context, the Reporter's Fix preview, Blocklist on repeat)."""
+resolve_fix_context, Blocklist on repeat) and the Reporter's Fix preview,
+which must stay blank for one."""
 from __future__ import annotations
 
 import json
@@ -511,7 +512,7 @@ async def test_try_again_after_a_failed_ticket_read_goes_back_through_the_confir
         upd.callback_query.edits[-1]["reply_markup"])
 
 
-# --- what keeps refusing a whole season ---------------------------------------------
+# --- what keeps refusing a whole season, and the Reporter's Fix preview that stays blank for one
 
 
 async def test_run_arr_action_refuses_a_whole_season_without_the_admin_argument():
