@@ -196,10 +196,11 @@ def _changed(field: Field, raw: str) -> tuple[object, str]:
 
 def _picker_tap(field: Field, raw: str, cfg,
                 users: list) -> tuple[Optional[list[int]], int]:
-    """(ids, page): the list a tap on a users field's picker sets (None when
-    it changes nothing: a name already on the list or not Linked, a name not
-    on the list to remove, a page tap) and the page to draw next, the one
-    holding the tapped name or the one asked for."""
+    """(ids to save, page to draw): ids is the list a tap on a users field's
+    picker sets, None when it changes nothing (a name already on the list or
+    not Linked, a name not on the list to remove, a page tap). The page is
+    the one holding the tapped name when it is a Linked user, the one asked
+    for on a page tap, and page 0 for an add of an id that is not Linked."""
     current = list(getattr(cfg, field.key))
     linked = [tg for tg, _seerr, _name in users]
     verb, digits = raw[:1], raw[1:]
@@ -293,12 +294,12 @@ async def settings_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if field and field.kind == "users":
         users = await ctx.bot_data["store"].list_linked_users()
         value, number = _picker_tap(field, raw, store.settings, users)
-        picker, refusal = (users, number), ""
+        picker = (users, number)
     else:
         value, refusal = _changed(field, raw) if field else (None, "")
-    if refusal:
-        await q.answer(refusal, show_alert=True)
-        return
+        if refusal:
+            await q.answer(refusal, show_alert=True)
+            return
     if value is not None:
         if not await save_setting(q, store, field.key, value, "Settings card"):
             return

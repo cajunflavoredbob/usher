@@ -861,7 +861,7 @@ async def test_a_name_that_is_blank_shows_as_user_and_its_seerr_number(store):
     assert ("⬜ User 77", f"{PICKER}:a1000") in _buttons(upd)
 
 
-async def test_the_picker_keeps_two_buttons_a_row(store):
+async def test_the_picker_puts_at_most_two_buttons_in_a_row(store):
     upd = await _tap(store, f"{PICKER}:p0", users=_linked(10))
     rows = _markup(upd).inline_keyboard
     assert all(len(r) <= 2 for r in rows)
@@ -921,14 +921,14 @@ async def test_a_tap_on_a_listed_name_removes_only_it_and_saves(store):
     assert ("⬜ User 02", f"{PICKER}:a1002") in _buttons(upd)
 
 
+@pytest.mark.parametrize("data", [f"{PICKER}:a1001", f"{PICKER}:r1002"])
 async def test_adding_a_name_already_on_the_list_or_removing_one_that_is_not_changes_nothing(
-        store):
+        store, data):
     store.settings.allowed_autofix_telegram_ids = [1001]
-    for data in (f"{PICKER}:a1001", f"{PICKER}:r1002"):
-        upd = await _tap(store, data, users=_linked(5))
-        assert store.settings.allowed_autofix_telegram_ids == [1001]
-        assert upd.callback_query.edits
-    assert not (store.path.exists() and _on_disk(store).get(LIST))
+    upd = await _tap(store, data, users=_linked(5))
+    assert store.settings.allowed_autofix_telegram_ids == [1001]
+    assert upd.callback_query.edits
+    assert _on_disk(store).get(LIST) in (None, [])
 
 
 async def test_a_tap_on_someone_who_is_not_a_linked_user_adds_nothing(store):
@@ -952,18 +952,31 @@ async def test_the_picker_says_so_when_no_one_has_linked(store):
     assert _buttons(upd) == [("⬅️ Auto-fix", AUTOFIX)]
 
 
-async def test_the_picker_counts_listed_ids_that_are_not_linked_users_and_keeps_them(
-        store):
+async def test_the_picker_counts_listed_ids_that_are_not_linked_users(store):
     store.settings.allowed_autofix_telegram_ids = [7, 8, 1000]
     upd = await _tap(store, f"{PICKER}:a1001", users=_linked(3))
     assert "2 on the list are no longer Linked users and are kept." in _text(
         upd)
+
+
+async def test_adding_a_name_keeps_the_listed_ids_that_are_not_linked_users(
+        store):
+    store.settings.allowed_autofix_telegram_ids = [7, 8, 1000]
+    await _tap(store, f"{PICKER}:a1001", users=_linked(3))
     assert store.settings.allowed_autofix_telegram_ids == [7, 8, 1000, 1001]
-    clean = await _tap(store, f"{PICKER}:p0", users=_linked(3))
-    assert "no longer" in _text(clean)
+
+
+async def test_the_picker_says_no_longer_linked_on_a_page_tap_too(store):
+    store.settings.allowed_autofix_telegram_ids = [7, 8, 1000]
+    upd = await _tap(store, f"{PICKER}:p0", users=_linked(3))
+    assert "no longer" in _text(upd)
+
+
+async def test_the_picker_does_not_say_no_longer_linked_when_all_listed_ids_are_linked(
+        store):
     store.settings.allowed_autofix_telegram_ids = [1000]
-    assert "no longer" not in _text(
-        await _tap(store, f"{PICKER}:p0", users=_linked(3)))
+    upd = await _tap(store, f"{PICKER}:p0", users=_linked(3))
+    assert "no longer" not in _text(upd)
 
 
 async def test_a_picker_save_that_fails_is_undone_and_the_admin_is_told(
@@ -988,17 +1001,18 @@ async def test_a_picker_button_fits_telegrams_limit_with_a_long_telegram_id(
             assert settings_admin.PATTERN.match(data)
 
 
-@pytest.mark.parametrize("data", [
+REFUSED_TAPS = [
     f"{AUTOFIX}:daily_autofix_limit:4", f"{PICKER}:a1000", f"{PICKER}:p0",
-    f"{AUTOFIX}:autofix_allow_all:1"])
+    f"{AUTOFIX}:autofix_allow_all:1"]
+
+
+@pytest.mark.parametrize("data", REFUSED_TAPS)
 async def test_a_user_cannot_tap_the_auto_fix_page_and_nothing_changes(
         store, data):
     await _assert_user_refused(store, data)
 
 
-@pytest.mark.parametrize("data", [
-    f"{AUTOFIX}:daily_autofix_limit:4", f"{PICKER}:a1000", f"{PICKER}:p0",
-    f"{AUTOFIX}:autofix_allow_all:1"])
+@pytest.mark.parametrize("data", REFUSED_TAPS)
 async def test_the_admin_in_a_group_cannot_tap_the_auto_fix_page_and_nothing_changes(
         store, data):
     await _assert_group_admin_refused(store, data)
