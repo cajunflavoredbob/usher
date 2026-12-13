@@ -37,7 +37,7 @@ PATTERN = re.compile(rf"^{ADMIN_SETTINGS}(:[a-z_0-9]+(:[a-z_0-9]+(:[01])?)?)?$")
 # button to _field_row and its change to _changed.
 KINDS = ("toggle",)
 
-# The panel's own words for a field that restarts Usher (webui.py).
+# The panel's restart banner words (webui.py, Telegram bot page).
 RESTART_NOTE = "Saving restarts Usher."
 
 

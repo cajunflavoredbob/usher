@@ -176,7 +176,7 @@ async def test_a_change_made_in_the_bot_reaches_a_fresh_load_of_the_settings(
     assert SettingsStore(store.path).settings.tg_notify_follows is False
 
 
-async def test_a_change_made_on_the_live_settings_shows_on_the_next_card(store):
+async def test_a_change_saved_on_the_settings_shows_on_the_next_card(store):
     store.settings.tg_notify_requester = False
     store.save()
     upd = await _tap(store, f"{ADMIN_SETTINGS}:messages")

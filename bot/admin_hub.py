@@ -4,8 +4,8 @@ and Uninvite entries in GLOSSARY.md.
 
 Holds the Hub's render function, its registration, /admin itself and the
 Admin-and-DM gate that the Admin commands and the Hub's Invite, Shares,
-Status, Digests and Settings buttons run first (the Share confirm card's
-Remove and Keep check Admin only). The button handlers live in the modules
+Status, Broadcast, Digests, Settings and Downloads buttons run first (the
+Share confirm card's Remove and Keep check Admin only). The button handlers live in the modules
 that own their flows (bot.invite_flow for Invite and Shares, bot.app for
 Status, bot.broadcast for Broadcast, bot.digest_admin for Digests,
 bot.settings_admin for Settings, bot.downloads for the Downloads button shown
