@@ -112,6 +112,7 @@ async def test_the_menu_lists_the_built_pages_and_goes_back_to_admin(store):
         ("🚨 Alarms", f"{ADMIN_SETTINGS}:alarms"),
         ("🔁 Failed requests", f"{ADMIN_SETTINGS}:retries"),
         ("🛠 Auto-fix", f"{ADMIN_SETTINGS}:autofix"),
+        ("🎫 Tickets", f"{ADMIN_SETTINGS}:tickets"),
         ("⬅️ Admin", "hubo:admin")]
 
 
@@ -599,9 +600,9 @@ async def test_a_stepper_save_that_fails_is_undone_and_the_admin_is_told(
         "Couldn't save that. Try again.", True)
 
 
-def test_the_alarms_failed_requests_and_auto_fix_pages_come_after_messages():
+def test_the_alarms_failed_requests_auto_fix_and_tickets_pages_come_after_messages():
     assert [p.key for p in settings_admin.PAGES] == [
-        "messages", "alarms", "retries", "autofix"]
+        "messages", "alarms", "retries", "autofix", "tickets"]
 
 
 # --- the Failed requests page (story 6) -------------------------------------
@@ -1022,3 +1023,149 @@ def test_the_daily_limit_is_in_the_shared_limits_table_from_one_with_no_top():
     from settings import WHOLE_NUMBER_LIMITS
     assert WHOLE_NUMBER_LIMITS["daily_autofix_limit"] == (
         "Per-user daily limit", 1, None)
+
+
+# --- the Tickets page (stories 11, 12) ---------------------------------------
+
+TICKETS = f"{ADMIN_SETTINGS}:tickets"
+AGES_REASON = "Auto-close age must be greater than the Follow-up delay."
+DELAY_REASON = "Follow-up delay must be a whole number of 1 or more."
+CLOSE_REASON = "Auto-close age must be a whole number of 1 or more."
+AGE_LABELS = {"followup_delay_days": "Follow-up delay (days)",
+              "autoclose_days": "Auto-close age (days)"}
+
+
+def _ages(store, delay, close):
+    store.settings.followup_delay_days = delay
+    store.settings.autoclose_days = close
+    store.save()
+
+
+async def test_the_tickets_page_has_a_switch_and_a_stepper_for_each_age(store):
+    _ages(store, 3, 7)
+    upd = await _tap(store, TICKETS)
+    text = _text(upd)
+    assert text.startswith("🎫 <b>Tickets</b>")
+    assert "Follow-up delay (days): 3" in text
+    assert "Auto-close age (days): 7" in text
+    assert _buttons(upd) == [
+        ("✅ Follow up on open Tickets", f"{TICKETS}:ticket_followups_enabled:0"),
+        ("➖ 1", f"{TICKETS}:followup_delay_days:2"),
+        ("➕ 1", f"{TICKETS}:followup_delay_days:4"),
+        ("➖ 1", f"{TICKETS}:autoclose_days:6"),
+        ("➕ 1", f"{TICKETS}:autoclose_days:8"),
+        ("⬅️ Settings", ADMIN_SETTINGS)]
+
+
+async def test_the_follow_ups_switch_tap_flips_only_that_setting_and_saves_it(
+        store):
+    before = store.settings.to_dict()
+    upd = await _tap(store, f"{TICKETS}:ticket_followups_enabled:0")
+    assert store.settings.ticket_followups_enabled is False
+    assert _on_disk(store)["ticket_followups_enabled"] is False
+    after = store.settings.to_dict()
+    assert {k for k in after if after[k] != before[k]} == {
+        "ticket_followups_enabled"}
+    assert ("⬜ Follow up on open Tickets",
+            f"{TICKETS}:ticket_followups_enabled:1") in _buttons(upd)
+
+
+@pytest.mark.parametrize("key,tap", [
+    ("followup_delay_days", 4), ("followup_delay_days", 2),
+    ("autoclose_days", 8), ("autoclose_days", 4)])
+async def test_an_age_tap_saves_the_stepped_value_and_redraws(store, key, tap):
+    _ages(store, 3, 7)
+    upd = await _tap(store, f"{TICKETS}:{key}:{tap}")
+    assert getattr(store.settings, key) == tap
+    assert _on_disk(store)[key] == tap
+    assert f"{AGE_LABELS[key]}: {tap}" in _text(upd)
+
+
+@pytest.mark.parametrize("delay,close,key,tap", [
+    (3, 7, "followup_delay_days", 7), (3, 7, "followup_delay_days", 8),
+    (3, 7, "autoclose_days", 3), (3, 7, "autoclose_days", 2),
+    (3, 4, "autoclose_days", 3)])
+async def test_an_age_that_puts_auto_close_at_or_below_the_delay_is_refused_and_nothing_is_saved(
+        store, delay, close, key, tap):
+    _ages(store, delay, close)
+    before = store.settings.to_dict()
+    upd = await _tap(store, f"{TICKETS}:{key}:{tap}")
+    assert upd.callback_query.answers[-1] == (AGES_REASON, True)
+    assert not upd.callback_query.edits
+    assert store.settings.to_dict() == before
+    on_disk = _on_disk(store)
+    assert (on_disk["followup_delay_days"], on_disk["autoclose_days"]) == (
+        delay, close)
+
+
+async def test_a_delay_one_below_auto_close_is_taken_and_one_step_further_is_refused(
+        store):
+    _ages(store, 3, 5)
+    await _tap(store, f"{TICKETS}:followup_delay_days:4")
+    assert store.settings.followup_delay_days == 4
+    upd = await _tap(store, f"{TICKETS}:followup_delay_days:5")
+    assert upd.callback_query.answers[-1] == (AGES_REASON, True)
+    assert store.settings.followup_delay_days == 4
+
+
+@pytest.mark.parametrize("key,reason", [
+    ("followup_delay_days", DELAY_REASON), ("autoclose_days", CLOSE_REASON)])
+async def test_an_age_below_one_is_refused_with_the_range_reason(
+        store, key, reason):
+    _ages(store, 1, 2)
+    before = store.settings.to_dict()
+    upd = await _tap(store, f"{TICKETS}:{key}:0")
+    assert upd.callback_query.answers[-1] == (reason, True)
+    assert store.settings.to_dict() == before
+
+
+async def test_the_ages_have_no_top_and_the_buttons_offer_the_next_step(store):
+    _ages(store, 3, 500)
+    upd = await _tap(store, f"{TICKETS}:autoclose_days:501")
+    assert store.settings.autoclose_days == 501
+    assert ("➕ 1", f"{TICKETS}:autoclose_days:502") in _buttons(upd)
+
+
+async def test_an_age_save_that_fails_is_undone_and_the_admin_is_told(
+        store, monkeypatch):
+    _ages(store, 3, 7)
+    _break_save(store, monkeypatch)
+    upd = await _tap(store, f"{TICKETS}:autoclose_days:8")
+    assert store.settings.autoclose_days == 7
+    assert upd.callback_query.answers[-1] == (
+        "Couldn't save that. Try again.", True)
+
+
+TICKET_TAPS = [f"{TICKETS}:followup_delay_days:2",
+               f"{TICKETS}:autoclose_days:8",
+               f"{TICKETS}:ticket_followups_enabled:0"]
+
+
+@pytest.mark.parametrize("data", TICKET_TAPS)
+async def test_a_user_cannot_tap_the_tickets_page_and_nothing_changes(
+        store, data):
+    await _assert_user_refused(store, data)
+
+
+@pytest.mark.parametrize("data", TICKET_TAPS)
+async def test_the_admin_in_a_group_cannot_tap_the_tickets_page_and_nothing_changes(
+        store, data):
+    await _assert_group_admin_refused(store, data)
+
+
+def test_the_ages_are_in_the_shared_limits_table_from_one_with_no_top():
+    from settings import WHOLE_NUMBER_LIMITS
+    assert WHOLE_NUMBER_LIMITS["followup_delay_days"] == (
+        "Follow-up delay", 1, None)
+    assert WHOLE_NUMBER_LIMITS["autoclose_days"] == ("Auto-close age", 1, None)
+
+
+def test_the_shared_ages_rule_refuses_auto_close_at_or_below_the_delay():
+    from settings import ticket_ages_error
+    assert ticket_ages_error(3, 4) == ""
+    assert ticket_ages_error(3, 3) == AGES_REASON
+    assert ticket_ages_error(4, 3) == AGES_REASON
+
+
+async def test_the_tickets_page_has_no_restart_note(store):
+    assert "restart" not in _text(await _tap(store, TICKETS)).lower()

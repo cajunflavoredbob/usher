@@ -25,7 +25,8 @@ from bot.callback_prefixes import ADMIN_SETTINGS
 from bot.hub import back_button, hub_rows
 from bot.settings_save import mark, save_setting
 from bot.shared import edit_or_send, record_btn
-from settings import WHOLE_NUMBER_LIMITS, public_base_url, whole_number_in_range
+from settings import (WHOLE_NUMBER_LIMITS, public_base_url, ticket_ages_error,
+                      whole_number_in_range)
 
 logger = logging.getLogger("usher")
 
@@ -133,9 +134,17 @@ AUTOFIX = Page(
      Field("daily_autofix_unlimited", "Unlimited"),
      Field("autofix_blocklist_on_repeat", "Auto-fix blocklists on a repeat")))
 
+TICKETS = Page(
+    "tickets", "Tickets", "🎫",
+    "Applies to Tickets filed through Usher. The Auto-close age must be "
+    "greater than the Follow-up delay.",
+    (Field("ticket_followups_enabled", "Follow up on open Tickets"),
+     stepper("followup_delay_days", "Follow-up delay (days)", 1),
+     stepper("autoclose_days", "Auto-close age (days)", 1)))
+
 # The panel's "What Usher does" pages that are built here, in the panel's
 # order. Later pages join this list.
-PAGES: tuple[Page, ...] = (MESSAGES, ALARMS, RETRIES, AUTOFIX)
+PAGES: tuple[Page, ...] = (MESSAGES, ALARMS, RETRIES, AUTOFIX, TICKETS)
 
 
 def _page(key: str) -> Optional[Page]:
@@ -192,6 +201,17 @@ def _changed(field: Field, raw: str) -> tuple[object, str]:
         return whole_number_in_range(raw, field.range_label, field.min,
                                      field.max)
     raise ValueError(field.kind)
+
+
+def _ages_refusal(field: Field, value: int, cfg) -> str:
+    """The reason when `value` for a Tickets age would leave the Auto-close
+    age at or below the Follow-up delay (the other age as saved), else empty.
+    Any other field never refuses here."""
+    if field.key == "followup_delay_days":
+        return ticket_ages_error(value, cfg.autoclose_days)
+    if field.key == "autoclose_days":
+        return ticket_ages_error(cfg.followup_delay_days, value)
+    return ""
 
 
 def _picker_tap(field: Field, raw: str, cfg,
@@ -298,6 +318,8 @@ async def settings_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         picker = (users, number)
     else:
         value, refusal = _changed(field, raw) if field else (None, "")
+        if value is not None and field.kind == "stepper" and not refusal:
+            refusal = _ages_refusal(field, value, store.settings)
         if refusal:
             await q.answer(refusal, show_alert=True)
             return

@@ -317,6 +317,6 @@ async def test_panel_refuses_bad_ages_with_a_message(client, delay, close):
     assert r.status == 400
     text = await r.text()
     assert ("must be greater than the Follow-up delay" in text
-            or "whole number of days" in text)
+            or "must be a whole number of 1 or more" in text)
     s = webui.SettingsStore(client.path).settings
     assert (s.followup_delay_days, s.autoclose_days) == (3, 7)

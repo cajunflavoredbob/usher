@@ -465,6 +465,18 @@ async def test_the_tickets_save_stores_its_fields_and_keeps_the_rule(client):
     assert (s.followup_delay_days, s.autoclose_days) == (4, 10)
 
 
+async def test_the_tickets_save_refuses_ages_with_the_shared_ages_rule(
+        client, monkeypatch):
+    monkeypatch.setattr(webui, "ticket_ages_error",
+                        lambda delay, close: f"shared {delay} {close}")
+    s = client.store.settings
+    r = await _post(client, "/admin/tickets", {
+        "followup_delay_days": "2", "autoclose_days": "9"})
+    assert r.status == 400
+    assert "shared 2 9" in await r.text()
+    assert (s.followup_delay_days, s.autoclose_days) == (3, 7)
+
+
 @pytest.mark.parametrize("which", ["radarr", "sonarr"])
 async def test_the_arr_test_routes_need_a_sign_in_and_a_csrf_token(client, which):
     r = await client.post(f"/admin/test/{which}", data={},

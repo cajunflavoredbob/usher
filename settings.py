@@ -106,7 +106,18 @@ WHOLE_NUMBER_LIMITS = {
     "low_disk_gb": ("Low disk GB", 0, None),
     "auto_retry_tries": ("Number of tries", 1, 5),
     "daily_autofix_limit": ("Per-user daily limit", 1, None),
+    "followup_delay_days": ("Follow-up delay", 1, None),
+    "autoclose_days": ("Auto-close age", 1, None),
 }
+
+
+def ticket_ages_error(delay_days: int, close_days: int) -> str:
+    """The reason when the Auto-close age is not greater than the Follow-up
+    delay, else empty. The rule the panel's Tickets page and the bot's
+    Tickets card share."""
+    if close_days <= delay_days:
+        return "Auto-close age must be greater than the Follow-up delay."
+    return ""
 
 
 @dataclass

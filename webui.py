@@ -101,6 +101,7 @@ from settings import (
     hash_password,
     public_base_url,
     iterations_of,
+    ticket_ages_error,
     validate_bot_token,
     validate_public_url,
     verify_password,
@@ -3323,23 +3324,14 @@ async def tickets_post(request: web.Request) -> web.Response:
     s = store.settings
     # Follow-up ages: a field not sent keeps the saved value.
     ages: dict[str, int] = {}
-    for name, label in (("followup_delay_days", "Follow-up delay"),
-                        ("autoclose_days", "Auto-close age")):
-        if form.get(name) is None:
-            ages[name] = getattr(s, name)
-            continue
-        try:
-            ages[name] = int(str(form.get(name)).strip())
-            if ages[name] < 1:
-                raise ValueError
-        except ValueError:
-            return _topic_error(
-                request, "tickets",
-                f"{label} must be a whole number of days, at least 1.", form)
-    if ages["autoclose_days"] <= ages["followup_delay_days"]:
-        return _topic_error(
-            request, "tickets",
-            "Auto-close age must be greater than the Follow-up delay.", form)
+    for name in ("followup_delay_days", "autoclose_days"):
+        label, low, top = WHOLE_NUMBER_LIMITS[name]
+        ages[name], err = _whole_number(form, s, name, label, low, top)
+        if err:
+            return _topic_error(request, "tickets", err, form)
+    err = ticket_ages_error(ages["followup_delay_days"], ages["autoclose_days"])
+    if err:
+        return _topic_error(request, "tickets", err, form)
     s.followup_delay_days = ages["followup_delay_days"]
     s.autoclose_days = ages["autoclose_days"]
     s.ticket_followups_enabled = form.get("ticket_followups_enabled") is not None
