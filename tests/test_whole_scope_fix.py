@@ -1,7 +1,7 @@
 """The Admin's Fix on a whole season or a whole show: the Sonarr workflow over
 many files, the confirm step in front of it, one Progress card for the run,
-and the paths that must keep refusing a whole season (the Reporter's
-Auto-fix, the subtitle actions, Blocklist on repeat)."""
+and the paths that must keep refusing a whole season (run_arr_action,
+resolve_fix_context, the Reporter's Fix preview, Blocklist on repeat)."""
 from __future__ import annotations
 
 import json
@@ -10,19 +10,23 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot import autofix_poll
 from bot.autofix_poll import Repeat, _blocklist_on_repeat
-from bot.callback_prefixes import TK_BACK, TK_BACK_LIST
+from bot.callback_prefixes import (TK_BACK, TK_BACK_LIST, TK_FIX,
+                                   TK_FIX_CONFIRM, TK_FIX_MARK_FAILED,
+                                   TK_FIX_REDOWNLOAD)
 from bot.tickets import (apply_fix, describe_fix_target, resolve_fix_context,
                          run_arr_action, tk_back, tk_fix, tk_fix_confirm,
                          tk_fix_mark_failed, tk_fix_redownload)
 from fix_result import FixResult
 from fix_result import ReleaseFingerprint as FP
+from media_languages import FileLanguages
 from seerr import IssueListItem
 from sonarr import FixScope, SonarrClient, SonarrEpisode, SonarrSeries
 from store import PendingAutofix
-from tests._handler_harness import make_ctx, make_update
+from tests._handler_harness import make_ctx, make_message, make_update
 
 ADMIN = 999
 CARD = 777
@@ -310,17 +314,17 @@ def _no_arr_call(ctx):
 
 async def test_the_fix_menu_for_a_whole_season_shows_the_file_count_and_the_two_fixes():
     ctx = _ctx(season=2)
-    upd = make_update(callback_data="tkf:42", user_id=ADMIN)
+    upd = make_update(callback_data=f"{TK_FIX}:42", user_id=ADMIN)
     await tk_fix(upd, ctx)
     edit = upd.callback_query.edits[-1]
     assert "Season 2: 10 episode files" in edit["text"]
     assert [cb for _t, cb in _flat(edit["reply_markup"])] == [
-        "tkfd:42", "tkfm:42", f"{TK_BACK}:42"]
+        f"{TK_FIX_REDOWNLOAD}:42", f"{TK_FIX_MARK_FAILED}:42", f"{TK_BACK}:42"]
 
 
 async def test_the_fix_menu_for_a_whole_show_ticket_with_season_zero_shows_the_show_count():
     ctx = _ctx(season=0, scope_files=34, scope_seasons=3)
-    upd = make_update(callback_data="tkf:42", user_id=ADMIN)
+    upd = make_update(callback_data=f"{TK_FIX}:42", user_id=ADMIN)
     await tk_fix(upd, ctx)
     text = upd.callback_query.edits[-1]["text"]
     assert "Whole show: 34 episode files across 3 seasons" in text
@@ -328,26 +332,26 @@ async def test_the_fix_menu_for_a_whole_show_ticket_with_season_zero_shows_the_s
 
 
 @pytest.mark.parametrize("handler,data,name", [
-    (tk_fix_redownload, "tkfd:42", "Redownload"),
-    (tk_fix_mark_failed, "tkfm:42", "Mark Failed")])
+    (tk_fix_redownload, f"{TK_FIX_REDOWNLOAD}:42", "Redownload"),
+    (tk_fix_mark_failed, f"{TK_FIX_MARK_FAILED}:42", "Mark Failed")])
 async def test_redownload_and_mark_failed_on_a_whole_season_ask_for_confirm_and_run_nothing(
         handler, data, name):
     ctx = _ctx(season=1, scope_files=10)
     upd = make_update(callback_data=data, user_id=ADMIN)
     await handler(upd, ctx)
     edit = upd.callback_query.edits[-1]
-    assert (f"This will delete and re-search 10 episode files across 1 season."
+    assert ("This will delete and re-search 10 episode files across 1 season."
             in edit["text"])
     letter = "d" if name == "Redownload" else "m"
     buttons = _flat(edit["reply_markup"])
-    assert buttons[0][1] == f"tkfc:42:{letter}"
+    assert buttons[0][1] == f"{TK_FIX_CONFIRM}:42:{letter}:10"
     assert buttons[1] == ("❌ Cancel", f"{TK_BACK}:42")
     _no_arr_call(ctx)
 
 
 async def test_mark_failed_on_a_whole_show_confirm_names_files_and_seasons():
     ctx = _ctx(season=0, scope_files=34, scope_seasons=3)
-    upd = make_update(callback_data="tkfm:42", user_id=ADMIN)
+    upd = make_update(callback_data=f"{TK_FIX_MARK_FAILED}:42", user_id=ADMIN)
     await tk_fix_mark_failed(upd, ctx)
     text = upd.callback_query.edits[-1]["text"]
     assert ("This will delete and re-search 34 episode files across 3 seasons."
@@ -357,7 +361,7 @@ async def test_mark_failed_on_a_whole_show_confirm_names_files_and_seasons():
 
 async def test_the_confirm_for_one_file_says_one_episode_file_across_one_season():
     ctx = _ctx(season=1, scope_files=1)
-    upd = make_update(callback_data="tkfd:42", user_id=ADMIN)
+    upd = make_update(callback_data=f"{TK_FIX_REDOWNLOAD}:42", user_id=ADMIN)
     await tk_fix_redownload(upd, ctx)
     assert ("delete and re-search 1 episode file across 1 season."
             in upd.callback_query.edits[-1]["text"])
@@ -365,7 +369,7 @@ async def test_the_confirm_for_one_file_says_one_episode_file_across_one_season(
 
 async def test_cancel_goes_back_to_the_ticket_card_and_makes_no_arr_call():
     ctx = _ctx(season=1)
-    upd = make_update(callback_data="tkfd:42", user_id=ADMIN)
+    upd = make_update(callback_data=f"{TK_FIX_REDOWNLOAD}:42", user_id=ADMIN)
     await tk_fix_redownload(upd, ctx)
     cancel = _flat(upd.callback_query.edits[-1]["reply_markup"])[1][1]
     back = make_update(callback_data=cancel, user_id=ADMIN)
@@ -375,9 +379,8 @@ async def test_cancel_goes_back_to_the_ticket_card_and_makes_no_arr_call():
 
 
 async def test_cancel_keeps_the_list_back_when_the_card_was_opened_from_the_list():
-    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
     ctx = _ctx(season=1)
-    upd = make_update(callback_data="tkfd:42", user_id=ADMIN)
+    upd = make_update(callback_data=f"{TK_FIX_REDOWNLOAD}:42", user_id=ADMIN)
     upd.callback_query.message.reply_markup = InlineKeyboardMarkup(
         [[InlineKeyboardButton("⬅️ Back", callback_data=f"{TK_BACK_LIST}:42")]])
     await tk_fix_redownload(upd, ctx)
@@ -390,7 +393,7 @@ async def test_a_confirm_with_no_file_in_scope_says_so_and_offers_only_the_ticke
     ctx.bot_data["sonarr"].read_scope.return_value = (
         None, FixResult.failed("No episode in season 1 has a file, so there is "
                                "nothing to delete."))
-    upd = make_update(callback_data="tkfd:42", user_id=ADMIN)
+    upd = make_update(callback_data=f"{TK_FIX_REDOWNLOAD}:42", user_id=ADMIN)
     await tk_fix_redownload(upd, ctx)
     edit = upd.callback_query.edits[-1]
     assert "No episode in season 1 has a file" in edit["text"]
@@ -403,7 +406,7 @@ async def test_a_single_episode_fix_has_no_confirm_step():
     ctx.bot_data["sonarr"].auto_fix_episode.return_value = FixResult.success(
         "ok", ["delete", "search"],
         poll_info={"series_id": 8, "episode_id": 3, "episode_ids": [3]})
-    upd = make_update(callback_data="tkfd:42", user_id=ADMIN)
+    upd = make_update(callback_data=f"{TK_FIX_REDOWNLOAD}:42", user_id=ADMIN)
     await tk_fix_redownload(upd, ctx)
     ctx.bot_data["sonarr"].auto_fix_episode.assert_awaited_once()
     ctx.bot_data["sonarr"].read_scope.assert_not_called()
@@ -411,7 +414,7 @@ async def test_a_single_episode_fix_has_no_confirm_step():
 
 async def test_a_non_admin_cannot_use_the_confirm_button():
     ctx = _ctx(season=1)
-    upd = make_update(callback_data="tkfc:42:d", user_id=42)
+    upd = make_update(callback_data=f"{TK_FIX_CONFIRM}:42:d:10", user_id=42)
     await tk_fix_confirm(upd, ctx)
     assert upd.callback_query.answers == [("Admin only.", False)]
     _no_arr_call(ctx)
@@ -422,7 +425,7 @@ async def test_the_confirm_runs_redownload_on_a_whole_season():
     ctx.bot_data["sonarr"].auto_fix_scope.return_value = FixResult.success(
         "done", ["delete", "search"],
         poll_info={"series_id": 8, "episode_id": 101, "episode_ids": [101, 102]})
-    upd = make_update(callback_data="tkfc:42:d", user_id=ADMIN)
+    upd = make_update(callback_data=f"{TK_FIX_CONFIRM}:42:d:10", user_id=ADMIN)
     await tk_fix_confirm(upd, ctx)
     ctx.bot_data["sonarr"].auto_fix_scope.assert_awaited_once_with(42, 1)
     ctx.bot_data["sonarr"].mark_failed_scope.assert_not_called()
@@ -433,19 +436,19 @@ async def test_the_confirm_runs_mark_failed_on_a_whole_show_with_no_season():
     ctx.bot_data["sonarr"].mark_failed_scope.return_value = FixResult.success(
         "done", ["blocklist", "delete", "search"],
         poll_info={"series_id": 8, "episode_id": 101, "episode_ids": [101, 102]})
-    upd = make_update(callback_data="tkfc:42:m", user_id=ADMIN)
+    upd = make_update(callback_data=f"{TK_FIX_CONFIRM}:42:m:10", user_id=ADMIN)
     await tk_fix_confirm(upd, ctx)
     ctx.bot_data["sonarr"].mark_failed_scope.assert_awaited_once_with(42, None)
     ctx.bot_data["sonarr"].auto_fix_scope.assert_not_called()
 
 
-async def test_a_whole_scope_run_makes_one_progress_card_and_one_pending_row_for_every_episode():
+async def test_a_whole_scope_run_makes_one_progress_card_and_one_pending_row_expecting_every_episode():
     ctx = _ctx(season=1)
     ctx.bot_data["sonarr"].auto_fix_scope.return_value = FixResult.success(
         "done", ["delete", "search"],
         poll_info={"series_id": 8, "episode_id": 101,
                    "episode_ids": [101, 102, 103]})
-    upd = make_update(callback_data="tkfc:42:d", user_id=ADMIN)
+    upd = make_update(callback_data=f"{TK_FIX_CONFIRM}:42:d:10", user_id=ADMIN)
     await tk_fix_confirm(upd, ctx)
     ctx.bot.send_message.assert_awaited_once()
     store = ctx.bot_data["store"]
@@ -465,7 +468,7 @@ async def test_a_whole_scope_run_does_not_wait_for_plex():
     ctx.bot_data["sonarr"].auto_fix_scope.return_value = FixResult.success(
         "done", ["delete", "search"],
         poll_info={"series_id": 8, "episode_id": 101, "episode_ids": [101]})
-    upd = make_update(callback_data="tkfc:42:d", user_id=ADMIN)
+    upd = make_update(callback_data=f"{TK_FIX_CONFIRM}:42:d:10", user_id=ADMIN)
     await tk_fix_confirm(upd, ctx)
     kwargs = ctx.bot_data["store"].add_pending_autofix.call_args.kwargs
     assert kwargs["plex_wait"] is False
@@ -478,7 +481,7 @@ async def test_a_partial_whole_scope_run_still_gets_one_card_that_says_which_epi
         "2 episodes. Couldn't handle S01E02.", ["delete", "search"],
         poll_info={"series_id": 8, "episode_id": 101,
                    "episode_ids": [101, 103]})
-    upd = make_update(callback_data="tkfc:42:d", user_id=ADMIN)
+    upd = make_update(callback_data=f"{TK_FIX_CONFIRM}:42:d:10", user_id=ADMIN)
     await tk_fix_confirm(upd, ctx)
     ctx.bot.send_message.assert_awaited_once()
     final = ctx.bot.edit_message_text.call_args.kwargs["text"]
@@ -491,7 +494,7 @@ async def test_a_whole_scope_run_that_ran_nothing_ends_on_the_ticket_card_with_n
     ctx = _ctx(season=1)
     ctx.bot_data["sonarr"].auto_fix_scope.return_value = FixResult.failed(
         "Couldn't handle S01E01.")
-    upd = make_update(callback_data="tkfc:42:d", user_id=ADMIN)
+    upd = make_update(callback_data=f"{TK_FIX_CONFIRM}:42:d:10", user_id=ADMIN)
     await tk_fix_confirm(upd, ctx)
     assert "didn't run: Couldn't handle S01E01." in upd.callback_query.edits[-1]["text"]
     ctx.bot_data["store"].add_pending_autofix.assert_not_called()
@@ -500,12 +503,11 @@ async def test_a_whole_scope_run_that_ran_nothing_ends_on_the_ticket_card_with_n
 async def test_try_again_after_a_failed_ticket_read_goes_back_through_the_confirm_step():
     ctx = _ctx(season=1)
     ctx.bot_data["seerr"].get_issue.side_effect = RuntimeError("down")
-    upd = make_update(callback_data="tkfc:42:d", user_id=ADMIN)
-    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    upd = make_update(callback_data=f"{TK_FIX_CONFIRM}:42:d:10", user_id=ADMIN)
     upd.callback_query.message.reply_markup = InlineKeyboardMarkup(
         [[InlineKeyboardButton("❌ Cancel", callback_data=f"{TK_BACK_LIST}:42")]])
     await tk_fix_confirm(upd, ctx)
-    assert ("🔁 Try again", "tkfd:42") in _flat(
+    assert ("🔁 Try again", f"{TK_FIX_REDOWNLOAD}:42") in _flat(
         upd.callback_query.edits[-1]["reply_markup"])
 
 
@@ -579,17 +581,106 @@ async def test_blocklist_on_repeat_still_refuses_a_whole_season_ticket():
 async def test_a_confirm_without_a_tvdb_id_says_so_and_runs_nothing():
     ctx = _ctx(season=1)
     ctx.bot_data["seerr"].get_tv_seasons.return_value = ([], None)
-    upd = make_update(callback_data="tkfd:42", user_id=ADMIN)
+    upd = make_update(callback_data=f"{TK_FIX_REDOWNLOAD}:42", user_id=ADMIN)
     await tk_fix_redownload(upd, ctx)
     assert "Couldn't find TVDb ID for this show." in upd.callback_query.edits[-1]["text"]
     ctx.bot_data["sonarr"].read_scope.assert_not_called()
     _no_arr_call(ctx)
 
 
-async def test_a_confirm_without_sonarr_says_the_download_system_is_not_set_up():
+async def test_a_whole_scope_fix_without_sonarr_says_sonarr_is_not_configured():
     ctx = _ctx(season=1)
     ctx.bot_data["sonarr"] = None
-    upd = make_update(callback_data="tkfm:42", user_id=ADMIN)
+    upd = make_update(callback_data=f"{TK_FIX_MARK_FAILED}:42", user_id=ADMIN)
     await tk_fix_mark_failed(upd, ctx)
     assert "Sonarr: not configured." in upd.callback_query.edits[-1]["text"]
     ctx.bot_data["store"].add_pending_autofix.assert_not_called()
+
+
+# --- a whole-scope Fix is never a Repeat from the language check ----------------------
+
+
+def _scope_fix(season) -> PendingAutofix:
+    """A finished whole-scope Audio Ticket's row, as a run stores it."""
+    return PendingAutofix(
+        id=1, chat_id=100, user_id=ADMIN, media_type="tv",
+        radarr_movie_id=None, sonarr_series_id=8, sonarr_episode_id=101,
+        sonarr_season=season, expected_episode_ids=[101, 102], label="Show",
+        ticket_id=42, ticket_url="http://seerr.example/issues/42",
+        started_at="2026-05-29 12:00:00", timeout_at="2999-05-29 13:00:00",
+        message_id=300, before_fingerprint=FP(), auto_blocklisted=0,
+        issue_type=2, reporter_telegram_id=None)
+
+
+@pytest.mark.parametrize("season", [1, 0])
+async def test_a_whole_scope_audio_ticket_completion_is_never_a_repeat_from_the_language_check(
+        season):
+    autofix_poll._inflight.clear()
+    fix = _scope_fix(season)
+    fix.is_complete = AsyncMock(return_value=(True, ""))  # type: ignore[method-assign]
+    ctx = make_ctx(admin_id=ADMIN)
+    sonarr = ctx.bot_data["sonarr"]
+    sonarr.read_languages = AsyncMock(
+        return_value=FileLanguages(audio=["fr"], original="en"))
+    sonarr.get_queue_progress = AsyncMock(return_value=None)
+    store = ctx.bot_data["store"]
+    store.list_pending_autofixes = AsyncMock(return_value=[fix])
+    store.mark_autofix_status = AsyncMock()
+    ctx.bot.send_message = AsyncMock(return_value=make_message(message_id=900))
+    ctx.bot.edit_message_text = AsyncMock()
+    await autofix_poll.poll_pending_autofixes(ctx)
+    sonarr.read_languages.assert_not_awaited()
+    store.mark_autofix_repeat.assert_not_awaited()
+    assert "🎉" in ctx.bot.edit_message_text.call_args.kwargs["text"]
+    autofix_poll._inflight.clear()
+
+
+@pytest.mark.parametrize("season,stored", [(1, 1), (0, 0)])
+async def test_a_whole_scope_run_stores_its_season_on_the_pending_row_with_zero_for_a_whole_show(
+        season, stored):
+    ctx = _ctx(season=season)
+    ctx.bot_data["sonarr"].auto_fix_scope.return_value = FixResult.success(
+        "done", ["delete", "search"],
+        poll_info={"series_id": 8, "episode_id": 101, "episode_ids": [101]})
+    upd = make_update(callback_data=f"{TK_FIX_CONFIRM}:42:d:10", user_id=ADMIN)
+    await tk_fix_confirm(upd, ctx)
+    kwargs = ctx.bot_data["store"].add_pending_autofix.call_args.kwargs
+    assert kwargs["sonarr_season"] == stored
+
+
+async def test_a_single_episode_run_stores_no_season_on_the_pending_row():
+    ctx = _ctx(season=1, episode=3)
+    ctx.bot_data["sonarr"].auto_fix_episode.return_value = FixResult.success(
+        "ok", ["delete", "search"],
+        poll_info={"series_id": 8, "episode_id": 3, "episode_ids": [3]})
+    upd = make_update(callback_data=f"{TK_FIX_REDOWNLOAD}:42", user_id=ADMIN)
+    await tk_fix_redownload(upd, ctx)
+    kwargs = ctx.bot_data["store"].add_pending_autofix.call_args.kwargs
+    assert kwargs.get("sonarr_season") is None
+
+
+# --- the confirm pins the count it showed --------------------------------------------
+
+
+async def test_a_confirm_whose_file_count_still_matches_runs_the_fix():
+    ctx = _ctx(season=1, scope_files=10)
+    ctx.bot_data["sonarr"].auto_fix_scope.return_value = FixResult.success(
+        "done", ["delete", "search"],
+        poll_info={"series_id": 8, "episode_id": 101, "episode_ids": [101]})
+    upd = make_update(callback_data=f"{TK_FIX_CONFIRM}:42:d:10", user_id=ADMIN)
+    await tk_fix_confirm(upd, ctx)
+    ctx.bot_data["sonarr"].auto_fix_scope.assert_awaited_once_with(42, 1)
+
+
+@pytest.mark.parametrize("letter,files", [("d", 12), ("m", 7)])
+async def test_a_confirm_whose_file_count_changed_runs_nothing_and_shows_the_new_count(
+        letter, files):
+    ctx = _ctx(season=1, scope_files=files)
+    upd = make_update(callback_data=f"{TK_FIX_CONFIRM}:42:{letter}:10",
+                      user_id=ADMIN)
+    await tk_fix_confirm(upd, ctx)
+    edit = upd.callback_query.edits[-1]
+    assert (f"This will delete and re-search {files} episode files across 1 season."
+            in edit["text"])
+    assert _flat(edit["reply_markup"])[0][1] == f"{TK_FIX_CONFIRM}:42:{letter}:{files}"
+    _no_arr_call(ctx)

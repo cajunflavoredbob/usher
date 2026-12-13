@@ -276,7 +276,12 @@ async def _detect_language_gap(ctx, store: UserStore, fix) -> str:
     "" when the Ticket is not an Audio or Subtitles Ticket, nothing is lacking
     or that cannot be told. For a Subtitles Ticket the wanted languages are the
     Reporter's Subtitle languages as they are now. Never raises, and no
-    longer than file_languages.GAP_TIMEOUT_S plus the one database read."""
+    longer than file_languages.GAP_TIMEOUT_S plus the one database read.
+    A whole-season or whole-show Fix (its row has a season, 0 for the whole
+    show) is never checked: the check reads one episode, which cannot speak
+    for the whole run."""
+    if fix.sonarr_season is not None:
+        return ""
     wanted: list[str] = []
     if (fix.issue_type == ISSUE_TYPE_SUBTITLES
             and fix.reporter_telegram_id is not None):

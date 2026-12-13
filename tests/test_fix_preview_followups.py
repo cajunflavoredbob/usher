@@ -102,6 +102,11 @@ def _admin_ctx(**ticket):
     return ctx
 
 
+def _resolved_whole_season_ctx():
+    """An Admin context whose Ticket is resolved and has no episode."""
+    return _admin_ctx(problem_episode=None, status=2)
+
+
 async def test_fix_menu_shows_a_checking_state_before_the_reads():
     ctx = _admin_ctx()
     upd = make_update(callback_data="tkf:5", user_id=ADMIN)
@@ -218,7 +223,7 @@ async def test_fix_menu_for_an_episode_says_sonarr_is_not_configured():
 
 
 async def test_fix_menu_for_a_resolved_ticket_shows_the_refusal_only():
-    ctx = _admin_ctx(problem_episode=None, status=2)
+    ctx = _resolved_whole_season_ctx()
     upd = make_update(callback_data="tkf:5", user_id=ADMIN)
     await tk_fix(upd, ctx)
     edit = upd.callback_query.edits[-1]
@@ -233,7 +238,7 @@ async def test_fix_refusal_records_its_message_so_the_gated_back_works():
     import pytest
     from telegram.ext import ApplicationHandlerStop
     from bot.shared import global_btn_gate, record_btn
-    ctx = _admin_ctx(problem_episode=None, status=2)
+    ctx = _resolved_whole_season_ctx()
     # A newer button message exists, so the older Ticket DM (id 100) is not
     # the latest one the gate knows about.
     record_btn(ctx.application, ADMIN,

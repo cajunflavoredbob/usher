@@ -703,7 +703,7 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(CallbackQueryHandler(tk_fix, pattern=fr"^{TK_FIX}:\d+$"))
     app.add_handler(CallbackQueryHandler(tk_fix_redownload, pattern=fr"^{TK_FIX_REDOWNLOAD}:\d+$"))
     app.add_handler(CallbackQueryHandler(tk_fix_mark_failed, pattern=fr"^{TK_FIX_MARK_FAILED}:\d+$"))
-    app.add_handler(CallbackQueryHandler(tk_fix_confirm, pattern=fr"^{TK_FIX_CONFIRM}:\d+:[dm]$"))
+    app.add_handler(CallbackQueryHandler(tk_fix_confirm, pattern=fr"^{TK_FIX_CONFIRM}:\d+:[dm]:\d+$"))
     app.add_handler(CallbackQueryHandler(
         tk_fix_subtitles,
         pattern=fr"^({TK_FIX_SUB_SEARCH}|{TK_FIX_SUB_REPLACE}|{TK_FIX_SUB_SYNC}):\d+$"))

@@ -19,6 +19,7 @@ from typing import Any, Optional
 from unittest.mock import AsyncMock
 
 from seerr import Quota, QuotaBucket
+from sonarr import FixScope, SonarrEpisode, SonarrSeries
 from store import Link
 
 
@@ -54,6 +55,15 @@ def make_message(text: str = "", message_id: int = 100, chat_id: int = 100):
 
     msg.edit_message_text = edit_message_text
     return msg
+
+
+def make_scope(*, season: Optional[int] = 1) -> FixScope:
+    """A whole-scope Fix's scope holding one episode file (the one-file
+    count line "1 episode file across 1 season")."""
+    episode = SonarrEpisode(id=1, season=1, episode=1, title="Pilot",
+                            has_file=True, episode_file_id=9)
+    return FixScope(series=SonarrSeries(id=8, title="Show"), season=season,
+                    episodes=[episode])
 
 
 def make_callback_query(data: str, *, user_id: int, chat_id: int = 100,

@@ -605,8 +605,8 @@ async def tk_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             elif err is not None and err.startswith(_FETCH_FAILED):
                 target = PREVIEW_UNKNOWN_FILE
             elif err is not None:
-                # A whole-season or resolved Ticket: show the refusal the
-                # Fix itself would give, with no Fix choices.
+                # A resolved Ticket, or an episode with no season: show the
+                # refusal the Fix itself would give, with no Fix choices.
                 refusal = err
         except Exception:
             logger.warning("couldn't preview the Fix target for #%d",
@@ -636,7 +636,7 @@ async def tk_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                    "⚠️ Only Redownload and Mark Failed delete the current "
                    "video file from disk before searching for a replacement.")
     elif whole:
-        warning = ("⚠️ Both options delete every episode file counted above "
+        warning = ("⚠️ Both options delete every episode file in this scope "
                    "from disk before searching for replacements. You will be "
                    "asked to confirm first.")
     else:
@@ -1058,6 +1058,10 @@ async def enqueue_fix_completion(
         kwargs["sonarr_series_id"] = poll_info.get("series_id")
         kwargs["sonarr_episode_id"] = poll_info.get("episode_id")
         kwargs["expected_episode_ids"] = poll_info.get("episode_ids")
+        if fix.whole:
+            # The run's season (0 for a whole show): a whole-scope row never
+            # gets the language check, which reads only one episode.
+            kwargs["sonarr_season"] = fix.scope_season or 0
     return await store.add_pending_autofix(**kwargs)
 
 
@@ -1151,13 +1155,19 @@ _CONFIRM_LETTER: Final = {"redownload": "d", "mark_failed": "m"}
 _STRATEGY_FOR_LETTER: Final = {v: k for k, v in _CONFIRM_LETTER.items()}
 
 
-async def _confirm_whole_fix(q, ctx, fix: "_FixContext", strategy: str,
-                             action_name: str, back: str) -> None:
+async def _confirm_whole_fix(q, ctx: ContextTypes.DEFAULT_TYPE,
+                             fix: "_FixContext", strategy: str,
+                             action_name: str, back: str,
+                             confirmed_files: Optional[int] = None) -> bool:
     """The confirm step of a whole-season or whole-show Fix: reads how many
     episode files it would delete and shows the count with a confirm button
-    and Cancel (the Ticket card, as the Fix menu's Back goes). Nothing is
-    deleted or searched here. A scope the download system can't read, or one
-    with no file in it, ends with the reason and a Ticket back button."""
+    (which carries that count) and Cancel (the Ticket card, as the Fix menu's
+    Back goes). Nothing is deleted or searched here. A scope the download
+    system can't read, or one with no file in it, ends with the reason and a
+    Ticket back button. `confirmed_files` is the count the Admin's tapped
+    confirm button named: when the scope still holds that many files this
+    shows nothing and returns True (go ahead); otherwise it shows the screen
+    again with the count as it is now and returns False."""
     sonarr: Optional[SonarrClient] = ctx.bot_data.get("sonarr")
     ticket_id = fix.ticket_id
     ticket_back = InlineKeyboardMarkup([[InlineKeyboardButton(
@@ -1178,40 +1188,53 @@ async def _confirm_whole_fix(q, ctx, fix: "_FixContext", strategy: str,
     if refusal:
         await _edit_result(q, ctx, f"⚠️ {action_name} for #{ticket_id} didn't "
                            f"run: {refusal}", ticket_back)
-        return
+        return False
+    if confirmed_files is not None and scope.files == confirmed_files:
+        return True
     text = (f"⚠️ {action_name} for #{ticket_id}\n{fix.label}\n"
             f"{scope.line}\n\n"
             f"This will delete and re-search {scope.count_text}.")
     kb = InlineKeyboardMarkup([[
         InlineKeyboardButton(
             f"✅ {action_name} {scope.count_text}",
-            callback_data=f"{TK_FIX_CONFIRM}:{ticket_id}:{_CONFIRM_LETTER[strategy]}"),
+            callback_data=(f"{TK_FIX_CONFIRM}:{ticket_id}:"
+                           f"{_CONFIRM_LETTER[strategy]}:{scope.files}")),
         InlineKeyboardButton("❌ Cancel", callback_data=f"{back}:{ticket_id}"),
     ]])
     await _edit_result(q, ctx, text, kb)
+    return False
 
 
 async def tk_fix_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Admin tapped the confirm button of a whole-season or whole-show Fix:
-    runs it. Redownload and Mark Failed on such a Ticket only get here."""
+    runs it, if the scope still holds the number of episode files the button
+    named (else the confirm screen comes back with the new number). Only this
+    confirm button runs Redownload or Mark Failed on such a Ticket."""
     q = update.callback_query
     if not await require_admin(q, ctx, action_label="tk_fix_confirm"):
         return
-    strategy = _STRATEGY_FOR_LETTER.get(q.data.rsplit(":", 1)[-1])
-    if strategy is None:
+    try:
+        _prefix, _ticket, letter, files = q.data.split(":")
+        strategy = _STRATEGY_FOR_LETTER[letter]
+        confirmed_files = int(files)
+    except (ValueError, KeyError):
         await q.answer()
         logger.warning("Unparseable callback data: %r", q.data)
         return
-    await apply_fix(update, ctx, strategy=strategy, confirmed=True)
+    await apply_fix(update, ctx, strategy=strategy,
+                    confirmed_files=confirmed_files)
 
 
 async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
-                    strategy: str, confirmed: bool = False) -> None:
+                    strategy: str,
+                    confirmed_files: Optional[int] = None) -> None:
     """Shared admin-fix path. strategy is 'redownload' or 'mark_failed'.
 
     A whole-season or whole-show Ticket (no episode) first shows a confirm
     step with the count of episode files (see _confirm_whole_fix); only the
-    confirm button, which calls this with confirmed=True, runs the Fix.
+    confirm button, which calls this with the count it named as
+    `confirmed_files`, runs the Fix, and only while the scope still holds
+    that many files.
 
     Once the Fix starts (the ticket resolved and no other fix runs on the
     title), the Ticket card shows the Ticket again with its buttons and the
@@ -1255,10 +1278,10 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
             ticket_id, from_list, retry if fetch_failed else None, from_dm))
         return
     assert fix is not None
-    if fix.whole and not confirmed:
-        await _confirm_whole_fix(
+    if fix.whole and not await _confirm_whole_fix(
             q, ctx, fix, strategy, action_name,
-            TK_BACK_LIST if from_list else TK_BACK_DM if from_dm else TK_BACK)
+            TK_BACK_LIST if from_list else TK_BACK_DM if from_dm else TK_BACK,
+            confirmed_files):
         return
 
     # Per-media serialization: a second trigger for the same
@@ -1752,7 +1775,8 @@ async def run_arr_action(
             if not sonarr:
                 return FixResult.failed("The download system isn't set up for shows.")
             if not episode and not allow_whole:
-                # Whole-season / whole-show variants are too destructive.
+                # A whole season or show is refused unless the Admin's Fix
+                # passes allow_whole.
                 return FixResult.failed(
                     f"{op_label} only works on individual episodes, not whole seasons."
                 )

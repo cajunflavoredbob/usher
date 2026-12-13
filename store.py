@@ -289,7 +289,7 @@ class PendingAutofix:
     radarr_movie_id: Optional[int]      # for movies
     sonarr_series_id: Optional[int]     # for tv
     sonarr_episode_id: Optional[int]    # for single-episode tv
-    sonarr_season: Optional[int]        # for whole-season tv
+    sonarr_season: Optional[int]        # whole-scope tv: the season, 0 for a whole show
     expected_episode_ids: list[int]     # episodes the deleted file held (tv)
     label: str                          # for the notification text
     ticket_id: int
@@ -333,8 +333,9 @@ class PendingAutofix:
     async def is_complete(self, radarr, sonarr) -> tuple[bool, str]:
         """Returns (done, extra_suffix). Polymorphic dispatch over media_type
         lives here so the poller stays flat. Only {movie_id} and
-        {series_id, episode_id, episode_ids} poll shapes exist; the
-        whole-season branch was removed as dead code in 0.12.0."""
+        {series_id, episode_id, episode_ids} poll shapes exist; a whole
+        season or show is the second shape with every episode in
+        episode_ids."""
         if self.media_type == "movie" and radarr and self.radarr_movie_id:
             return await radarr.movie_has_file(self.radarr_movie_id), ""
         if self.media_type == "tv" and sonarr and self.sonarr_episode_id:
@@ -2575,10 +2576,10 @@ class UserStore:
         radarr_movie_id: Optional[int] = None,
         sonarr_series_id: Optional[int] = None,
         sonarr_episode_id: Optional[int] = None,
-        # sonarr_season: no production caller passes it anymore (the
-        # whole-season workflow was removed in 0.12.0), but the column is
-        # kept for a future re-wiring. expected_episode_ids is live: the
-        # episodes the deleted file held.
+        # sonarr_season: set only by an Admin's whole-season or whole-show
+        # Fix (the season, 0 for a whole show); the poller then skips the
+        # language check. expected_episode_ids: the episodes the deleted
+        # file or files held.
         sonarr_season: Optional[int] = None,
         expected_episode_ids: Optional[list[int]] = None,
         message_id: Optional[int] = None,

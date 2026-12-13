@@ -10,9 +10,8 @@ import pytest
 
 from bot.tickets import apply_fix
 from fix_result import FixResult
-from sonarr import FixScope, SonarrEpisode, SonarrSeries
 from seerr import IssueListItem
-from tests._handler_harness import make_ctx, make_update
+from tests._handler_harness import make_ctx, make_scope, make_update
 
 
 def _card_text(ctx) -> str:
@@ -132,9 +131,7 @@ async def test_whole_season_tv_redownload_stops_at_the_confirm_step():
         media_type="tv", season=1, episode=None,
     )
     ctx.bot_data["seerr"].get_tv_seasons.return_value = ([], 42)
-    ctx.bot_data["sonarr"].read_scope.return_value = (
-        FixScope(series=SonarrSeries(id=8, title="Show"), season=1,
-                 episodes=[SonarrEpisode(1, 1, 1, "Pilot", True, 9)]), None)
+    ctx.bot_data["sonarr"].read_scope.return_value = (make_scope(), None)
     await apply_fix(upd, ctx, strategy="redownload")
     text = upd.callback_query.edits[-1]["text"]
     assert "This will delete and re-search 1 episode file across 1 season." in text

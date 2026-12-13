@@ -21,8 +21,9 @@ TK_BACK_DM: Final = "tkbd"            # [⬅️ Back] in sub-menus of a new-Tick
 # Sub-menu actions
 TK_FIX_REDOWNLOAD: Final = "tkfd"     # delete + search
 TK_FIX_MARK_FAILED: Final = "tkfm"    # blocklist + delete + search
-TK_FIX_CONFIRM: Final = "tkfc"        # tkfc:<ticket_id>:<d|m> confirm a whole-season or
-                                      # whole-show Redownload (d) or Mark Failed (m)
+TK_FIX_CONFIRM: Final = "tkfc"        # tkfc:<ticket_id>:<d|m>:<files> confirm a whole-season or
+                                      # whole-show Redownload (d) or Mark Failed (m); <files> is the
+                                      # episode file count the confirm screen named
 TK_FIX_SUB_SEARCH: Final = "tkfs"     # Search subtitles (Subtitles Ticket)
 TK_FIX_SUB_REPLACE: Final = "tkfr"    # Replace subtitles (Subtitles Ticket)
 TK_FIX_SUB_SYNC: Final = "tkfy"       # Sync subtitles (Subtitles Ticket)

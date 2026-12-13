@@ -70,7 +70,7 @@ class FixScope:
 
     @property
     def where(self) -> str:
-        return f"season {self.season}" if self.season else "whole show"
+        return _scope_name(self.season)
 
     @property
     def count_text(self) -> str:
@@ -86,7 +86,12 @@ class FixScope:
         return f"Whole show: {self.count_text}"
 
 
-def _scope_failure(failed: "list[SonarrEpisode]", reasons: list[str]) -> str:
+def _scope_name(season: Optional[int], whole: str = "whole show") -> str:
+    """"season 2" for a season, `whole` for none."""
+    return f"season {season}" if season else whole
+
+
+def _scope_failure(failed: list[SonarrEpisode], reasons: list[str]) -> str:
     codes = ", ".join(episode_code(e) for e in failed)
     why = f" ({'; '.join(dict.fromkeys(reasons))})" if reasons else ""
     return f"Couldn't handle {codes}{why}."
@@ -478,10 +483,10 @@ class SonarrClient:
             series=series, match=match, blocklist=False, siblings=siblings)
 
     # NOTE: the old whole-season workflow (auto_fix_season / SeasonSearch /
-    # season_files_present) was removed in 0.12.0 as dead code -- no caller
-    # ever produced a season-shaped poll_info. The sonarr_season column is
-    # kept for when the feature is actually wired up; expected_episode_ids is
-    # live again, holding the episodes one deleted file held.
+    # season_files_present) was removed in 0.12.0 as dead code. The Admin's
+    # whole-scope workflow is below (read_scope, _run_scope_workflow): it
+    # writes one poll_info naming every touched episode, and the pending row
+    # keeps the run's season (0 for a whole show) in sonarr_season.
 
     async def mark_failed_episode(
         self, tvdb_id: int, season: int, episode: int
@@ -528,10 +533,9 @@ class SonarrClient:
              and (not season or e.season == season)),
             key=lambda e: (e.season, e.episode or 0))
         if not episodes:
-            where = f"season {season}" if season else "the show"
             return None, FixResult.failed(
-                f"No episode in {where} has a file, so there is nothing to "
-                "delete.")
+                f"No episode in {_scope_name(season, 'the show')} has a file, so there is "
+                "nothing to delete.")
         return FixScope(series=series, season=season or None,
                         episodes=episodes), None
 
@@ -649,11 +653,9 @@ class SonarrClient:
         message = (f"'{series.title}' {scope.where}: {did}, and triggered "
                    f"re-search for {_plural(len(ids), 'episode')}.")
         if failed:
-            codes = ", ".join(episode_code(e) for e in failed)
             return FixResult.partial(
-                f"{message} Couldn't handle {codes}"
-                + (f" ({'; '.join(dict.fromkeys(reasons))})" if reasons else "")
-                + ".", steps_done=steps, poll_info=poll_info)
+                f"{message} {_scope_failure(failed, reasons)}",
+                steps_done=steps, poll_info=poll_info)
         return FixResult.success(message, steps_done=steps, poll_info=poll_info)
 
     async def refresh_monitored_downloads(self) -> None:
