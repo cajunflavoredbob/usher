@@ -1,19 +1,19 @@
-"""The Admin Hub (/admin): Invite, Shares, Status and Broadcast, for the Admin in a DM
-only. See ADR 0009 and the Hub, Share, Invite and Uninvite entries in
+"""The Admin Hub (/admin): Invite, Shares, Status, Broadcast and Digests, for the Admin in a
+DM only. See ADR 0009 and the Hub, Share, Invite and Uninvite entries in
 GLOSSARY.md.
 
 Holds the Hub's render function, its registration, /admin itself and the
 Admin-and-DM gate that the Admin commands and the Hub's Invite, Shares and
 Status buttons run first (the Share confirm card's Remove and Keep check
 Admin only). The button handlers live in the modules that own their flows (bot.invite_flow for
-Invite and Shares, bot.app for Status, bot.broadcast for Broadcast, bot.downloads for the Downloads
+Invite and Shares, bot.app for Status, bot.broadcast for Broadcast, bot.digest_admin for Digests, bot.downloads for the Downloads
 button shown when SABnzbd is linked), and each imports ADMIN_HUB from here,
 which registers the Hub as a side effect."""
 from __future__ import annotations
 
 from telegram import InlineKeyboardButton
 
-from bot.callback_prefixes import (ADMIN_INVITE, ADMIN_SHARES, ADMIN_STATUS,
+from bot.callback_prefixes import (ADMIN_DIGESTS, ADMIN_INVITE, ADMIN_SHARES, ADMIN_STATUS,
                                    BROADCAST_START, DOWNLOADS_VIEW)
 from bot.hub import HubView, register_hub, send_hub
 
@@ -26,6 +26,7 @@ async def render_admin_hub(update, ctx) -> HubView:
         InlineKeyboardButton("👥 Shares", callback_data=f"{ADMIN_SHARES}:0"),
         InlineKeyboardButton("📶 Status", callback_data=ADMIN_STATUS),
         InlineKeyboardButton("📣 Broadcast", callback_data=BROADCAST_START),
+        InlineKeyboardButton("📰 Digests", callback_data=ADMIN_DIGESTS),
     ]
     if ctx.bot_data.get("sabnzbd"):
         buttons.append(InlineKeyboardButton("⏯ Downloads",

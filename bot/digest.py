@@ -89,6 +89,17 @@ def hour_text(hour: int) -> str:
     return f"{hour % 12 or 12}:00 {'AM' if hour < 12 else 'PM'}"
 
 
+def weekday_words(day: int) -> str:
+    """0 as "Mondays", 6 as "Sundays"."""
+    return _WEEKDAYS[day]
+
+
+def monthly_words(when: str) -> str:
+    """"start" as "the 1st", "middle" as "the 15th", "end" as "the last day
+    of the month"."""
+    return _MONTHLY_WORDS[when]
+
+
 def schedule_line(cfg, slot: str, zone=None) -> str:
     """A slot's schedule in plain words, in the server's local time with the
     zone's short name, such as "Weekly: Sundays at 6:00 PM CST"."""
@@ -96,9 +107,9 @@ def schedule_line(cfg, slot: str, zone=None) -> str:
     if slot == "daily":
         when, hour = "every day", cfg.daily_hour
     elif slot == "weekly":
-        when, hour = _WEEKDAYS[cfg.weekly_day], cfg.weekly_hour
+        when, hour = weekday_words(cfg.weekly_day), cfg.weekly_hour
     else:
-        when, hour = _MONTHLY_WORDS[cfg.monthly_when], cfg.monthly_hour
+        when, hour = monthly_words(cfg.monthly_when), cfg.monthly_hour
     return f"{slot.capitalize()}: {when} at {hour_text(hour)} {name}"
 
 

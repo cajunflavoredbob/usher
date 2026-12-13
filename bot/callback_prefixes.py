@@ -181,6 +181,8 @@ ADMIN_SHARES: Final = "adms"          # adms:<page> Admin Hub "Shares" (page 0),
 ADMIN_INACTIVE: Final = "admn"        # admn:<page> Shares list "💤 Inactive" (page 0)
                                       # and its Prev/Next (Tautulli linked only)
 ADMIN_STATUS: Final = "admt"          # Admin Hub "Status" (global handler)
+ADMIN_DIGESTS: Final = "admd"         # Admin Hub "Digests" (bare), and admd:<setting>
+                                      # or admd:<setting>:<-1|1> a tap on its card
 DOWNLOADS_VIEW: Final = "dlv"         # Admin Hub "Downloads" and every Downloads
                                       # refresh (SABnzbd linked only)
 DOWNLOADS_PAUSE: Final = "dlp"        # Downloads "Pause"
