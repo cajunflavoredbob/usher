@@ -979,8 +979,8 @@ async def test_the_picker_says_so_when_no_one_has_linked(store):
 async def test_the_picker_counts_listed_ids_that_are_not_linked_users(store):
     store.settings.allowed_autofix_telegram_ids = [7, 8, 1000]
     upd = await _tap(store, f"{PICKER}:a1001", users=_linked(3))
-    assert "2 on the list are no longer Linked users and are kept." in _text(
-        upd)
+    assert "2 on the list are no longer Linked users." in _text(upd)
+    assert "are kept" not in _text(upd)
 
 
 async def test_adding_a_name_keeps_the_listed_ids_that_are_not_linked_users(
@@ -1003,40 +1003,40 @@ async def test_the_picker_does_not_say_no_longer_linked_when_all_listed_ids_are_
     assert "no longer" not in _text(upd)
 
 
-REMOVE_AWAY = f"{PICKER}:c0"
+CLEAR_ON_PAGE_1 = f"{PICKER}:c0"
 
 
 async def test_the_picker_offers_to_remove_the_no_longer_linked_ids_with_their_count(
         store):
     store.settings.allowed_autofix_telegram_ids = [7, 8, 1000]
     upd = await _tap(store, f"{PICKER}:p0", users=_linked(3))
-    assert ("🧹 Remove 2 no longer Linked", REMOVE_AWAY) in _buttons(upd)
+    assert ("🧹 Remove 2 no longer Linked", CLEAR_ON_PAGE_1) in _buttons(upd)
 
 
 async def test_the_picker_offers_no_removal_when_every_listed_id_is_linked(
         store):
     store.settings.allowed_autofix_telegram_ids = [1000]
     upd = await _tap(store, f"{PICKER}:p0", users=_linked(3))
-    assert not [d for _, d in _buttons(upd) if d == REMOVE_AWAY]
+    assert not [d for _, d in _buttons(upd) if d == CLEAR_ON_PAGE_1]
 
 
 async def test_tapping_remove_takes_off_every_no_longer_linked_id_and_keeps_the_linked_ones(
         store):
     store.settings.allowed_autofix_telegram_ids = [7, 1000, 8, 1002]
     before = store.settings.to_dict()
-    upd = await _tap(store, REMOVE_AWAY, users=_linked(3))
+    upd = await _tap(store, CLEAR_ON_PAGE_1, users=_linked(3))
     assert store.settings.allowed_autofix_telegram_ids == [1000, 1002]
     assert _on_disk(store)[LIST] == [1000, 1002]
     after = store.settings.to_dict()
     assert {k for k in after if after[k] != before[k]} == {LIST}
     assert "no longer" not in _text(upd)
-    assert not [d for _, d in _buttons(upd) if d == REMOVE_AWAY]
+    assert not [d for _, d in _buttons(upd) if d == CLEAR_ON_PAGE_1]
 
 
 async def test_a_remove_tap_with_none_left_changes_nothing_saves_nothing_and_redraws(
         store):
     store.settings.allowed_autofix_telegram_ids = [1000]
-    upd = await _tap(store, REMOVE_AWAY, users=_linked(3))
+    upd = await _tap(store, CLEAR_ON_PAGE_1, users=_linked(3))
     assert store.settings.allowed_autofix_telegram_ids == [1000]
     assert _on_disk(store).get(LIST) in (None, [])
     assert upd.callback_query.edits
@@ -1051,10 +1051,20 @@ async def test_unticking_allow_all_users_keeps_the_list_with_no_longer_linked_id
     assert store.settings.allowed_autofix_telegram_ids == [7, 1000]
 
 
+async def test_the_remove_button_carries_the_current_page_and_a_tap_redraws_that_page(
+        store):
+    store.settings.allowed_autofix_telegram_ids = [7, 1000]
+    upd = await _tap(store, f"{PICKER}:p1", users=_linked(25))
+    assert ("🧹 Remove 1 no longer Linked", f"{PICKER}:c1") in _buttons(upd)
+    upd = await _tap(store, f"{PICKER}:c1", users=_linked(25))
+    assert store.settings.allowed_autofix_telegram_ids == [1000]
+    assert "(page 2 of 3)" in _text(upd)
+
+
 async def test_the_remove_button_fits_telegrams_limit_and_the_pattern(store):
     store.settings.allowed_autofix_telegram_ids = [9_999_999_999_999]
     upd = await _tap(store, f"{PICKER}:p0", users=_linked(3))
-    data = [d for _, d in _buttons(upd) if d == REMOVE_AWAY]
+    data = [d for _, d in _buttons(upd) if d == CLEAR_ON_PAGE_1]
     assert data and len(data[0].encode()) <= TELEGRAM_CALLBACK_LIMIT
     assert settings_admin.PATTERN.match(data[0])
 

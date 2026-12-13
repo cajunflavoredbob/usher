@@ -38,7 +38,8 @@ logger = logging.getLogger("usher")
 # toggle, a whole number for a stepper, with a minus sign when the step goes
 # below zero, the number of a choice for a cycler; for a users field a letter
 # and a number: a<id> adds that Linked user, r<id> removes it, p<n> shows
-# page n, c0 removes every listed ID that is no longer a Linked user).
+# page n, c<n> removes every listed ID that is no longer a Linked user and
+# redraws page n).
 PATTERN = re.compile(
     rf"^{ADMIN_SETTINGS}(:[a-z_0-9]+(:[a-z_0-9]+(:(-?[0-9]+|[arpc][0-9]+))?)?)?$")
 
@@ -279,12 +280,12 @@ def _picker_tap(field: Field, raw: str, cfg,
                 users: list) -> tuple[Optional[list[int]], int]:
     """(ids to save, page to draw): ids is the list a tap on a users field's
     picker sets, None when it changes nothing (a name already on the list or
-    not Linked, a name not on the list to remove, a page tap, a clear tap
-    when every listed ID is Linked). A clear tap (c) removes every listed ID
-    that is not a Linked user and keeps the Linked ones. The page is
-    the one holding the tapped name when it is a Linked user, the one asked
-    for on a page tap, and page 0 for an a or r tap of an id that is not
-    Linked, or a tap that is none of these."""
+    not Linked, a name not on the list to remove, a page tap, or a clear tap
+    when no listed ID is missing from the Linked users). A clear tap (c)
+    removes every listed ID that is not a Linked user and keeps the Linked
+    ones. The page is the one holding the tapped name when it is a Linked
+    user, the one asked for on a p or c tap, and page 0 for an a or r tap of
+    an id that is not Linked, or a tap that is none of these."""
     current = list(getattr(cfg, field.key))
     linked = [tg for tg, _seerr, _name in users]
     verb, digits = raw[:1], raw[1:]
@@ -299,7 +300,7 @@ def _picker_tap(field: Field, raw: str, cfg,
         ids = kept if len(kept) < len(current) else None
     if verb in ("a", "r") and number in linked:
         return ids, linked.index(number) // PICKER_PER_PAGE
-    return ids, number if verb == "p" else 0
+    return ids, number if verb in ("p", "c") else 0
 
 
 def render_picker(page: Page, field: Field, cfg, users: list,
@@ -329,7 +330,7 @@ def render_picker(page: Page, field: Field, cfg, users: list,
     if away:
         rows.append([InlineKeyboardButton(
             f"🧹 Remove {away} no longer Linked",
-            callback_data=_data(page.key, field.key, "c0"))])
+            callback_data=_data(page.key, field.key, f"c{number}"))])
     rows.append([InlineKeyboardButton(f"⬅️ {page.title}",
                                       callback_data=_data(page.key))])
     text = f"👥 <b>{field.label}</b>\n"
@@ -340,8 +341,7 @@ def render_picker(page: Page, field: Field, cfg, users: list,
         if pages > 1:
             text += f" (page {number + 1} of {pages})"
     if away:
-        text += (f"\n{away} on the list are no longer Linked users and "
-                 "are kept.")
+        text += f"\n{away} on the list are no longer Linked users."
     return text, InlineKeyboardMarkup(rows)
 
 
