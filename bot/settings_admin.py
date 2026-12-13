@@ -97,7 +97,8 @@ ALARMS = Page(
      Field("alarm_disk", "Low disk space"),
      Field("alarm_plex", "Plex server offline (after two failed checks in a row)"),
      # The panel's label ("Downloads from a Fix or a Request that need your
-     # help to finish (stuck for 15 minutes)") is too long for a button.
+     # help to finish (stuck for 15 minutes)") is much longer than the other
+     # button labels, so the button shortens it.
      Field("alarm_stuck", "Stuck downloads that need your help (15 minutes)"),
      stepper("low_disk_percent",
              "Alarm when a disk has less free space than (percent, "
@@ -128,15 +129,13 @@ def _data(*parts: str) -> str:
 
 
 def _target(field: Field, current: int, direction: int) -> int:
-    """The value a stepper button offers: one step from `current`, held to
-    the range, except at the edge itself where it offers the step past the
-    edge (the tap is then refused with the reason)."""
+    """The value a stepper button offers: one step from `current`. Going
+    down, a step past the bottom offers the bottom itself (when the value is
+    above it); at the bottom, or past a top, it offers the step past the
+    edge, which the card then refuses."""
     target = current + direction * field.step
     if direction < 0 and target < field.min < current:
         return field.min
-    if (direction > 0 and field.max is not None and target > field.max
-            > current):
-        return field.max
     return target
 
 
@@ -160,7 +159,8 @@ def _field_row(page: Page, field: Field, cfg) -> list[InlineKeyboardButton]:
 def _changed(field: Field, raw: str) -> tuple[object, str]:
     """(value, refusal): the value a tap on `field` sets, the one its card
     offered (`raw`), or None when the tap carries none; the refusal is the
-    reason when the value is out of the field's range, else empty."""
+    reason when the value is not a whole number in the field's range (a toggle
+    never refuses), else empty."""
     if field.kind == "toggle":
         return {"1": True, "0": False}.get(raw), ""
     if field.kind == "stepper":

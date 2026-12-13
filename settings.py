@@ -84,8 +84,9 @@ def parse_id_list(values) -> list[int]:
 def whole_number_in_range(raw, label: str, low: int,
                           high: Optional[int]) -> tuple[Optional[int], str]:
     """(value, error): `raw` as a whole number from `low` to `high` (no top
-    when `high` is None). The one range rule the panel's forms and the bot's
-    settings cards share, with its one message."""
+    when `high` is None). The range rule the panel's whole-number form fields
+    (webui `_whole_number`) and the bot's settings-card steppers share, with
+    its one message."""
     try:
         value = int(str(raw).strip())
         if value < low or (high is not None and value > high):
@@ -357,7 +358,9 @@ class Settings:
             time_zone=str(data.get("time_zone") or "").strip(),
             auto_retry_failed=bool(data.get("auto_retry_failed", True)),
             auto_retry_tries=(_threshold("auto_retry_tries", 3)
-                              if 1 <= _threshold("auto_retry_tries", 3) <= 5
+                              if WHOLE_NUMBER_LIMITS["auto_retry_tries"][1]
+                              <= _threshold("auto_retry_tries", 3)
+                              <= WHOLE_NUMBER_LIMITS["auto_retry_tries"][2]
                               else 3),
             radarr_api_key=data.get("radarr_api_key", "") or "",
             sonarr_url=data.get("sonarr_url", "") or "",

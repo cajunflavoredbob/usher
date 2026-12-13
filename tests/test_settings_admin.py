@@ -17,6 +17,8 @@ from tests._handler_harness import make_ctx, make_update
 from webui import TOPICS
 
 ADMIN = 999
+# Telegram's cap on a button's callback data, in bytes.
+TELEGRAM_CALLBACK_LIMIT = 64
 MESSAGE_FLAGS = [
     ("tg_notify_requester", "Request updates to requesters"),
     ("tg_notify_admin_requests", "New-request notices to the admin"),
@@ -54,6 +56,30 @@ def _buttons(upd):
 
 def _text(upd):
     return upd.callback_query.edits[-1]["text"]
+
+
+def _break_save(store, monkeypatch):
+    def boom():
+        raise OSError("disk full")
+    monkeypatch.setattr(store, "save", boom)
+
+
+async def _assert_user_refused(store, data):
+    before = store.settings.to_dict()
+    upd = await _tap(store, data, user_id=42)
+    assert upd.callback_query.answers[-1] == ("Admin only.", True)
+    assert not upd.callback_query.edits
+    assert store.settings.to_dict() == before
+
+
+async def _assert_group_admin_refused(store, data):
+    before = store.settings.to_dict()
+    upd = make_update(callback_data=data, user_id=ADMIN)
+    upd.effective_chat.type = "supergroup"
+    await settings_card(upd, _ctx(store))
+    assert upd.callback_query.answers[-1] == ("DM me /admin", True)
+    assert not upd.callback_query.edits
+    assert store.settings.to_dict() == before
 
 
 def _on_disk(store):
@@ -210,9 +236,7 @@ async def test_a_save_a_restore_froze_is_undone_and_the_admin_is_told(store):
 
 async def test_a_save_that_fails_is_undone_and_the_admin_is_told(
         store, monkeypatch):
-    def boom():
-        raise OSError("disk full")
-    monkeypatch.setattr(store, "save", boom)
+    _break_save(store, monkeypatch)
     upd = await _tap(store, f"{ADMIN_SETTINGS}:messages:tg_notify_issues:0")
     assert store.settings.tg_notify_issues is True
     assert upd.callback_query.answers[-1] == (
@@ -256,24 +280,14 @@ async def test_a_telegram_error_on_the_answer_still_redraws_the_card(store):
     ADMIN_SETTINGS, f"{ADMIN_SETTINGS}:messages",
     f"{ADMIN_SETTINGS}:messages:tg_notify_issues:0"])
 async def test_a_user_is_refused_and_nothing_changes(store, data):
-    before = store.settings.to_dict()
-    upd = await _tap(store, data, user_id=42)
-    assert upd.callback_query.answers[-1] == ("Admin only.", True)
-    assert not upd.callback_query.edits
-    assert store.settings.to_dict() == before
+    await _assert_user_refused(store, data)
 
 
 @pytest.mark.parametrize("data", [
     ADMIN_SETTINGS, f"{ADMIN_SETTINGS}:messages",
     f"{ADMIN_SETTINGS}:messages:tg_notify_issues:0"])
 async def test_the_admin_in_a_group_is_refused_and_nothing_changes(store, data):
-    before = store.settings.to_dict()
-    upd = make_update(callback_data=data, user_id=ADMIN)
-    upd.effective_chat.type = "supergroup"
-    await settings_card(upd, _ctx(store))
-    assert upd.callback_query.answers[-1] == ("DM me /admin", True)
-    assert not upd.callback_query.edits
-    assert store.settings.to_dict() == before
+    await _assert_group_admin_refused(store, data)
 
 
 # --- the restart note (story 19) --------------------------------------------
@@ -346,7 +360,7 @@ async def test_every_stepper_button_fits_the_route_and_the_limit_at_its_edges(
             setattr(store.settings, field.key, value)
             upd = await _tap(store, f"{ADMIN_SETTINGS}:{page.key}")
             for _, data in _buttons(upd):
-                assert len(data.encode()) <= 64
+                assert len(data.encode()) <= TELEGRAM_CALLBACK_LIMIT
                 assert settings_admin.PATTERN.match(data)
 
 
@@ -572,10 +586,7 @@ async def test_a_stepper_tap_with_no_value_changes_nothing_and_redraws_the_page(
 async def test_a_stepper_save_that_fails_is_undone_and_the_admin_is_told(
         store, monkeypatch):
     store.settings.low_disk_gb = 50
-
-    def boom():
-        raise OSError("disk full")
-    monkeypatch.setattr(store, "save", boom)
+    _break_save(store, monkeypatch)
     upd = await _tap(store, f"{ALARMS}:low_disk_gb:60")
     assert store.settings.low_disk_gb == 50
     assert upd.callback_query.answers[-1] == (
@@ -650,27 +661,19 @@ async def test_the_tries_buttons_at_the_ends_offer_the_refused_step(store):
 @pytest.mark.parametrize("data", [
     f"{ALARMS}:low_disk_gb:60", f"{RETRIES}:auto_retry_tries:4"])
 async def test_a_user_cannot_tap_a_stepper_and_nothing_changes(store, data):
-    before = store.settings.to_dict()
-    upd = await _tap(store, data, user_id=42)
-    assert upd.callback_query.answers[-1] == ("Admin only.", True)
-    assert store.settings.to_dict() == before
+    await _assert_user_refused(store, data)
 
 
 @pytest.mark.parametrize("data", [
     f"{ALARMS}:low_disk_gb:60", f"{RETRIES}:auto_retry_tries:4"])
 async def test_the_admin_in_a_group_cannot_tap_a_stepper_and_nothing_changes(
         store, data):
-    before = store.settings.to_dict()
-    upd = make_update(callback_data=data, user_id=ADMIN)
-    upd.effective_chat.type = "supergroup"
-    await settings_card(upd, _ctx(store))
-    assert upd.callback_query.answers[-1] == ("DM me /admin", True)
-    assert store.settings.to_dict() == before
+    await _assert_group_admin_refused(store, data)
 
 
 # --- the range rule the panel and the card share ------------------------------
 
-def test_the_card_holds_each_stepper_to_the_limits_the_panel_uses():
+def test_each_stepper_field_carries_its_limits_from_the_shared_table():
     from settings import WHOLE_NUMBER_LIMITS
     steppers = {f.key: f for p in settings_admin.PAGES for f in p.fields
                 if f.kind == "stepper"}
@@ -711,16 +714,3 @@ def test_the_panel_checks_a_form_number_with_the_shared_range_rule(monkeypatch):
                               "auto_retry_tries", "Number of tries", 1, 5)
     assert got == ("seen", "9|Number of tries|1|5")
 
-
-async def test_a_stepper_with_a_big_step_offers_its_top_not_a_value_past_it(
-        store, monkeypatch):
-    page = Page("demo", "Demo", "•", "A note.", (
-        Field("low_disk_percent", "Percent", "stepper", min=0, max=100,
-              step=10, range_label="Low disk percent"),))
-    monkeypatch.setattr(settings_admin, "PAGES", (page,))
-    store.settings.low_disk_percent = 95
-    upd = await _tap(store, f"{ADMIN_SETTINGS}:demo")
-    assert ("➕ 10", f"{ADMIN_SETTINGS}:demo:low_disk_percent:100") \
-        in _buttons(upd)
-    assert ("➖ 10", f"{ADMIN_SETTINGS}:demo:low_disk_percent:85") \
-        in _buttons(upd)
