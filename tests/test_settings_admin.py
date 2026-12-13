@@ -1119,14 +1119,14 @@ async def test_an_age_below_one_is_refused_with_the_range_reason(
     assert store.settings.to_dict() == before
 
 
-async def test_the_ages_have_no_top_and_the_buttons_offer_the_next_step(store):
+async def test_the_auto_close_age_has_no_top_and_its_plus_button_offers_the_next_step(store):
     _ages(store, 3, 500)
     upd = await _tap(store, f"{TICKETS}:autoclose_days:501")
     assert store.settings.autoclose_days == 501
     assert ("➕ 1", f"{TICKETS}:autoclose_days:502") in _buttons(upd)
 
 
-async def test_an_age_save_that_fails_is_undone_and_the_admin_is_told(
+async def test_an_auto_close_age_save_that_fails_is_undone_and_the_admin_is_told(
         store, monkeypatch):
     _ages(store, 3, 7)
     _break_save(store, monkeypatch)
