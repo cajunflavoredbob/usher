@@ -290,8 +290,8 @@ async def _add_to_autofix_list(ctx: ContextTypes.DEFAULT_TYPE,
                                tg_id: int) -> None:
     """With "Add new Linked users to the Auto-fix list" on, put a new Link's
     Telegram ID on the Auto-fix list unless it is already there. A save that
-    fails is logged and the list put back, unless the Admin changed it
-    meanwhile; the Link itself stands."""
+    raises is logged. A save that raises or returns False puts the list back,
+    unless the Admin changed it meanwhile; the Link itself stands."""
     settings_store = ctx.bot_data["settings_store"]
     cfg = settings_store.settings
     if not cfg.autofix_add_new_linked or tg_id in cfg.allowed_autofix_telegram_ids:

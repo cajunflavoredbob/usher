@@ -1961,7 +1961,7 @@ def _form_autofix(c: _Ctx) -> str:
     <input type="checkbox" id="autofix-add-new-linked" name="autofix_add_new_linked"{v.checked("autofix_add_new_linked")}>
     Add new Linked users to the Auto-fix list
   </label>
-  <div class="note">When someone links their Plex account, Usher puts them on the Auto-fix list, and you can still untick anyone later. People who linked before are not added, and someone who unlinks and links again is added again. Allow all users is different: it lets everyone use Auto-fix with no one left out.</div>
+  <div class="note">When someone links their Plex account, Usher puts them on the Auto-fix list, and you can still untick anyone later. People who linked before it was turned on are not added, and someone who unlinks and links again is added again. Allow all users is different: it lets everyone use Auto-fix with no one left out.</div>
 
   <label>Per-user daily limit</label>
   <label class="inline-check" for="daily-unlimited">
