@@ -1,6 +1,7 @@
-"""The Admin Hub's Settings menu and its pages. The menu lists the
-Connections page and the panel's "What Usher does" pages in the panel's names
-and order, only the ones built here, with a link to the panel for keys and
+"""The Admin Hub's Settings menu and its pages. The menu lists a Connections
+page (for the panel's Connections group) and the panel's "What Usher does"
+pages, in the panel's names and order, only the ones built here, with a link
+to the panel for keys and
 connection setup, there only when the Usher admin page address is set. A page
 is a list of fields; this module draws a page's card and handles a tap on any
 of its fields, so a page is data, not handler code. A field can name the
