@@ -200,7 +200,8 @@ def _picker_tap(field: Field, raw: str, cfg,
     picker sets, None when it changes nothing (a name already on the list or
     not Linked, a name not on the list to remove, a page tap). The page is
     the one holding the tapped name when it is a Linked user, the one asked
-    for on a page tap, and page 0 for an add of an id that is not Linked."""
+    for on a page tap, and page 0 for an a or r tap of an id that is not
+    Linked, or a tap that is none of these."""
     current = list(getattr(cfg, field.key))
     linked = [tg for tg, _seerr, _name in users]
     verb, digits = raw[:1], raw[1:]
