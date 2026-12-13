@@ -92,7 +92,10 @@ def whole_number_in_range(raw, label: str, low: int,
         if value < low or (high is not None and value > high):
             raise ValueError
     except ValueError:
-        bound = f" from {low} to {high}" if high is not None else ""
+        if high is not None:
+            bound = f" from {low} to {high}"
+        else:
+            bound = f" of {low} or more" if low > 0 else ""
         return None, f"{label} must be a whole number{bound}."
     return value, ""
 
@@ -102,6 +105,7 @@ WHOLE_NUMBER_LIMITS = {
     "low_disk_percent": ("Low disk percent", 0, 100),
     "low_disk_gb": ("Low disk GB", 0, None),
     "auto_retry_tries": ("Number of tries", 1, 5),
+    "daily_autofix_limit": ("Per-user daily limit", 1, None),
 }
 
 

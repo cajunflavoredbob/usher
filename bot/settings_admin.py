@@ -32,13 +32,19 @@ logger = logging.getLogger("usher")
 # adst (the menu), adst:<page> (a page) or adst:<page>:<field>:<value> (a tap
 # on one of its fields, carrying the value the card offered: 1 or 0 for a
 # toggle, a whole number for a stepper, with a minus sign when the step goes
-# below zero).
+# below zero; for a users field a letter and a number: a<id> adds that Linked
+# user, r<id> removes it, p<n> shows page n).
 PATTERN = re.compile(
-    rf"^{ADMIN_SETTINGS}(:[a-z_0-9]+(:[a-z_0-9]+(:-?[0-9]+)?)?)?$")
+    rf"^{ADMIN_SETTINGS}(:[a-z_0-9]+(:[a-z_0-9]+(:(-?[0-9]+|[arp][0-9]+))?)?)?$")
 
 # The kinds of field a page can hold. A new kind adds its name here, its
-# button to _field_row and its change to _changed.
-KINDS = ("toggle", "stepper")
+# button to _field_row and its change to _changed (a users field's taps are
+# handled by settings_card and _picker_tap instead, as they need the Linked
+# users).
+KINDS = ("toggle", "stepper", "users")
+
+# Linked users on one page of a users field's picker.
+PICKER_PER_PAGE = 10
 
 # The panel's restart banner words (webui.py, Telegram bot page).
 RESTART_NOTE = "Saving restarts Usher."
@@ -115,9 +121,21 @@ RETRIES = Page(
     (Field("auto_retry_failed", "Retry failed Requests automatically"),
      stepper("auto_retry_tries", "Number of tries (1 to 5)", 1)))
 
+AUTOFIX = Page(
+    "autofix", "Auto-fix", "🛠",
+    "On a Video, Audio or Subtitles Ticket, Auto-fix deletes the file and "
+    "searches for a replacement. The Admin is always allowed and has no "
+    "limit. Unlimited keeps the daily number for later, and the Auto-fix "
+    "list is kept while Allow all users is on.",
+    (Field("autofix_allow_all", "Allow all users"),
+     Field("allowed_autofix_telegram_ids", "Auto-fix list", "users"),
+     stepper("daily_autofix_limit", "Per-user daily limit", 1),
+     Field("daily_autofix_unlimited", "Unlimited"),
+     Field("autofix_blocklist_on_repeat", "Auto-fix blocklists on a repeat")))
+
 # The panel's "What Usher does" pages that are built here, in the panel's
 # order. Later pages join this list.
-PAGES: tuple[Page, ...] = (MESSAGES, ALARMS, RETRIES)
+PAGES: tuple[Page, ...] = (MESSAGES, ALARMS, RETRIES, AUTOFIX)
 
 
 def _page(key: str) -> Optional[Page]:
@@ -154,6 +172,10 @@ def _field_row(page: Page, field: Field, cfg) -> list[InlineKeyboardButton]:
                     callback_data=_data(page.key, field.key,
                                         str(_target(field, current, d))))
                 for sign, d in (("➖", -1), ("➕", 1))]
+    if field.kind == "users":
+        return [InlineKeyboardButton(
+            f"👥 {field.label} ({len(getattr(cfg, field.key))})",
+            callback_data=_data(page.key, field.key, "p0"))]
     raise ValueError(field.kind)
 
 
@@ -170,6 +192,65 @@ def _changed(field: Field, raw: str) -> tuple[object, str]:
         return whole_number_in_range(raw, field.range_label, field.min,
                                      field.max)
     raise ValueError(field.kind)
+
+
+def _picker_tap(field: Field, raw: str, cfg,
+                users: list) -> tuple[Optional[list[int]], int]:
+    """(ids, page): the list a tap on a users field's picker sets (None when
+    it changes nothing: a name already on the list or not Linked, a name not
+    on the list to remove, a page tap) and the page to draw next, the one
+    holding the tapped name or the one asked for."""
+    current = list(getattr(cfg, field.key))
+    linked = [tg for tg, _seerr, _name in users]
+    verb, digits = raw[:1], raw[1:]
+    number = int(digits) if digits.isdigit() else 0
+    ids = None
+    if verb == "a" and number in linked and number not in current:
+        ids = current + [number]
+    elif verb == "r" and number in current:
+        ids = [i for i in current if i != number]
+    if verb in ("a", "r") and number in linked:
+        return ids, linked.index(number) // PICKER_PER_PAGE
+    return ids, number if verb == "p" else 0
+
+
+def render_picker(page: Page, field: Field, cfg, users: list,
+                  number: int) -> tuple[str, InlineKeyboardMarkup]:
+    """One page of Linked users by name, each a button that adds or removes
+    it from the field's list, with Prev/Next and a way back to the page."""
+    pages = max(1, -(-len(users) // PICKER_PER_PAGE))
+    number = min(max(number, 0), pages - 1)
+    chosen = set(getattr(cfg, field.key))
+    chunk = users[number * PICKER_PER_PAGE:(number + 1) * PICKER_PER_PAGE]
+    buttons = [InlineKeyboardButton(
+        f"{mark(tg in chosen)} {name or f'User {seerr_id}'}",
+        callback_data=_data(page.key, field.key,
+                            f"{'r' if tg in chosen else 'a'}{tg}"))
+        for tg, seerr_id, name in chunk]
+    rows = hub_rows(buttons)
+    nav = []
+    if number > 0:
+        nav.append(InlineKeyboardButton(
+            "◀️ Prev", callback_data=_data(page.key, field.key, f"p{number - 1}")))
+    if number < pages - 1:
+        nav.append(InlineKeyboardButton(
+            "Next ▶️", callback_data=_data(page.key, field.key, f"p{number + 1}")))
+    if nav:
+        rows.append(nav)
+    rows.append([InlineKeyboardButton(f"⬅️ {page.title}",
+                                      callback_data=_data(page.key))])
+    text = f"👥 <b>{field.label}</b>\n"
+    if not users:
+        text += "No one has linked their Plex account yet."
+    else:
+        text += "Tap a name to add or remove it."
+        if pages > 1:
+            text += f" (page {number + 1} of {pages})"
+    away = len(chosen.difference(tg for tg, _seerr, _name in users))
+    if away:
+        text += (f"\n{away} on the list are no longer Linked users and "
+                 "are kept.")
+    return text, InlineKeyboardMarkup(rows)
 
 
 def render_menu(cfg, link: bool = True) -> tuple[str, InlineKeyboardMarkup]:
@@ -208,7 +289,13 @@ async def settings_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     _, key, name, raw = (q.data.split(":") + ["", "", ""])[:4]
     page = _page(key)
     field = next((f for f in page.fields if f.key == name), None) if page else None
-    value, refusal = _changed(field, raw) if field else (None, "")
+    picker = None  # (users, page number) when the tap is on a users field
+    if field and field.kind == "users":
+        users = await ctx.bot_data["store"].list_linked_users()
+        value, number = _picker_tap(field, raw, store.settings, users)
+        picker, refusal = (users, number), ""
+    else:
+        value, refusal = _changed(field, raw) if field else (None, "")
     if refusal:
         await q.answer(refusal, show_alert=True)
         return
@@ -221,7 +308,12 @@ async def settings_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         # A late answer raises; the redraw must still go out.
         logger.debug("callback answer failed", exc_info=exc)
     cfg = store.settings  # read after the save, not before it
-    text, markup = render_page(page, cfg) if page else render_menu(cfg)
+    if picker:
+        text, markup = render_picker(page, field, cfg, *picker)
+    elif page:
+        text, markup = render_page(page, cfg)
+    else:
+        text, markup = render_menu(cfg)
     sent = await edit_or_send(q, text, parse_mode="HTML", reply_markup=markup)
     if sent is None and not page:
         # Telegram can reject the menu's link (a localhost address): draw

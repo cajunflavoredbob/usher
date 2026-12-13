@@ -3286,20 +3286,16 @@ async def autofix_post(request: web.Request) -> web.Response:
     s = store.settings
     unlimited = form.get("daily_autofix_unlimited") is not None
     limit_raw = (form.get("daily_autofix_limit") or "").strip()
-    try:
-        limit = int(limit_raw)
-        if limit < 1:
-            raise ValueError
-    except ValueError:
+    label, low, top = WHOLE_NUMBER_LIMITS["daily_autofix_limit"]
+    limit, err = whole_number_in_range(limit_raw, label, low, top)
+    if err:
         # When unlimited, the numeric box is readonly and just being retained;
         # a missing/odd value shouldn't block the save -- keep the prior limit
         # (or the default) so it's there if unlimited is turned back off.
         if unlimited:
             limit = s.daily_autofix_limit or DEFAULT_DAILY_AUTOFIX_LIMIT
         else:
-            return _topic_error(
-                request, "autofix",
-                "Per-user daily limit must be a positive integer.", form)
+            return _topic_error(request, "autofix", err, form)
     ids_raw = form.get("allowed_autofix_telegram_ids") or ""
     parsed_ids: list[int] = []
     for chunk in ids_raw.split(","):

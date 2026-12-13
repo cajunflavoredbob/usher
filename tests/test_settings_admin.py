@@ -4,6 +4,8 @@ settings the panel edits, and only the Admin in a DM gets any of it."""
 from __future__ import annotations
 
 import json
+import re
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -34,14 +36,17 @@ def store(tmp_path):
     return SettingsStore(tmp_path / "settings.json")
 
 
-def _ctx(store):
-    return make_ctx(admin_id=ADMIN,
-                    bot_data_overrides={"settings_store": store})
+def _ctx(store, users=()):
+    ctx = make_ctx(admin_id=ADMIN,
+                   bot_data_overrides={"settings_store": store})
+    ctx.bot_data["store"].list_linked_users = AsyncMock(
+        return_value=list(users))
+    return ctx
 
 
-async def _tap(store, data=ADMIN_SETTINGS, user_id=ADMIN):
+async def _tap(store, data=ADMIN_SETTINGS, user_id=ADMIN, users=()):
     upd = make_update(callback_data=data, user_id=user_id)
-    await settings_card(upd, _ctx(store))
+    await settings_card(upd, _ctx(store, users))
     return upd
 
 
@@ -106,6 +111,7 @@ async def test_the_menu_lists_the_built_pages_and_goes_back_to_admin(store):
         ("💬 Messages to Users", f"{ADMIN_SETTINGS}:messages"),
         ("🚨 Alarms", f"{ADMIN_SETTINGS}:alarms"),
         ("🔁 Failed requests", f"{ADMIN_SETTINGS}:retries"),
+        ("🛠 Auto-fix", f"{ADMIN_SETTINGS}:autofix"),
         ("⬅️ Admin", "hubo:admin")]
 
 
@@ -343,7 +349,7 @@ async def test_every_page_keeps_two_buttons_a_row_and_goes_back_to_settings(
 @pytest.mark.parametrize("page", settings_admin.PAGES, ids=lambda p: p.key)
 def test_every_field_is_a_setting_the_store_holds(store, page):
     for field in page.fields:
-        want = bool if field.kind == "toggle" else int
+        want = {"toggle": bool, "stepper": int, "users": list}[field.kind]
         assert type(getattr(store.settings, field.key)) is want
 
 
@@ -593,9 +599,9 @@ async def test_a_stepper_save_that_fails_is_undone_and_the_admin_is_told(
         "Couldn't save that. Try again.", True)
 
 
-def test_the_alarms_and_failed_requests_pages_come_after_messages():
+def test_the_alarms_failed_requests_and_auto_fix_pages_come_after_messages():
     assert [p.key for p in settings_admin.PAGES] == [
-        "messages", "alarms", "retries"]
+        "messages", "alarms", "retries", "autofix"]
 
 
 # --- the Failed requests page (story 6) -------------------------------------
@@ -701,6 +707,8 @@ def test_the_shared_range_rule_words_its_reason_with_or_without_a_top():
         "Thing must be a whole number from 1 to 5.")
     assert whole_number_in_range("-9", "Thing", 0, None)[1] == (
         "Thing must be a whole number.")
+    assert whole_number_in_range("0", "Thing", 1, None)[1] == (
+        "Thing must be a whole number of 1 or more.")
 
 
 def test_the_panel_checks_a_form_number_with_the_shared_range_rule(monkeypatch):
@@ -714,3 +722,289 @@ def test_the_panel_checks_a_form_number_with_the_shared_range_rule(monkeypatch):
                               "auto_retry_tries", "Number of tries", 1, 5)
     assert got == ("seen", "9|Number of tries|1|5")
 
+
+
+# --- the Auto-fix page (stories 7, 8, 9, 10) ---------------------------------
+
+AUTOFIX = f"{ADMIN_SETTINGS}:autofix"
+LIST = "allowed_autofix_telegram_ids"
+PICKER = f"{AUTOFIX}:{LIST}"
+LIMIT_REASON = "Per-user daily limit must be a whole number of 1 or more."
+
+
+def _names(upd):
+    """The picker's name buttons: each one's text."""
+    return [t for t, d in _buttons(upd) if re.search(r":[ar][0-9]+$", d)]
+
+
+def _linked(count, first=1000):
+    """`count` Linked users as the store lists them: (telegram id, seerr id,
+    name), named in order so their pages are easy to tell apart."""
+    return [(first + i, 50 + i, f"User {i:02d}") for i in range(count)]
+
+
+async def test_the_auto_fix_page_has_the_two_switches_the_list_the_limit_and_the_repeat_switch(
+        store):
+    store.settings.allowed_autofix_telegram_ids = [1000, 1001, 7]
+    store.settings.daily_autofix_limit = 4
+    upd = await _tap(store, AUTOFIX)
+    text = _text(upd)
+    assert text.startswith("🛠 <b>Auto-fix</b>")
+    assert "Per-user daily limit: 4" in text
+    assert _buttons(upd) == [
+        ("⬜ Allow all users", f"{AUTOFIX}:autofix_allow_all:1"),
+        ("👥 Auto-fix list (3)", f"{PICKER}:p0"),
+        ("➖ 1", f"{AUTOFIX}:daily_autofix_limit:3"),
+        ("➕ 1", f"{AUTOFIX}:daily_autofix_limit:5"),
+        ("⬜ Unlimited", f"{AUTOFIX}:daily_autofix_unlimited:1"),
+        ("⬜ Auto-fix blocklists on a repeat",
+         f"{AUTOFIX}:autofix_blocklist_on_repeat:1"),
+        ("⬅️ Settings", ADMIN_SETTINGS)]
+
+
+async def test_the_auto_fix_page_never_names_a_service_to_the_admin(store):
+    text = _text(await _tap(store, AUTOFIX))
+    for name in ("Seerr", "Radarr", "Sonarr"):
+        assert name not in text
+
+
+@pytest.mark.parametrize("field,start", [
+    ("autofix_allow_all", False), ("autofix_allow_all", True),
+    ("daily_autofix_unlimited", False), ("daily_autofix_unlimited", True),
+    ("autofix_blocklist_on_repeat", False),
+    ("autofix_blocklist_on_repeat", True)])
+async def test_an_auto_fix_switch_tap_flips_only_that_setting_and_saves_it(
+        store, field, start):
+    setattr(store.settings, field, start)
+    before = store.settings.to_dict()
+    upd = await _tap(store, f"{AUTOFIX}:{field}:{int(not start)}")
+    assert getattr(store.settings, field) is (not start)
+    assert _on_disk(store)[field] is (not start)
+    after = store.settings.to_dict()
+    assert {k for k in after if after[k] != before[k]} == {field}
+    mark = "✅" if not start else "⬜"
+    assert any(t.startswith(mark) and d.startswith(f"{AUTOFIX}:{field}:")
+               for t, d in _buttons(upd))
+
+
+async def test_everyone_can_auto_fix_keeps_the_list_and_turning_it_off_restores_it(
+        store):
+    store.settings.allowed_autofix_telegram_ids = [1000, 1001]
+    await _tap(store, f"{AUTOFIX}:autofix_allow_all:1")
+    await _tap(store, f"{AUTOFIX}:autofix_allow_all:0")
+    assert store.settings.allowed_autofix_telegram_ids == [1000, 1001]
+
+
+# the daily limit (story 9)
+
+@pytest.mark.parametrize("start,tap", [(3, 4), (3, 2), (2, 1), (1, 2)])
+async def test_a_daily_limit_tap_saves_the_stepped_value_and_redraws(
+        store, start, tap):
+    store.settings.daily_autofix_limit = start
+    upd = await _tap(store, f"{AUTOFIX}:daily_autofix_limit:{tap}")
+    assert store.settings.daily_autofix_limit == tap
+    assert _on_disk(store)["daily_autofix_limit"] == tap
+    assert f"Per-user daily limit: {tap}" in _text(upd)
+
+
+async def test_the_daily_limit_cannot_go_below_one_and_the_refusal_says_why(
+        store):
+    store.settings.daily_autofix_limit = 1
+    store.save()
+    assert ("➖ 1", f"{AUTOFIX}:daily_autofix_limit:0") in _buttons(
+        await _tap(store, AUTOFIX))
+    upd = await _tap(store, f"{AUTOFIX}:daily_autofix_limit:0")
+    assert upd.callback_query.answers[-1] == (LIMIT_REASON, True)
+    assert not upd.callback_query.edits
+    assert store.settings.daily_autofix_limit == 1
+    assert _on_disk(store)["daily_autofix_limit"] == 1
+
+
+async def test_the_daily_limit_has_no_top(store):
+    store.settings.daily_autofix_limit = 500
+    upd = await _tap(store, f"{AUTOFIX}:daily_autofix_limit:501")
+    assert store.settings.daily_autofix_limit == 501
+    assert ("➕ 1", f"{AUTOFIX}:daily_autofix_limit:502") in _buttons(upd)
+
+
+async def test_unlimited_keeps_the_daily_number_and_turning_it_off_shows_it_again(
+        store):
+    store.settings.daily_autofix_limit = 7
+    upd = await _tap(store, f"{AUTOFIX}:daily_autofix_unlimited:1")
+    assert store.settings.daily_autofix_unlimited is True
+    assert store.settings.daily_autofix_limit == 7
+    assert _on_disk(store)["daily_autofix_limit"] == 7
+    assert "Per-user daily limit: 7" in _text(upd)
+    upd = await _tap(store, f"{AUTOFIX}:daily_autofix_unlimited:0")
+    assert store.settings.daily_autofix_unlimited is False
+    assert store.settings.daily_autofix_limit == 7
+    assert "Per-user daily limit: 7" in _text(upd)
+
+
+# the list picker (story 8)
+
+async def test_the_picker_lists_linked_users_by_name_with_a_mark_for_those_on_the_list(
+        store):
+    store.settings.allowed_autofix_telegram_ids = [1001]
+    upd = await _tap(store, f"{PICKER}:p0", users=_linked(3))
+    assert _text(upd).startswith("👥 <b>Auto-fix list</b>")
+    assert upd.callback_query.edits[-1]["parse_mode"] == "HTML"
+    assert _buttons(upd) == [
+        ("⬜ User 00", f"{PICKER}:a1000"),
+        ("✅ User 01", f"{PICKER}:r1001"),
+        ("⬜ User 02", f"{PICKER}:a1002"),
+        ("⬅️ Auto-fix", AUTOFIX)]
+
+
+async def test_a_name_that_is_blank_shows_as_user_and_its_seerr_number(store):
+    upd = await _tap(store, f"{PICKER}:p0", users=[(1000, 77, "")])
+    assert ("⬜ User 77", f"{PICKER}:a1000") in _buttons(upd)
+
+
+async def test_the_picker_keeps_two_buttons_a_row(store):
+    upd = await _tap(store, f"{PICKER}:p0", users=_linked(10))
+    rows = _markup(upd).inline_keyboard
+    assert all(len(r) <= 2 for r in rows)
+    assert len([b for r in rows for b in r if b.callback_data.startswith(
+        f"{PICKER}:a")]) == 10
+
+
+async def test_the_picker_shows_ten_users_a_page_with_prev_and_next(store):
+    users = _linked(25)
+    first = await _tap(store, f"{PICKER}:p0", users=users)
+    assert _names(first) == [f"⬜ User {i:02d}" for i in range(10)]
+    assert "(page 1 of 3)" in _text(first)
+    assert ("Next ▶️", f"{PICKER}:p1") in _buttons(first)
+    assert not [t for t, _ in _buttons(first) if "Prev" in t]
+    middle = await _tap(store, f"{PICKER}:p1", users=users)
+    assert _names(middle) == [
+        f"⬜ User {i:02d}" for i in range(10, 20)]
+    assert ("◀️ Prev", f"{PICKER}:p0") in _buttons(middle)
+    assert ("Next ▶️", f"{PICKER}:p2") in _buttons(middle)
+    last = await _tap(store, f"{PICKER}:p2", users=users)
+    assert _names(last) == [
+        f"⬜ User {i:02d}" for i in range(20, 25)]
+    assert "(page 3 of 3)" in _text(last)
+    assert not [t for t, _ in _buttons(last) if "Next" in t]
+
+
+async def test_exactly_ten_users_is_one_page_with_no_prev_or_next(store):
+    upd = await _tap(store, f"{PICKER}:p0", users=_linked(10))
+    assert "page" not in _text(upd)
+    assert not [t for t, _ in _buttons(upd) if "Prev" in t or "Next" in t]
+
+
+async def test_a_page_past_the_end_shows_the_last_page(store):
+    upd = await _tap(store, f"{PICKER}:p9", users=_linked(25))
+    assert "(page 3 of 3)" in _text(upd)
+
+
+async def test_a_tap_on_a_name_adds_it_saves_and_stays_on_that_names_page(
+        store):
+    store.settings.allowed_autofix_telegram_ids = [7]
+    users = _linked(25)
+    upd = await _tap(store, f"{PICKER}:a1012", users=users)
+    assert store.settings.allowed_autofix_telegram_ids == [7, 1012]
+    assert _on_disk(store)[LIST] == [7, 1012]
+    assert "(page 2 of 3)" in _text(upd)
+    assert ("✅ User 12", f"{PICKER}:r1012") in _buttons(upd)
+
+
+async def test_a_tap_on_a_listed_name_removes_only_it_and_saves(store):
+    store.settings.allowed_autofix_telegram_ids = [1001, 1002, 1003]
+    before = store.settings.to_dict()
+    upd = await _tap(store, f"{PICKER}:r1002", users=_linked(5))
+    assert store.settings.allowed_autofix_telegram_ids == [1001, 1003]
+    assert _on_disk(store)[LIST] == [1001, 1003]
+    after = store.settings.to_dict()
+    assert {k for k in after if after[k] != before[k]} == {LIST}
+    assert ("⬜ User 02", f"{PICKER}:a1002") in _buttons(upd)
+
+
+async def test_adding_a_name_already_on_the_list_or_removing_one_that_is_not_changes_nothing(
+        store):
+    store.settings.allowed_autofix_telegram_ids = [1001]
+    for data in (f"{PICKER}:a1001", f"{PICKER}:r1002"):
+        upd = await _tap(store, data, users=_linked(5))
+        assert store.settings.allowed_autofix_telegram_ids == [1001]
+        assert upd.callback_query.edits
+    assert not (store.path.exists() and _on_disk(store).get(LIST))
+
+
+async def test_a_tap_on_someone_who_is_not_a_linked_user_adds_nothing(store):
+    upd = await _tap(store, f"{PICKER}:a555", users=_linked(25))
+    assert store.settings.allowed_autofix_telegram_ids == []
+    assert "(page 1 of 3)" in _text(upd)
+
+
+async def test_a_picker_tap_changes_only_the_list_and_never_everyone_can_auto_fix(
+        store):
+    before = store.settings.to_dict()
+    await _tap(store, f"{PICKER}:a1000", users=_linked(3))
+    after = store.settings.to_dict()
+    assert {k for k in after if after[k] != before[k]} == {LIST}
+    assert store.settings.autofix_allow_all is False
+
+
+async def test_the_picker_says_so_when_no_one_has_linked(store):
+    upd = await _tap(store, f"{PICKER}:p0")
+    assert "No one has linked their Plex account yet." in _text(upd)
+    assert _buttons(upd) == [("⬅️ Auto-fix", AUTOFIX)]
+
+
+async def test_the_picker_counts_listed_ids_that_are_not_linked_users_and_keeps_them(
+        store):
+    store.settings.allowed_autofix_telegram_ids = [7, 8, 1000]
+    upd = await _tap(store, f"{PICKER}:a1001", users=_linked(3))
+    assert "2 on the list are no longer Linked users and are kept." in _text(
+        upd)
+    assert store.settings.allowed_autofix_telegram_ids == [7, 8, 1000, 1001]
+    clean = await _tap(store, f"{PICKER}:p0", users=_linked(3))
+    assert "no longer" in _text(clean)
+    store.settings.allowed_autofix_telegram_ids = [1000]
+    assert "no longer" not in _text(
+        await _tap(store, f"{PICKER}:p0", users=_linked(3)))
+
+
+async def test_a_picker_save_that_fails_is_undone_and_the_admin_is_told(
+        store, monkeypatch):
+    _break_save(store, monkeypatch)
+    upd = await _tap(store, f"{PICKER}:a1000", users=_linked(3))
+    assert store.settings.allowed_autofix_telegram_ids == []
+    assert upd.callback_query.answers[-1] == (
+        "Couldn't save that. Try again.", True)
+    assert not upd.callback_query.edits
+
+
+async def test_a_picker_button_fits_telegrams_limit_with_a_long_telegram_id(
+        store):
+    big = 9_999_999_999_999
+    users = [(big, 1, "Big Id")]
+    for listed in ([], [big]):
+        store.settings.allowed_autofix_telegram_ids = listed
+        upd = await _tap(store, f"{PICKER}:p0", users=users)
+        for _, data in _buttons(upd):
+            assert len(data.encode()) <= TELEGRAM_CALLBACK_LIMIT
+            assert settings_admin.PATTERN.match(data)
+
+
+@pytest.mark.parametrize("data", [
+    f"{AUTOFIX}:daily_autofix_limit:4", f"{PICKER}:a1000", f"{PICKER}:p0",
+    f"{AUTOFIX}:autofix_allow_all:1"])
+async def test_a_user_cannot_tap_the_auto_fix_page_and_nothing_changes(
+        store, data):
+    await _assert_user_refused(store, data)
+
+
+@pytest.mark.parametrize("data", [
+    f"{AUTOFIX}:daily_autofix_limit:4", f"{PICKER}:a1000", f"{PICKER}:p0",
+    f"{AUTOFIX}:autofix_allow_all:1"])
+async def test_the_admin_in_a_group_cannot_tap_the_auto_fix_page_and_nothing_changes(
+        store, data):
+    await _assert_group_admin_refused(store, data)
+
+
+def test_the_daily_limit_is_in_the_shared_limits_table_from_one_with_no_top():
+    from settings import WHOLE_NUMBER_LIMITS
+    assert WHOLE_NUMBER_LIMITS["daily_autofix_limit"] == (
+        "Per-user daily limit", 1, None)

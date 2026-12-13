@@ -405,7 +405,7 @@ async def test_a_bad_autofix_save_keeps_the_typed_checkboxes_and_limit(client):
         "allowed_autofix_telegram_ids": "111,222"})
     html = await r.text()
     assert r.status == 400
-    assert "Per-user daily limit must be a positive integer." in html
+    assert "Per-user daily limit must be a whole number of 1 or more." in html
     assert 'name="daily_autofix_limit" value="abc"' in html
     assert re.search(r'name="autofix_blocklist_on_repeat"[^>]*checked', html)
     assert 'value="111,222"' in html

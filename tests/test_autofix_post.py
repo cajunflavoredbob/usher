@@ -99,6 +99,13 @@ async def test_invalid_limit_without_unlimited_is_400(client):
     assert client.store.settings.daily_autofix_unlimited is False
 
 
+async def test_a_limit_of_zero_without_unlimited_is_400_and_changes_nothing(client):
+    client.store.settings.daily_autofix_limit = 5
+    r = await _post(client, {"daily_autofix_limit": "0"})
+    assert r.status == 400
+    assert client.store.settings.daily_autofix_limit == 5
+
+
 async def test_blocklist_on_repeat_is_off_by_default_and_saves_when_checked(client):
     assert client.store.settings.autofix_blocklist_on_repeat is False
     r = await _post(client, {"autofix_blocklist_on_repeat": "on"})
