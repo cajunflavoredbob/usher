@@ -1049,8 +1049,9 @@ async def _tapped_share(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
 
 async def _find_tapped_share(update: Update, ctx: ContextTypes.DEFAULT_TYPE
                              ) -> Optional[PlexShare]:
-    """The Share the tap names; when there is none, ends the step and returns
-    None."""
+    """The Share the tap names. None when the tap's id is not a number, or
+    after ending the step when the Shares can't be listed or the Share is
+    gone."""
     q = update.callback_query
     try:
         share_id = int(q.data.split(":")[1])
