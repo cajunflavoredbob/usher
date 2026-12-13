@@ -79,3 +79,30 @@ async def test_a_failed_settings_save_leaves_the_list_as_it_was_and_the_link_sta
     assert cfg.settings.allowed_autofix_telegram_ids == [5]
     ctx.bot_data["store"].link_with_plex.assert_awaited_once()
     assert "Linked as" in ctx.bot.send_message.call_args_list[0].kwargs["text"]
+
+
+async def test_a_failed_save_keeps_a_person_the_admin_ticked_while_the_save_ran(cfg):
+    cfg.settings.autofix_add_new_linked = True
+    cfg.settings.allowed_autofix_telegram_ids = [5]
+
+    async def fail_after_the_admin_ticks_another_person():
+        cfg.settings.allowed_autofix_telegram_ids = [
+            *cfg.settings.allowed_autofix_telegram_ids, 99]
+        raise OSError("disk full")
+
+    cfg.save_async = fail_after_the_admin_ticks_another_person
+    ctx = _ctx(cfg)
+    await _link(ctx)
+    assert cfg.settings.allowed_autofix_telegram_ids == [5, 42, 99]
+    ctx.bot_data["store"].link_with_plex.assert_awaited_once()
+
+
+async def test_a_failed_read_of_the_existing_link_adds_nobody_and_the_link_still_completes(cfg):
+    cfg.settings.autofix_add_new_linked = True
+    cfg.settings.allowed_autofix_telegram_ids = [5]
+    ctx = _ctx(cfg)
+    ctx.bot_data["store"].get = AsyncMock(side_effect=OSError("db locked"))
+    await _link(ctx)
+    assert cfg.settings.allowed_autofix_telegram_ids == [5]
+    ctx.bot_data["store"].link_with_plex.assert_awaited_once()
+    assert "Linked as" in ctx.bot.send_message.call_args_list[0].kwargs["text"]

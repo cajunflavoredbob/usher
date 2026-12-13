@@ -290,20 +290,23 @@ async def _add_to_autofix_list(ctx: ContextTypes.DEFAULT_TYPE,
                                tg_id: int) -> None:
     """With "Add new Linked users to the Auto-fix list" on, put a new Link's
     Telegram ID on the Auto-fix list unless it is already there. A save that
-    fails is logged and put back; the Link itself stands."""
+    fails is logged and the list put back, unless the Admin changed it
+    meanwhile; the Link itself stands."""
     settings_store = ctx.bot_data["settings_store"]
     cfg = settings_store.settings
     if not cfg.autofix_add_new_linked or tg_id in cfg.allowed_autofix_telegram_ids:
         return
-    cfg.allowed_autofix_telegram_ids = [*cfg.allowed_autofix_telegram_ids, tg_id]
+    before = cfg.allowed_autofix_telegram_ids
+    mine = [*before, tg_id]
+    cfg.allowed_autofix_telegram_ids = mine
     try:
         saved = await settings_store.save_async()
     except Exception:
         logger.exception("Adding %s to the Auto-fix list: saving failed", tg_id)
         saved = None
-    if not saved:
-        cfg.allowed_autofix_telegram_ids = [
-            i for i in cfg.allowed_autofix_telegram_ids if i != tg_id]
+    if (not saved and cfg.allowed_autofix_telegram_ids is mine
+            and mine == [*before, tg_id]):
+        cfg.allowed_autofix_telegram_ids = before
 
 
 async def _finalize_link(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
@@ -349,7 +352,12 @@ async def _finalize_link(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         logger.warning("Linking %s without a Plex username: plex.tv user "
                        "lookup failed", tg_id)
     # Read before the write: only a Link that did not exist counts as new.
-    is_new_link = await store.get(tg_id) is None
+    try:
+        is_new_link = await store.get(tg_id) is None
+    except Exception:
+        logger.exception("Reading the Link of %s failed; adding nobody to "
+                         "the Auto-fix list", tg_id)
+        is_new_link = False
     await store.link_with_plex(
         telegram_id=tg_id,
         seerr_id=seerr_id,

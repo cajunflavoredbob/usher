@@ -767,7 +767,7 @@ def _linked(count, first=1000):
     return [(first + i, 50 + i, f"User {i:02d}") for i in range(count)]
 
 
-async def test_the_auto_fix_page_has_the_two_switches_the_list_the_limit_and_the_repeat_switch(
+async def test_the_auto_fix_page_has_the_three_switches_the_list_the_limit_and_the_repeat_switch(
         store):
     store.settings.allowed_autofix_telegram_ids = [1000, 1001, 7]
     store.settings.daily_autofix_limit = 4
