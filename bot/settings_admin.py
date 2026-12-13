@@ -279,6 +279,20 @@ def _ages_refusal(field: Field, value: int, cfg) -> str:
     return ""
 
 
+def list_after_tap(current: list[int], linked: list[int], verb: str,
+                   number: int) -> Optional[list[int]]:
+    """The users list after an add (a) or remove (r) of Telegram ID `number`:
+    a adds an ID that is a Linked user and not on the list, r takes off an ID
+    that is on the list. None when the tap changes nothing (any other verb, an
+    add of an ID already on the list or not Linked, a remove of an ID not on
+    the list). The picker and a Share card both use this rule."""
+    if verb == "a" and number in linked and number not in current:
+        return current + [number]
+    if verb == "r" and number in current:
+        return [i for i in current if i != number]
+    return None
+
+
 def _picker_tap(field: Field, raw: str, cfg,
                 users: list) -> tuple[Optional[list[int]], int]:
     """(ids to save, page to draw): ids is the list a tap on a users field's
@@ -293,12 +307,8 @@ def _picker_tap(field: Field, raw: str, cfg,
     linked = [tg for tg, _seerr, _name in users]
     verb, digits = raw[:1], raw[1:]
     number = int(digits) if digits.isdigit() else 0
-    ids = None
-    if verb == "a" and number in linked and number not in current:
-        ids = current + [number]
-    elif verb == "r" and number in current:
-        ids = [i for i in current if i != number]
-    elif verb == "c":
+    ids = list_after_tap(current, linked, verb, number)
+    if verb == "c":
         kept = [i for i in current if i in linked]
         ids = kept if len(kept) < len(current) else None
     if verb in ("a", "r") and number in linked:

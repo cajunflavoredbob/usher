@@ -18,6 +18,8 @@ from types import SimpleNamespace
 from typing import Any, Optional
 from unittest.mock import AsyncMock
 
+from telegram.error import BadRequest
+
 from seerr import Quota, QuotaBucket
 from sonarr import FixScope, SonarrEpisode, SonarrSeries
 from store import Link
@@ -75,6 +77,10 @@ def make_callback_query(data: str, *, user_id: int, chat_id: int = 100,
     markup_edits: list[Any] = []
 
     async def answer(text: str = "", show_alert: bool = False):
+        # Set query.one_answer_only to make a second answer fail as
+        # Telegram's does (BadRequest).
+        if query.one_answer_only and answers:
+            raise BadRequest("Query is already answered")
         answers.append((text, show_alert))
 
     msg = make_message(message_id=message_id, chat_id=chat_id)
@@ -86,10 +92,11 @@ def make_callback_query(data: str, *, user_id: int, chat_id: int = 100,
 
     async def edit_message_reply_markup(reply_markup=None, **kwargs):
         markup_edits.append(reply_markup)
-    return SimpleNamespace(
+    query = SimpleNamespace(
         data=data,
         from_user=SimpleNamespace(id=user_id),
         message=msg,
+        one_answer_only=False,
         answer=answer,
         edit_message_text=edit_message_text,
         edit_message_reply_markup=edit_message_reply_markup,
@@ -97,6 +104,7 @@ def make_callback_query(data: str, *, user_id: int, chat_id: int = 100,
         edits=edits,
         markup_edits=markup_edits,
     )
+    return query
 
 
 def make_update(*, text: Optional[str] = None, callback_data: Optional[str] = None,

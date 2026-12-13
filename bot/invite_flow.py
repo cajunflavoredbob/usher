@@ -27,7 +27,7 @@ import html
 import logging
 import time
 from datetime import tzinfo
-from typing import Awaitable, Callable, Optional
+from typing import Awaitable, Callable, NamedTuple, Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
@@ -88,7 +88,9 @@ from bot.shared import (
     submit_in_flight,
     timeout_is_live,
 )
-from bot.settings_admin import AUTOFIX_LIST, _picker_tap
+from telegram.error import TelegramError
+
+from bot.settings_admin import AUTOFIX_LIST, list_after_tap
 from bot.settings_save import mark, save_setting
 from bot.share_expiry import EXPIRY_DAYS, expires_at_text, expiry_date_text
 from const import INVITE_FLOW_TIMEOUT_S
@@ -732,13 +734,22 @@ def _expiry_labels(shares, expiries, zone: Optional[tzinfo] = None) -> dict:
             for s in shares if s.id in by_id}
 
 
+class _AutofixState(NamedTuple):
+    """A linked Share's Auto-fix state on its card: the Telegram ID the card
+    shows, whether it is on the Auto-fix list, and whether Allow all users is
+    on."""
+    telegram_id: int
+    on_list: bool
+    allow_all: bool
+
+
 def _share_view(share: PlexShare,
                 expires_at: Optional[str] = None,
                 zone: Optional[tzinfo] = None,
-                autofix: Optional[tuple[bool, bool]] = None
+                autofix: Optional[_AutofixState] = None
                 ) -> tuple[str, InlineKeyboardMarkup]:
-    """`autofix` is None when the person has no Link, else (on the Auto-fix
-    list, Allow all users is on)."""
+    """`autofix` is None when the person has no Link, else their Auto-fix
+    state."""
     lines = [f"👤 <b>{html.escape(_who(share))}</b>"]
     if share.email and share.username:
         lines.append(f"Plex username: {html.escape(share.username)}")
@@ -754,13 +765,14 @@ def _share_view(share: PlexShare,
     if autofix is None:
         lines.append("Auto-fix: they have not linked yet.")
     else:
-        on, everyone = autofix
+        on = autofix.on_list
         lines.append("Auto-fix: " + ("on" if on else "off"))
-        if everyone:
+        if autofix.allow_all:
             lines.append("Everyone can Auto-fix while Allow all users is on.")
         rows.append([InlineKeyboardButton(
             f"{mark(on)} Auto-fix",
-            callback_data=f"{SHARE_AUTOFIX}:{share.id}:{'r' if on else 'a'}")])
+            callback_data=(f"{SHARE_AUTOFIX}:{share.id}:{'r' if on else 'a'}"
+                           f":{autofix.telegram_id}"))])
     return "\n".join(lines), InlineKeyboardMarkup(rows + [
         [InlineKeyboardButton("⏳ Set expiry",
                               callback_data=f"{SHARE_EXPIRY}:{share.id}")],
@@ -1016,15 +1028,30 @@ async def share_matches(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                               zone_of(ctx.bot_data))))
 
 
-async def _tapped_share(update: Update,
-                        ctx: ContextTypes.DEFAULT_TYPE) -> Optional[PlexShare]:
+async def _tapped_share(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
+                        answer: bool = True) -> Optional[PlexShare]:
     """Gate, answer and look up the Share a shv:/shrm:/shex:<id> tap names.
     Ends the step itself (and returns None) when refused, failed or gone; a
-    gone Share is forgotten like any other (forget_gone_share)."""
+    gone Share is forgotten like any other (forget_gone_share). With `answer`
+    off, the tap is answered here only when no Share is returned, and the
+    caller answers it when one is (for a caller that may answer with an
+    alert)."""
     if await refuse_outside_admin_dm(update, ctx):
         return None
     q = update.callback_query
-    await q.answer()
+    if answer:
+        await q.answer()
+    share = await _find_tapped_share(update, ctx)
+    if share is None and not answer:
+        await _answer_quietly(q)
+    return share
+
+
+async def _find_tapped_share(update: Update, ctx: ContextTypes.DEFAULT_TYPE
+                             ) -> Optional[PlexShare]:
+    """The Share the tap names; when there is none, ends the step and returns
+    None."""
+    q = update.callback_query
     try:
         share_id = int(q.data.split(":")[1])
     except (ValueError, IndexError):
@@ -1050,48 +1077,73 @@ async def share_view(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await _edit_recorded(update, ctx, *await _share_view_for(ctx, share))
 
 
+async def _link_of(store: UserStore, share: PlexShare):
+    """The Link whose Plex username is the Share's, or None (no username or
+    no match)."""
+    return (await store.find_by_plex_username(share.username)
+            if share.username else None)
+
+
 async def _share_view_for(ctx: ContextTypes.DEFAULT_TYPE, share: PlexShare
                           ) -> tuple[str, InlineKeyboardMarkup]:
     store: UserStore = ctx.bot_data["store"]
     row = await store.get_share_expiry(share.id)
-    link = (await store.find_by_plex_username(share.username)
-            if share.username else None)
+    link = await _link_of(store, share)
     cfg = ctx.bot_data["settings_store"].settings
     autofix = (None if link is None else
-               (link.telegram_id in cfg.allowed_autofix_telegram_ids,
-                cfg.autofix_allow_all))
+               _AutofixState(link.telegram_id,
+                             link.telegram_id in cfg.allowed_autofix_telegram_ids,
+                             cfg.autofix_allow_all))
     return _share_view(share, row.expires_at if row else None,
                        zone_of(ctx.bot_data), autofix)
 
 
 async def share_autofix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """A Share view's Auto-fix button (shaf:<id>:<a|r>): a adds the person's
-    Telegram ID to the Auto-fix list, r takes it off. The letter is the action
-    the card offered, so a tap on a card that has gone stale cannot flip the
-    list the other way. Ends on the Share's view."""
-    share = await _tapped_share(update, ctx)
+    """A Share view's Auto-fix button (shaf:<id>:<a|r>:<telegram id>): a adds
+    the Telegram ID the card showed to the Auto-fix list, r takes it off. The
+    letter is the action the card offered, so a tap on a card that has gone
+    stale cannot flip the list the other way, and the list changes only while
+    the Share's Link still has that Telegram ID. The Share's view is then
+    drawn again. A refused tap or a gone Share ends as _tapped_share says; a
+    failed save ends with only its alert."""
+    share = await _tapped_share(update, ctx, answer=False)
     if share is None:
         return
     q = update.callback_query
     store: UserStore = ctx.bot_data["store"]
     settings_store = ctx.bot_data["settings_store"]
-    link = (await store.find_by_plex_username(share.username)
-            if share.username else None)
-    verb = q.data.split(":")[2] if q.data.count(":") >= 2 else ""
-    if link is not None and verb in ("a", "r"):
-        ids, _page = _picker_tap(AUTOFIX_LIST, f"{verb}{link.telegram_id}",
-                                 settings_store.settings,
-                                 await store.list_linked_users())
+    link = await _link_of(store, share)
+    parts = q.data.split(":")
+    verb = parts[2] if len(parts) > 2 else ""
+    shown = parts[3] if len(parts) > 3 else ""
+    if (link is not None and verb in ("a", "r")
+            and shown == str(link.telegram_id)):
+        ids = list_after_tap(
+            list(settings_store.settings.allowed_autofix_telegram_ids),
+            [tg for tg, _seerr, _name in await store.list_linked_users()],
+            verb, link.telegram_id)
+        # The failed-save alert is this tap's one answer.
         if ids is not None and not await save_setting(
                 q, settings_store, AUTOFIX_LIST.key, ids, "Share card"):
             return
+    await _answer_quietly(q)
     await _edit_recorded(update, ctx, *await _share_view_for(ctx, share))
+
+
+async def _answer_quietly(q) -> None:
+    """Answer the tap, leaving it as it is when Telegram refuses (a late or a
+    second answer raises)."""
+    try:
+        await q.answer()
+    except TelegramError as exc:
+        logger.debug("callback answer failed", exc_info=exc)
 
 
 async def share_expiry(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """A Share view's Set expiry (shex:<id>) shows the choices; a choice
-    (shex:<id>:<days>) stores the Expiry, and 0 clears it. A choice ends on
-    the Share's view."""
+    (shex:<id>:<days>) stores the Expiry, and 0 clears it. A Share that is gone ends
+    as _tapped_share says. Otherwise a choice of 0 or one of EXPIRY_DAYS draws the Share's view again; any other choice
+    changes nothing and draws nothing."""
     share = await _tapped_share(update, ctx)
     if share is None:
         return

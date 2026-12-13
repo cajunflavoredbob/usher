@@ -10,6 +10,7 @@ import pytest
 
 from bot import callback_prefixes
 from bot.callback_prefixes import SHARE_AUTOFIX, SHARE_VIEW
+from bot.settings_save import SAVE_FAILED
 from bot.invite_flow import share_autofix, share_view
 from plex import PlexShare
 from settings import SettingsStore
@@ -60,9 +61,12 @@ async def _view(ctx):
     return upd
 
 
-async def _tap(ctx, action, user_id=ADMIN):
-    upd = make_update(callback_data=f"{SHARE_AUTOFIX}:{SHARE_ID}:{action}",
-                      user_id=user_id)
+async def _tap(ctx, action, user_id=ADMIN, shown=PERSON,
+               one_answer_only=False):
+    upd = make_update(
+        callback_data=f"{SHARE_AUTOFIX}:{SHARE_ID}:{action}:{shown}",
+        user_id=user_id)
+    upd.callback_query.one_answer_only = one_answer_only
     await share_autofix(upd, ctx)
     return upd
 
@@ -75,7 +79,7 @@ async def test_a_linked_person_not_on_the_list_shows_auto_fix_off_and_a_button_t
         store):
     upd = await _view(_ctx(store))
     assert "Auto-fix: off" in _text(upd)
-    assert ("⬜ Auto-fix", f"{SHARE_AUTOFIX}:{SHARE_ID}:a") in _buttons(upd)
+    assert ("⬜ Auto-fix", f"{SHARE_AUTOFIX}:{SHARE_ID}:a:{PERSON}") in _buttons(upd)
 
 
 async def test_a_linked_person_on_the_list_shows_auto_fix_on_and_a_button_to_remove_them(
@@ -83,7 +87,7 @@ async def test_a_linked_person_on_the_list_shows_auto_fix_on_and_a_button_to_rem
     store.settings.allowed_autofix_telegram_ids = [PERSON]
     upd = await _view(_ctx(store))
     assert "Auto-fix: on" in _text(upd)
-    assert ("✅ Auto-fix", f"{SHARE_AUTOFIX}:{SHARE_ID}:r") in _buttons(upd)
+    assert ("✅ Auto-fix", f"{SHARE_AUTOFIX}:{SHARE_ID}:r:{PERSON}") in _buttons(upd)
 
 
 async def test_a_share_with_no_link_says_not_linked_yet_and_has_no_auto_fix_button(
@@ -112,7 +116,7 @@ async def test_the_add_tap_puts_their_telegram_id_on_the_list_and_saves_it(
     assert store.settings.allowed_autofix_telegram_ids == [PERSON]
     assert _on_disk(store)[LIST] == [PERSON]
     assert "Auto-fix: on" in _text(upd)
-    assert ("✅ Auto-fix", f"{SHARE_AUTOFIX}:{SHARE_ID}:r") in _buttons(upd)
+    assert ("✅ Auto-fix", f"{SHARE_AUTOFIX}:{SHARE_ID}:r:{PERSON}") in _buttons(upd)
 
 
 async def test_the_remove_tap_takes_their_id_off_and_keeps_the_others(store):
@@ -159,12 +163,12 @@ async def test_with_allow_all_users_on_the_card_says_everyone_can_and_the_button
     ctx = _ctx(store)
     upd = await _view(ctx)
     assert "Everyone can Auto-fix" in _text(upd)
-    assert ("⬜ Auto-fix", f"{SHARE_AUTOFIX}:{SHARE_ID}:a") in _buttons(upd)
+    assert ("⬜ Auto-fix", f"{SHARE_AUTOFIX}:{SHARE_ID}:a:{PERSON}") in _buttons(upd)
     upd = await _tap(ctx, "a")
     assert store.settings.allowed_autofix_telegram_ids == [PERSON]
     assert store.settings.autofix_allow_all is True
     assert "Everyone can Auto-fix" in _text(upd)
-    assert ("✅ Auto-fix", f"{SHARE_AUTOFIX}:{SHARE_ID}:r") in _buttons(upd)
+    assert ("✅ Auto-fix", f"{SHARE_AUTOFIX}:{SHARE_ID}:r:{PERSON}") in _buttons(upd)
 
 
 async def test_the_auto_fix_button_refuses_anyone_but_the_admin(store):
@@ -188,8 +192,38 @@ async def test_a_failed_save_leaves_the_list_as_it_was(store, monkeypatch):
     assert upd.callback_query.answers[-1][1] is True
 
 
-def test_the_auto_fix_callback_fits_telegrams_limit_and_is_a_registered_prefix():
-    data = f"{SHARE_AUTOFIX}:{2**40}:a"
+async def test_a_failed_save_gives_the_admin_one_alert_when_a_second_answer_is_rejected(
+        store, monkeypatch):
+    monkeypatch.setattr(store, "save",
+                        lambda: (_ for _ in ()).throw(OSError("disk full")))
+    upd = await _tap(_ctx(store), "a", one_answer_only=True)
+    assert upd.callback_query.answers == [(SAVE_FAILED, True)]
+    assert store.settings.allowed_autofix_telegram_ids == []
+
+
+async def test_a_good_tap_answers_the_query_once(store):
+    upd = await _tap(_ctx(store), "a", one_answer_only=True)
+    assert upd.callback_query.answers == [("", False)]
+    assert store.settings.allowed_autofix_telegram_ids == [PERSON]
+
+
+async def test_a_tap_whose_card_showed_another_telegram_id_changes_nothing_and_redraws(
+        store):
+    upd = await _tap(_ctx(store), "a", shown=PERSON + 1)
+    assert store.settings.allowed_autofix_telegram_ids == []
+    assert _on_disk(store).get(LIST) in (None, [])
+    assert ("⬜ Auto-fix", f"{SHARE_AUTOFIX}:{SHARE_ID}:a:{PERSON}") in _buttons(upd)
+
+
+async def test_a_tap_with_no_telegram_id_changes_nothing(store):
+    upd = make_update(callback_data=f"{SHARE_AUTOFIX}:{SHARE_ID}:a",
+                      user_id=ADMIN)
+    await share_autofix(upd, _ctx(store))
+    assert store.settings.allowed_autofix_telegram_ids == []
+
+
+def test_the_auto_fix_callback_fits_telegrams_limit_and_is_a_unique_callback_prefix():
+    data = f"{SHARE_AUTOFIX}:{2**40}:a:-{2**52}"
     assert len(data.encode()) <= 64
     assert SHARE_AUTOFIX == "shaf"
     values = [v for n, v in vars(callback_prefixes).items()
