@@ -17,6 +17,7 @@ import calendar
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 from dataclasses import asdict, dataclass, field
@@ -69,16 +70,14 @@ def _code_list(values) -> list[str]:
 
 
 def parse_id_list(values) -> list[int]:
-    """Coerce an iterable of Telegram-id-ish values to ints.
-    One parser for the two places the list is read in from outside
-    (settings.json load, env seed), so their semantics can't drift. The web
-    form uses webui `_posted_ints`. Tolerates a leading '-'."""
-    out: list[int] = []
-    for v in values:
-        v = str(v).strip()
-        if v.lstrip("-").isdigit():
-            out.append(int(v))
-    return out
+    """The ids in an iterable of id-like values, in order: each is read as
+    text, surrounding whitespace ignored, and kept only if it is ASCII digits
+    with an optional single leading '-'. Anything else (such as "--5" or a
+    non-ASCII digit) is left out, never an error. One parser for the places
+    the Auto-fix list is read in (settings.json load, env seed, and the web
+    form's webui `_posted_ints`), so their rules can't drift."""
+    return [int(s) for s in (str(v).strip() for v in values)
+            if re.fullmatch(r"-?[0-9]+", s)]
 
 
 def whole_number_in_range(raw, label: str, low: int,

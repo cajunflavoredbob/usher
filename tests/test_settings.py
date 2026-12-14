@@ -376,6 +376,18 @@ def test_env_prefers_new_usher_names(monkeypatch):
     assert s.usher_public_url == "http://new:8765"
 
 
+def test_settings_file_autofix_ids_leave_out_odd_digit_strings():
+    s = Settings.from_dict({"allowed_autofix_telegram_ids": [
+        "²", "--5", " 7 ", -42, "-9", "x", ""]})
+    assert s.allowed_autofix_telegram_ids == [7, -42, -9]
+
+
+def test_env_seed_autofix_ids_leave_out_odd_digit_strings(monkeypatch):
+    monkeypatch.setenv("ALLOWED_AUTOFIX_TELEGRAM_IDS", "², --5, 11, -100123, x")
+    s = SettingsStore._seed_from_env()
+    assert s.allowed_autofix_telegram_ids == [11, -100123]
+
+
 # --- public base URL ---
 
 

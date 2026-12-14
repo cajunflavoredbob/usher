@@ -103,6 +103,7 @@ from settings import (
     public_base_url,
     iterations_of,
     linked_user_label,
+    parse_id_list,
     ticket_ages_error,
     validate_bot_token,
     validate_public_url,
@@ -2138,11 +2139,10 @@ def _overview_page(s: Settings, *, csrf_token: str = "") -> str:
 
 
 def _posted_ints(form, name: str) -> list[int]:
-    """The ids posted under `name` (a MultiDict), in order: ASCII digits with
-    an optional leading '-', surrounding whitespace ignored. Anything else
-    is left out."""
-    return [int(x) for x in form.getall(name, [])
-            if re.fullmatch(r"-?[0-9]+", str(x).strip())]
+    """The ids posted under `name` (a MultiDict), in order, read by settings
+    `parse_id_list`: ASCII digits with an optional leading '-', surrounding
+    whitespace ignored. Anything else is left out."""
+    return parse_id_list(form.getall(name, []))
 
 
 def _topic_page(
