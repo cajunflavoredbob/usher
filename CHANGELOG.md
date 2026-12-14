@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.27.0] - 2026-12-13
+
+### Added
+
+- **Auto-fix list by name on the panel**: the panel's Auto-fix page lists Linked users by name, each with a tick that puts them on or off the Auto-fix list, in place of the box of Telegram IDs. A Linked user with no display name shows as `User` and their Seerr number. Only Linked users can be added. An ID on the list whose person is no longer a Linked user is shown as no longer Linked and stays until the Admin unticks it. With no Linked users the page says so and still saves. Unticking Allow all users keeps the list as it was.
+- **Remove no longer Linked in the bot**: the bot's Settings, Auto-fix picker has a button such as Remove 2 no longer Linked, shown only when the list holds IDs whose person is no longer a Linked user, that takes all of them off at once and keeps every Linked user.
+- **Auto-fix from a Share card**: in the bot, a person's Share card shows whether they can Auto-fix and a button to switch them on or off the list, when the Share's Plex username is on a Link. A Share with no Link says the person has not linked yet and shows no button. With Allow all users on, the card says everyone can Auto-fix and the button still edits the list.
+- **Add new Linked users to the Auto-fix list**: a new switch on the Auto-fix page in the panel and the bot, off by default. With it on, a person who completes a new Link is put on the Auto-fix list, and the Admin can still take any one person off later. It adds nobody who linked before it was turned on, a person who unlinks and links again is added again, and signing in again on a Link that already exists adds no one.
+
+### Fixed
+
+- **Odd Auto-fix IDs in settings**: a hand-edited Auto-fix list value such as `²` or `--5` in the settings file or the environment is now left out instead of stopping Usher from loading its settings.
+
 ## [0.26.0] - 2026-12-13
 
 ### Added
