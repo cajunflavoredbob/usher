@@ -86,7 +86,7 @@ async def test_ask_the_admin_named_only_for_a_user_who_can_use_auto_fix():
     assert "Ask the Admin" not in await _help(no_manager)
     text = await _help(_ctx(autofix=True))
     assert ("If a fix brings back the same file or does not help, you can "
-            "Ask the Admin to try a different release.") in text
+            "Ask the Admin.") in text
 
 
 async def test_a_store_error_skips_the_link_first_line(monkeypatch, caplog):

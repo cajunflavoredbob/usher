@@ -33,7 +33,7 @@ _TICKETS = (
     "going.{autofix}")
 _AUTOFIX_LINE = " On some problems you can fix it yourself with Auto-fix."
 _ASK_ADMIN_LINE = (" If a fix brings back the same file or does not help, "
-                   "you can Ask the Admin to try a different release.")
+                   "you can Ask the Admin.")
 _DIGEST_LINE = ("The Digest lists the new movies and shows added to the "
                 "server.")
 _COMING_SOON_LINE = ("Coming soon lists the titles others have asked for "
