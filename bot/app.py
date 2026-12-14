@@ -483,7 +483,7 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def _reply_guide(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
-                       prefix: str) -> None:
+                       greeting: str) -> None:
     user_id = update.effective_user.id
     in_group = in_group_chat(update)
     status = None
@@ -492,7 +492,7 @@ async def _reply_guide(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         # the startup DM note in _post_init).
         status = format_status(await _check_connections(ctx.application))
     text = await build_help(ctx, user_id, in_group=in_group, status=status)
-    await update.effective_message.reply_text(prefix + text, parse_mode="HTML")
+    await update.effective_message.reply_text(greeting + text, parse_mode="HTML")
 
 
 async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -887,7 +887,8 @@ async def _prune_autofix_history_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
 # by hand and silently goes stale when commands are added (0.15.0 shipped
 # /request with no menu entry).
 # Order: Admin (the Admin only), Requests, Issues (/tickets), Account, Help.
-# cmd_start lists the commands in the same order.
+# The /start and /help guide names Requests, Tickets and Account in that
+# order, then Admin last (the menu has Admin first).
 _BOT_COMMANDS = [
     ("request", "ask for a movie or show, your requests, trending, this week"),
     ("tickets", "report a problem or check on your tickets"),

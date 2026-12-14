@@ -1,5 +1,6 @@
-"""The command menu and the /start and /help list share one order: Admin
-(the Admin only), then Requests, Issues (/tickets), Account and Help."""
+"""The command menu lists Admin (the Admin only), then Requests, Tickets
+(/tickets), Account and Help; the /start and /help guide names Requests,
+Tickets and Account in that order, then Admin last."""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock
@@ -25,7 +26,7 @@ def _hub_order(text: str) -> list[str]:
     return [c for _, c in sorted(found)]
 
 
-async def test_start_names_the_hubs_in_menu_order(monkeypatch):
+async def test_start_names_requests_tickets_account_then_admin(monkeypatch):
     import bot.app as app_mod
     monkeypatch.setattr(app_mod, "_check_connections", AsyncMock(return_value={}))
     monkeypatch.setattr(app_mod, "format_status", lambda s: "ok")

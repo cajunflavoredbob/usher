@@ -43,13 +43,12 @@ async def test_linked_user_text_covers_each_hub_in_plain_words():
     for name in ("My requests", "Trending", "Coming this week"):
         assert name in text
     assert "Report a problem with a movie or show" in text
-    assert "Ask the Admin" in text
     assert "Your Plex link and Notifications" in text
     assert "Link your Plex account first" not in text
     assert "/admin" not in text
 
 
-async def test_subscribe_is_explained_with_the_glossary_rule():
+async def test_subscribe_is_explained_with_the_movie_once_show_each_episode_rule():
     text = await _help(_ctx())
     assert f"Tap Subscribe on a title to hear about it. {SUBSCRIBE}." in text
 
@@ -71,8 +70,34 @@ async def test_auto_fix_named_only_for_a_user_who_can_use_it():
     assert "Auto-fix" not in await _help(_ctx())
     assert "Auto-fix" in await _help(_ctx(autofix=True))
     assert "Auto-fix" in await _help(_ctx(allow_all=True))
-    # Ask the Admin stays for everyone.
-    assert "Ask the Admin" in await _help(_ctx())
+
+
+async def test_ask_the_admin_named_only_for_a_user_who_can_use_auto_fix():
+    # A User who can reach Auto-fix is the one offered Ask the Admin.
+    assert "Ask the Admin" in await _help(_ctx(autofix=True))
+    assert "Ask the Admin" in await _help(_ctx(allow_all=True))
+    # A User who cannot, the Admin, and a server with no download manager
+    # never see it.
+    assert "Ask the Admin" not in await _help(_ctx())
+    assert "Ask the Admin" not in await _help(_ctx(), ADMIN_ID, status="x")
+    no_manager = _ctx(autofix=True)
+    no_manager.bot_data["radarr"] = None
+    no_manager.bot_data["sonarr"] = None
+    assert "Ask the Admin" not in await _help(no_manager)
+    text = await _help(_ctx(autofix=True))
+    assert ("If a fix brings back the same file or does not help, you can "
+            "Ask the Admin to try a different release.") in text
+
+
+async def test_a_store_error_skips_the_link_first_line(monkeypatch, caplog):
+    import bot.help as help_mod
+    monkeypatch.setattr(help_mod, "is_linked",
+                        AsyncMock(side_effect=RuntimeError("store down")))
+    with caplog.at_level("WARNING", logger="usher"):
+        text = await _help(_ctx(linked=False))
+    assert "Link your Plex account first" not in text
+    assert "(/request)" in text and "(/account)" in text
+    assert any("Link" in r.getMessage() for r in caplog.records)
 
 
 async def test_subtitles_named_only_with_the_subtitle_service():
@@ -96,6 +121,9 @@ async def test_digest_and_coming_soon_each_get_a_line_only_when_on():
     assert "Coming soon lists" in soon and "Digest" not in soon
     both = await _help(_ctx(digest=True, coming_soon=True))
     assert "Subscriptions, the Digest, and Coming soon" in both
+    assert "Notifications (Subscriptions)" in off
+    assert "Notifications (Subscriptions and the Digest)" in digest
+    assert "Notifications (Subscriptions and Coming soon)" in soon
 
 
 async def test_digest_with_every_slot_off_is_not_named():
@@ -123,6 +151,8 @@ async def test_admin_dm_has_status_block_and_admin_paragraph():
 
 async def test_admin_downloads_named_only_with_the_downloader():
     ctx = _ctx()
+    ctx.bot_data["sabnzbd"] = None
+    assert "Downloads" not in await _help(ctx, ADMIN_ID, status="x")
     ctx.bot_data["sabnzbd"] = object()
     assert "Downloads" in await _help(ctx, ADMIN_ID, status="x")
 
@@ -141,7 +171,7 @@ async def test_a_user_never_gets_the_admin_paragraph_or_status():
 
 # --- /help and /start use the builder ------------------------------------------
 
-async def test_start_is_a_greeting_then_the_same_guide_as_help(monkeypatch):
+async def test_start_is_a_greeting_then_the_same_guide_as_help():
     import bot.app as app_mod
     ctx = _ctx()
     start = make_update(text="/start", user_id=USER_ID)
@@ -169,13 +199,15 @@ async def test_admin_start_in_a_dm_checks_connections_once(monkeypatch):
 
 # --- the command menu and the Admin Hub ----------------------------------------
 
-def test_menu_descriptions_match_the_hubs_and_stay_short():
+def test_menu_descriptions_for_request_account_help_and_admin_match_the_hubs_and_stay_short():
     from bot.app import _ADMIN_BOT_COMMANDS
     menu = dict(_ADMIN_BOT_COMMANDS)
     assert "link or unlink" not in menu["account"]
     assert "settings" in menu["account"]
     assert "status" not in menu["help"]
     assert "Digests" in menu["admin"] and "settings" in menu["admin"]
+    assert "Seerr" not in menu["request"]
+    assert "this week" in menu["request"] and "ask for" in menu["request"]
     for desc in menu.values():
         assert 0 < len(desc) < 256
 

@@ -23,6 +23,16 @@ from bot.hub import HubView, register_hub, send_hub
 ADMIN_HUB = "admin"
 
 
+def admin_button_sentence(bot_data) -> str:
+    """One sentence naming what the Admin Hub's buttons do, for the hub's own
+    text and the /help guide. Downloads shows only with the downloader."""
+    downloads = (" Downloads shows and controls the download queue."
+                 if bot_data.get("sabnzbd") else "")
+    return ("Invite someone to Plex, see and remove Shares, check Status "
+            "(with Now playing), send a Broadcast to every Linked user, set "
+            f"the Digests and change Settings.{downloads}")
+
+
 async def render_admin_hub(update, ctx) -> HubView:
     buttons = [
         InlineKeyboardButton("📨 Invite", callback_data=ADMIN_INVITE),
@@ -35,13 +45,8 @@ async def render_admin_hub(update, ctx) -> HubView:
     if ctx.bot_data.get("sabnzbd"):
         buttons.append(InlineKeyboardButton("⏯ Downloads",
                                             callback_data=DOWNLOADS_VIEW))
-    downloads = (" Downloads shows and controls the download queue."
-                 if ctx.bot_data.get("sabnzbd") else "")
     return HubView(
-        text=("🛠 <b>Admin</b>\nInvite someone to your Plex server, see and "
-              "remove Shares, check Status (with Now playing), send a "
-              "Broadcast to every Linked user, set the Digests or change "
-              f"Settings.{downloads}"),
+        text=f"🛠 <b>Admin</b>\n{admin_button_sentence(ctx.bot_data)}",
         buttons=buttons,
     )
 

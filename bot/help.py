@@ -12,9 +12,14 @@ connections, the Digest and Coming soon switches, Auto-fix eligibility,
 the downloader) and the viewer from the Link store, and returns HTML."""
 from __future__ import annotations
 
+import logging
+
+from bot.admin_hub import admin_button_sentence
 from bot.digest import is_linked
 from bot.notifications import (auto_subscribe_live, coming_soon_live,
                                digest_live, subscriptions_live)
+
+logger = logging.getLogger("usher")
 
 _REQUESTS = (
     "🎬 <b>Requests</b> (/request)\n"
@@ -25,8 +30,10 @@ _REQUESTS = (
 _TICKETS = (
     "🎫 <b>Tickets</b> (/tickets)\n"
     "Report a problem with a movie or show and check how your report is "
-    "going.{autofix} If a fix does not help, you can Ask the Admin to try a "
-    "different version.")
+    "going.{autofix}")
+_AUTOFIX_LINE = " On some problems you can fix it yourself with Auto-fix."
+_ASK_ADMIN_LINE = (" If a fix brings back the same file or does not help, "
+                   "you can Ask the Admin to try a different release.")
 _DIGEST_LINE = ("The Digest lists the new movies and shows added to the "
                 "server.")
 _COMING_SOON_LINE = ("Coming soon lists the titles others have asked for "
@@ -46,6 +53,13 @@ def can_autofix(bot_data, user_id: int) -> bool:
             or user_id in (bot_data.get("allowlist") or ()))
 
 
+def _join_names(parts: list[str]) -> str:
+    """"A", "A and B", "A, B, and C"."""
+    if len(parts) < 3:
+        return " and ".join(parts)
+    return ", ".join(parts[:-1]) + ", and " + parts[-1]
+
+
 def _account_paragraph(bot_data) -> str:
     parts = []
     if subscriptions_live(bot_data):
@@ -54,11 +68,9 @@ def _account_paragraph(bot_data) -> str:
         parts.append("the Digest")
     if coming_soon_live(bot_data):
         parts.append("Coming soon")
-    if len(parts) > 1:
-        parts[-1] = "and " + parts[-1]
     notif = "Notifications"
     if parts:
-        notif += f" ({', '.join(parts) if len(parts) > 2 else ' '.join(parts)})"
+        notif += f" ({_join_names(parts)})"
     text = f"👤 <b>Account</b> (/account)\nYour Plex link and {notif}."
     if bot_data.get("bazarr") is not None:
         text += " Subtitles sets the languages you want."
@@ -73,13 +85,9 @@ def _account_paragraph(bot_data) -> str:
 
 
 def _admin_paragraph(bot_data) -> str:
-    downloads = (" Downloads shows and controls the download queue."
-                 if bot_data.get("sabnzbd") else "")
     return (
         "🛠 <b>Admin</b> (/admin, in a DM)\n"
-        "Invite someone to Plex, see and remove Shares, check Status (with "
-        "Now playing), send a Broadcast to every Linked user, set the "
-        f"Digests and change Settings.{downloads}\n"
+        f"{admin_button_sentence(bot_data)}\n"
         "The other Hubs have more for you: Request for someone in Requests, "
         "the Fix menu on a Ticket, and Access asks, which arrive as a "
         "message with Approve and Ignore.")
@@ -101,12 +109,25 @@ async def build_help(ctx, user_id: int, *, in_group: bool = False,
             blocks.append("DM me /status for the connection status.")
         elif status is not None:
             blocks.append("<b>Connection status:</b>\n" + status)
-    elif not await is_linked(ctx, user_id):
-        blocks.append(_UNLINKED)
+    else:
+        try:
+            linked = await is_linked(ctx, user_id)
+        except Exception:
+            logger.warning("Help could not read the Link for user %s; "
+                           "skipping the link first line", user_id,
+                           exc_info=True)
+            linked = True
+        if not linked:
+            blocks.append(_UNLINKED)
     stats = (" My stats, on the Trending list, shows what you have watched."
              if bot_data.get("tautulli") is not None else "")
-    autofix = (" On some problems you can fix it yourself with Auto-fix."
-               if can_autofix(bot_data, user_id) else "")
+    autofix = ""
+    if can_autofix(bot_data, user_id):
+        autofix = _AUTOFIX_LINE
+        if not is_admin:
+            # Ask the Admin is offered only to a non-Admin who can use
+            # Auto-fix; a subtitle fix runs on the same gate.
+            autofix += _ASK_ADMIN_LINE
     blocks.append(_REQUESTS.format(stats=stats))
     blocks.append(_TICKETS.format(autofix=autofix))
     blocks.append(_account_paragraph(bot_data))

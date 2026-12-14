@@ -422,3 +422,11 @@ async def test_start_points_at_account_without_the_old_link_line():
     text = upd.effective_message.reply_calls[0]["text"]
     assert "(/account)" in text
     assert "link or unlink" not in text and "/link -" not in text
+
+
+async def test_account_hub_flags_an_undecryptable_link():
+    ctx = make_ctx(link=make_link(decrypt_failed=True))
+    upd = make_update(text="/account")
+    view = await link_flow.render_account(upd, ctx)
+    assert "can't be decrypted" in view.text
+    assert "Linked as" not in view.text
