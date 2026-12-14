@@ -73,9 +73,9 @@ def parse_id_list(values) -> list[int]:
     """The ids in an iterable of id-like values, in order: each is read as
     text, surrounding whitespace ignored, and kept only if it is ASCII digits
     with an optional single leading '-'. Anything else (such as "--5" or a
-    non-ASCII digit) is left out, never an error. One parser for the places
-    the Auto-fix list is read in (settings.json load, env seed, and the web
-    form's webui `_posted_ints`), so their rules can't drift."""
+    non-ASCII digit) is left out, never an error. One parser for the
+    Auto-fix list's settings.json load, its env seed, and the web form's
+    webui `_posted_ints`, so their rules can't drift."""
     return [int(s) for s in (str(v).strip() for v in values)
             if re.fullmatch(r"-?[0-9]+", s)]
 
