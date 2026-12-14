@@ -472,27 +472,16 @@ def test_typed_issue_still_registered():
     assert "issue" in commands
 
 
-NEW_TICKETS_LINE = "  /tickets - report a problem or check on your tickets"
-NEW_NOTE = ("(/link, /unlink, /issue, /requests, /trending and /subscriptions "
-            "still work when typed.)")
-
-
-async def test_start_lists_tickets_hub_and_typed_note():
+async def test_start_names_the_tickets_hub(monkeypatch):
     from unittest.mock import AsyncMock
     import bot.app as app_mod
-    app_mod_check = app_mod._check_connections
-    try:
-        app_mod._check_connections = AsyncMock(return_value={})
-        for uid in (USER_ID, ADMIN_ID):
-            ctx = make_ctx(admin_id=ADMIN_ID)
-            upd = make_update(text="/start", user_id=uid)
-            await app_mod.cmd_start(upd, ctx)
-            text = upd.effective_message.reply_calls[0]["text"]
-            assert NEW_TICKETS_LINE in text
-            assert NEW_NOTE in text
-            assert "/issue -" not in text
-    finally:
-        app_mod._check_connections = app_mod_check
+    monkeypatch.setattr(app_mod, "_check_connections", AsyncMock(return_value={}))
+    for uid in (USER_ID, ADMIN_ID):
+        upd = make_update(text="/start", user_id=uid)
+        await app_mod.cmd_start(upd, make_ctx(admin_id=ADMIN_ID))
+        text = upd.effective_message.reply_calls[0]["text"]
+        assert "Tickets</b> (/tickets)" in text
+        assert "/issue -" not in text
 
 
 # --- the relink prompt (revoked Plex token) ---------------------------------------

@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **/help is a guide to the bot**: /help gives one paragraph each for Requests, Tickets and Account, naming Subscribe, the Digest, Coming soon, Auto-fix, Ask the Admin, Notifications and Subtitles, and leaving out whatever this server has off, not connected, or that the User cannot use (the Digest and Coming soon only while on, Subtitles and My stats and Automatic subscriptions only with their connections, Auto-fix only for a User who may use it). A User who is not Linked is told to link in /account first. The Admin also gets a paragraph on the Admin Hub (Invite, Shares, Status with Now playing, Broadcast, Digests, Settings, and Downloads when it is set) and the Admin-only parts of the other Hubs, with the connection status in a DM and a /status pointer in a group. /start keeps its greeting and shows the same guide. The old typed-command lines are gone from the text, and every typed command still works. The command menu descriptions for /request, /account, /help and /admin now match the Hubs, and the Admin Hub's text names every button it shows.
+
 ## [0.27.0] - 2026-12-13
 
 ### Added

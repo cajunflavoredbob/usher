@@ -149,6 +149,7 @@ from bot.alarms import (ALARM_FIRST_DELAY_S, ALARM_INTERVAL_S, check_alarms,
                         status_section as alarms_section)
 from bot.access_asks import (access_ask_cancel, access_ask_ignore,
                             access_ask_send, access_ask_start)
+from bot.help import build_help
 from bot.hub import end_markup, hub_open_callback
 from bot.link_flow import (_link_conversation, account_unlink, cmd_account,
                            cmd_link_didnt_work, cmd_unlink)
@@ -297,11 +298,6 @@ del _handler
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
 logger = logging.getLogger("usher")
-
-# The /start help names the Notifications menu once, without listing its
-# entries, since the server hides the ones it has off.
-HELP_NOTIFICATIONS = "/account holds Notifications"
-
 
 # App setup
 
@@ -476,60 +472,31 @@ async def _check_connections(app: Application) -> dict[str, str]:
 
 
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    is_admin = update.effective_user.id == ctx.bot_data.get("admin_id")
-    admin_in_group = is_admin and in_group_chat(update)
+    """The greeting, then the same guide /help shows."""
+    user_id = update.effective_user.id
+    is_admin = user_id == ctx.bot_data.get("admin_id")
+    greeting = ("Hi! I take movie/TV requests and file tickets in Seerr."
+                if is_admin else
+                "Hi! I take movie/TV requests and file tickets on this Plex "
+                "server.")
+    await _reply_guide(update, ctx, greeting + "\n\n")
 
-    if not is_admin:
-        # Non-admins see ONLY greeting + commands. No connection diagnostics,
-        # no inline "DM me /link" directive (/account is listed below).
-        await update.effective_message.reply_text(
-            "Hi! I take movie/TV requests and file tickets about problems "
-            "on this Plex server.\n\n"
-            "*Commands*\n"
-            "  /request - new request, your requests, trending\n"
-            "  /tickets - report a problem or check on your tickets\n"
-            "  /account - link or unlink your Plex account\n"
-            "  /help - show this\n\n"
-            "(/link, /unlink, /issue, /requests, /trending and /subscriptions "
-            "still work when typed.)\n"
-            "(/mystats shows your watch stats when this server has them.)\n"
-            f"Requests also holds what's coming this week; {HELP_NOTIFICATIONS}.",
-            parse_mode="Markdown",
-        )
-        return
 
-    # Admin path: keeps the connection-status block + the /admin line. In a
-    # group the block stays out (anyone there could read it), with a pointer.
-    lines = ["Hi! I take movie/TV requests and file tickets in Seerr.", ""]
-    if admin_in_group:
-        lines += ["DM me /status for the connection status.", ""]
-    else:
-        summary = await _check_connections(ctx.application)
+async def _reply_guide(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
+                       prefix: str) -> None:
+    user_id = update.effective_user.id
+    in_group = in_group_chat(update)
+    status = None
+    if user_id == ctx.bot_data.get("admin_id") and not in_group:
         # HTML + escape: format_status interpolates upstream error text (see
         # the startup DM note in _post_init).
-        lines += ["<b>Connection status:</b>", format_status(summary), ""]
-    lines += [
-        "<b>Commands</b>",
-        "  /admin - invite someone, see and remove Shares, connection status",
-        "  /request - new request, your requests, trending",
-        "  /tickets - report a problem or check on your tickets",
-        "  /account - link or unlink your Plex account",
-        "  /help - show this",
-        "",
-        "(/link, /unlink, /issue, /requests, /trending and /subscriptions "
-        "still work when typed.)",
-        "(/invite, /uninvite and /status still work when typed.)",
-        "(/mystats shows your watch stats when Tautulli is linked.)",
-        f"Requests also holds what's coming this week; {HELP_NOTIFICATIONS}; "
-        "/admin also holds Now playing (via Status), Broadcast and Downloads.",
-    ]
-    await update.effective_message.reply_text(
-        "\n".join(lines), parse_mode="HTML"
-    )
+        status = format_status(await _check_connections(ctx.application))
+    text = await build_help(ctx, user_id, in_group=in_group, status=status)
+    await update.effective_message.reply_text(prefix + text, parse_mode="HTML")
 
 
 async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    await cmd_start(update, ctx)
+    await _reply_guide(update, ctx, "")
 
 
 async def cmd_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -922,13 +889,13 @@ async def _prune_autofix_history_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
 # Order: Admin (the Admin only), Requests, Issues (/tickets), Account, Help.
 # cmd_start lists the commands in the same order.
 _BOT_COMMANDS = [
-    ("request", "new request, your requests, trending"),
+    ("request", "ask for a movie or show, your requests, trending, this week"),
     ("tickets", "report a problem or check on your tickets"),
-    ("account", "your Plex link: link or unlink"),
-    ("help", "show commands and status"),
+    ("account", "your Plex link and your settings"),
+    ("help", "what the bot can do"),
 ]
 _ADMIN_BOT_COMMANDS = [
-    ("admin", "invite someone, Shares, connection status"),
+    ("admin", "invite, Shares, status, Broadcast, Digests, settings"),
 ] + _BOT_COMMANDS
 
 

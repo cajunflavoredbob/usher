@@ -303,8 +303,8 @@ def test_menu_drops_requests_trending_subscriptions():
         assert "request" in names
         for gone in ("requests", "trending", "subscriptions"):
             assert gone not in names
-    assert ("request", "new request, your requests, trending") \
-        in _BOT_COMMANDS
+    assert ("request", "ask for a movie or show, your requests, "
+            "trending, this week") in _BOT_COMMANDS
 
 
 def test_typed_list_commands_still_registered():
@@ -314,36 +314,18 @@ def test_typed_list_commands_still_registered():
     assert {"requests", "trending", "subscriptions"} <= registered
 
 
-NEW_START_LINE = "  /request - new request, your requests, trending"
-NEW_START_NOTE = ("(/link, /unlink, /issue, /requests, /trending and "
-                  "/subscriptions still work when typed.)")
-
-
-def _assert_start_text(text):
-    assert NEW_START_LINE in text
-    assert NEW_START_NOTE in text
-    for old in ("/requests -", "/trending -", "/subscriptions -",
-                "/request - request a movie or TV show"):
-        assert old not in text
-
-
-async def test_start_lists_request_hub_and_typed_note_for_user():
-    from bot.app import cmd_start
-    ctx = make_ctx(admin_id=ADMIN_ID)
-    upd = make_update(text="/start", user_id=USER_ID)
-    await cmd_start(upd, ctx)
-    _assert_start_text(upd.effective_message.reply_calls[0]["text"])
-
-
-async def test_start_lists_request_hub_and_typed_note_for_admin(monkeypatch):
+async def test_start_names_the_requests_hub_for_user_and_admin(monkeypatch):
     from unittest.mock import AsyncMock
     import bot.app as app_mod
     monkeypatch.setattr(app_mod, "_check_connections", AsyncMock(return_value={}))
     monkeypatch.setattr(app_mod, "format_status", lambda s: "ok")
-    ctx = make_ctx(admin_id=ADMIN_ID)
-    upd = make_update(text="/start", user_id=ADMIN_ID)
-    await app_mod.cmd_start(upd, ctx)
-    _assert_start_text(upd.effective_message.reply_calls[0]["text"])
+    for uid in (USER_ID, ADMIN_ID):
+        upd = make_update(text="/start", user_id=uid)
+        await app_mod.cmd_start(upd, make_ctx(admin_id=ADMIN_ID))
+        text = upd.effective_message.reply_calls[0]["text"]
+        assert "Requests</b> (/request)" in text
+        for old in ("/requests -", "/trending -", "/subscriptions -"):
+            assert old not in text
 
 
 # --- errors from the Hub carry Try again and back ------------------------------

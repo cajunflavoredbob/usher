@@ -35,9 +35,13 @@ async def render_admin_hub(update, ctx) -> HubView:
     if ctx.bot_data.get("sabnzbd"):
         buttons.append(InlineKeyboardButton("⏯ Downloads",
                                             callback_data=DOWNLOADS_VIEW))
+    downloads = (" Downloads shows and controls the download queue."
+                 if ctx.bot_data.get("sabnzbd") else "")
     return HubView(
         text=("🛠 <b>Admin</b>\nInvite someone to your Plex server, see and "
-              "remove Shares, check connections, or message every Linked user."),
+              "remove Shares, check Status (with Now playing), send a "
+              "Broadcast to every Linked user, set the Digests or change "
+              f"Settings.{downloads}"),
         buttons=buttons,
     )
 

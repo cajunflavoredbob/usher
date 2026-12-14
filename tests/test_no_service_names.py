@@ -54,8 +54,6 @@ ADMIN_ONLY = {
                    "no ticket/request DMs will arrive"): "the Admin's connection status",
     ("bot/app.py", "Hi! I take movie/TV requests and file tickets in Seerr."):
         "the Admin's /start; Users get their own greeting",
-    ("bot/app.py", "(/mystats shows your watch stats when Tautulli is linked.)"):
-        "the Admin's /start command list",
     # Health alarms DM the Admin only.
     ("bot/alarms.py", "Radarr"): "Admin health alarm label",
     ("bot/alarms.py", "Sonarr"): "Admin health alarm label",

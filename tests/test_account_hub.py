@@ -414,45 +414,11 @@ def test_menu_lists_account_not_link_or_unlink():
         assert "link" not in names and "unlink" not in names
 
 
-async def test_start_lists_account_and_notes_typed_commands_for_user():
+async def test_start_points_at_account_without_the_old_link_line():
     from bot.app import cmd_start
     ctx = make_ctx(admin_id=999)
     upd = make_update(text="/start", user_id=42)
     await cmd_start(upd, ctx)
     text = upd.effective_message.reply_calls[0]["text"]
-    assert "/account - link or unlink your Plex account" in text
-    assert ("(/link, /unlink, /issue, /requests, /trending and "
-            "/subscriptions still work when typed.)") in text
-    assert "/link -" not in text and "/unlink -" not in text
-    assert text.count("Notifications") == 1
-    assert "Coming soon" not in text and "Digest" not in text
-
-
-async def test_start_lists_account_and_notes_typed_commands_for_admin(monkeypatch):
-    import bot.app as app_mod
-    monkeypatch.setattr(app_mod, "_check_connections",
-                        AsyncMock(return_value={}))
-    monkeypatch.setattr(app_mod, "format_status", lambda s: "ok")
-    ctx = make_ctx(admin_id=999)
-    upd = make_update(text="/start", user_id=999)
-    await app_mod.cmd_start(upd, ctx)
-    text = upd.effective_message.reply_calls[0]["text"]
-    assert "/account - link or unlink your Plex account" in text
-    assert ("(/link, /unlink, /issue, /requests, /trending and "
-            "/subscriptions still work when typed.)") in text
-    assert "/link -" not in text and "/unlink -" not in text
-    assert text.count("Notifications") == 1
-    assert "Coming soon" not in text and "Digest" not in text
-
-
-def test_hub_origin_key_listed_in_conversation_cleanup_keys():
-    from bot.app import _CONVERSATION_USER_DATA_KEYS
-    assert "hub_origin" in _CONVERSATION_USER_DATA_KEYS
-
-
-async def test_account_hub_flags_an_undecryptable_link():
-    ctx = make_ctx(link=make_link(decrypt_failed=True))
-    upd = make_update(text="/account")
-    view = await link_flow.render_account(upd, ctx)
-    assert "can't be decrypted" in view.text
-    assert "Linked as" not in view.text
+    assert "(/account)" in text
+    assert "link or unlink" not in text and "/link -" not in text

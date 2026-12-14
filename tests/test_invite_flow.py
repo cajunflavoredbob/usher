@@ -701,17 +701,15 @@ def test_admin_menu_lists_admin_only():
     assert "admin" not in [c for c, _ in _BOT_COMMANDS]
 
 
-async def test_start_lists_admin_line_for_admin_only(monkeypatch):
+async def test_start_names_the_admin_hub_for_admin_only(monkeypatch):
     import bot.app as app_mod
     monkeypatch.setattr(app_mod, "_check_connections", AsyncMock(return_value={}))
     monkeypatch.setattr(app_mod, "format_status", lambda s: "ok")
-    line = "  /admin - invite someone, see and remove Shares, connection status"
-    note = "(/invite, /uninvite and /status still work when typed.)"
     ctx = make_ctx(admin_id=ADMIN_ID)
     upd = make_update(text="/start", user_id=ADMIN_ID)
     await app_mod.cmd_start(upd, ctx)
     text = upd.effective_message.reply_calls[0]["text"]
-    assert line in text and note in text
+    assert "(/admin, in a DM)" in text
     for old in ("/invite -", "/uninvite -", "/status -"):
         assert old not in text
     user = make_update(text="/start", user_id=USER_ID)
