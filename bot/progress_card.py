@@ -108,6 +108,77 @@ async def resolve_progress_line(ctx, progress, *, verb: str = "Downloading",
     return line
 
 
+# Highest percent each Fix's set line has shown, so the number never drops
+# while an episode has left the queue and its file is not yet seen.
+_set_floor: dict = {}
+
+
+def forget_set_floor(key) -> None:
+    _set_floor.pop(key, None)
+
+
+async def resolve_set_progress_line(ctx, progress, tracked: list, with_file: set,
+                                    *, key, verb: str = "Replacing") -> str:
+    """Progress line for a Fix over a set of episodes: every episode counts
+    equally, an episode with its file back is 100%, one in the queue is at
+    its download's percent (SABnzbd's when it knows the job, else the arr's
+    record), one not grabbed yet is 0%, and the sum is divided by the size
+    of the set. `progress` is the queue read for the set and may be None
+    (nothing queued); `tracked` holds only episodes the arr still knows.
+    The percent never drops below what this Fix (`key`) showed before."""
+    global _sab_down_until
+    statuses: dict = {}
+    sab = ctx.bot_data.get("sabnzbd")
+    now = time.monotonic()
+    if (sab is not None and progress is not None and progress.download_ids
+            and now >= _sab_down_until):
+        try:
+            statuses = await sab.get_items_status(progress.download_ids) or {}
+        except Exception:
+            logger.debug("SAB status lookup failed; skipping SAB for %.0fs",
+                         _SAB_SKIP_S, exc_info=True)
+            _sab_down_until = now + _SAB_SKIP_S
+
+    def record_percent(rec) -> float:
+        own, did = rec
+        status = statuses.get(did) if did else None
+        if status is not None:
+            if status[0] == "downloading":
+                return float(status[1])
+            if status[0] in ("postproc", "completed"):
+                return 100.0
+        return own
+
+    total = 0.0
+    done = 0
+    for episode_id in tracked:
+        if episode_id in with_file:
+            total += 100.0
+            done += 1
+            continue
+        recs = []
+        if progress is not None:
+            recs = (progress.episode_records.get(episode_id)
+                    or progress.loose_records)
+        total += max((record_percent(r) for r in recs), default=0.0)
+    # 100% is for a set whose every file is back.
+    percent = min(100 if done == len(tracked) else 99,
+                  max(int(round(total / len(tracked))), _set_floor.get(key, 0)))
+    _set_floor[key] = percent
+    line = f"⬇️ {verb} - {percent}%"
+    downloading = [s for s in statuses.values() if s[0] == "downloading"]
+    if downloading:
+        timeleft = (min(downloading, key=lambda s: s[1])[2] or "")
+        zero = "0:00:00"
+    else:
+        timeleft = (progress.timeleft or "") if progress is not None else ""
+        zero = "00:00:00"
+    timeleft = html.escape(timeleft.strip())
+    if timeleft and timeleft != zero:
+        line += f" · ~{timeleft} left"
+    return line + f" · {done} of {len(tracked)} episodes"
+
+
 # Both pollers call refresh_arr_downloads; without a shared throttle the
 # arrs would see up to 6 POSTs/min each. One refresh per arr per interval
 # is plenty -- the command runs async in the arr anyway, so its benefit

@@ -70,6 +70,12 @@ class QueueProgress:
     timeleft: str             # arr's "00:14:32" string from the largest record, "" unknown
     download_ids: list        # download-client ids (SABnzbd nzo ids) seen
     count: int                # queue records aggregated
+    # Per-record view for a Fix over a set of episodes: episode id -> a
+    # (percent, download id) pair for each record naming it, and the same
+    # pairs for records that name no episode. Left empty by callers that
+    # only need the aggregate.
+    episode_records: dict = field(default_factory=dict)
+    loose_records: list = field(default_factory=list)
 
 
 def parse_queue_records(records: list) -> "QueueProgress | None":
@@ -80,6 +86,8 @@ def parse_queue_records(records: list) -> "QueueProgress | None":
     timeleft = ""
     biggest = -1.0
     count = 0
+    episode_records: dict = {}
+    loose_records: list = []
     for rec in records or []:
         if not isinstance(rec, dict):
             continue
@@ -97,11 +105,24 @@ def parse_queue_records(records: list) -> "QueueProgress | None":
         did = rec.get("downloadId")
         if isinstance(did, str) and did:
             download_ids.append(did)
+        own = (max(0.0, min(100.0, (size - sizeleft) / size * 100))
+               if size > 0 else 0.0)
+        entry = (own, did if isinstance(did, str) and did else None)
+        named = {rec.get("episodeId")}
+        named.update((e or {}).get("id") for e in rec.get("episodes") or []
+                     if isinstance(e, dict))
+        named = {i for i in named if isinstance(i, int)}
+        for episode_id in named:
+            episode_records.setdefault(episode_id, []).append(entry)
+        if not named:
+            loose_records.append(entry)
     if count == 0:
         return None
     percent = int(round((total - left) / total * 100)) if total > 0 else 0
     return QueueProgress(percent=max(0, min(100, percent)), timeleft=timeleft,
-                         download_ids=download_ids, count=count)
+                         download_ids=download_ids, count=count,
+                         episode_records=episode_records,
+                         loose_records=loose_records)
 
 
 def find_grab_for_import(records: list[dict]) -> Optional[dict]:

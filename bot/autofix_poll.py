@@ -31,8 +31,9 @@ from bot.ask_admin import (ask_admin_button, mark_failed_button,
 from bot.callback_prefixes import RESOLVE
 from bot.file_languages import language_gap
 from bot.plex_wait import plex_lists_new_files, read_plex_target
-from bot.progress_card import (maybe_bump_priority, refresh_arr_downloads,
-                               resolve_progress_line)
+from bot.progress_card import (forget_set_floor, maybe_bump_priority,
+                               refresh_arr_downloads, resolve_progress_line,
+                               resolve_set_progress_line)
 from bot.stuck_downloads import card_state
 from bot.title_languages import default_language
 from bot.shared import (ISSUE_TYPE_SUBTITLES, end_action, media_action_key,
@@ -483,8 +484,10 @@ async def _paint_progress(ctx: ContextTypes.DEFAULT_TYPE, store: UserStore,
     try:
         if final:
             line = final
+            forget_set_floor(fix.id)
         else:
             progress = None
+            set_line = None
             if fix.media_type == "movie" and fix.radarr_movie_id:
                 radarr = ctx.bot_data.get("radarr")
                 if radarr:
@@ -492,19 +495,39 @@ async def _paint_progress(ctx: ContextTypes.DEFAULT_TYPE, store: UserStore,
             elif fix.media_type == "tv" and fix.sonarr_series_id:
                 sonarr = ctx.bot_data.get("sonarr")
                 if sonarr:
+                    tracked = fix.tracked_episode_ids()
                     progress = await sonarr.get_queue_progress(
-                        fix.sonarr_series_id,
-                        fix.tracked_episode_ids() or None)
-            if progress is None:
+                        fix.sonarr_series_id, tracked or None)
+                    if len(tracked) > 1:
+                        # A Fix over many episodes: the percent covers the
+                        # whole set, not just what is still queued. A failed
+                        # file lookup raises to the handler below, which
+                        # leaves the card as it is.
+                        by_id = {e.id: e.has_file for e in
+                                 await sonarr.get_series_episodes(
+                                     fix.sonarr_series_id)}
+                        known = [i for i in tracked if i in by_id]
+                        with_file = {i for i in known if by_id[i]}
+                        if not known:
+                            return
+                        if progress is None and not with_file:
+                            set_line = "🔎 Searching for a replacement…"
+                        else:
+                            set_line = await resolve_set_progress_line(
+                                ctx, progress, known, with_file,
+                                key=fix.id)
+            if set_line is not None:
+                line = set_line
+            elif progress is None:
                 line = "🔎 Searching for a replacement…"
             else:
                 line = await resolve_progress_line(
                     ctx, progress, verb="Replacing",
                     fallback_line=fix.last_progress)
-                if not fix.bumped and progress.download_ids:
-                    if await maybe_bump_priority(ctx, progress.download_ids):
-                        await store.mark_autofix_bumped(fix.id)
-                        fix.bumped = 1
+            if progress is not None and not fix.bumped and progress.download_ids:
+                if await maybe_bump_priority(ctx, progress.download_ids):
+                    await store.mark_autofix_bumped(fix.id)
+                    fix.bumped = 1
         # A download the Admin has been told about as stuck replaces the
         # line, and the card gets a Ping the Admin button (not on a final
         # line, and not on the Admin's own Fix). When it clears, the normal
