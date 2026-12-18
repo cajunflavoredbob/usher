@@ -31,7 +31,7 @@ from bot.ask_admin import (ask_admin_button, mark_failed_button,
 from bot.callback_prefixes import RESOLVE
 from bot.file_languages import language_gap
 from bot.plex_wait import plex_lists_new_files, read_plex_target
-from bot.progress_card import (forget_set_floor, maybe_bump_priority,
+from bot.progress_card import (maybe_bump_priority, prune_set_floor,
                                refresh_arr_downloads, resolve_progress_line,
                                resolve_set_progress_line)
 from bot.stuck_downloads import card_state
@@ -55,6 +55,8 @@ async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Check on each pending auto-fix; notify when complete or timed out."""
     store: UserStore = ctx.bot_data["store"]
     pending = await store.list_pending_autofixes()
+    # A Fix that ended without a final paint leaves no floor behind.
+    prune_set_floor({f.id for f in pending})
     if not pending:
         return
     logger.debug("Polling %d pending auto-fixes", len(pending))
@@ -470,6 +472,31 @@ def _admin_what(repeat) -> str:
     return html.escape(what)
 
 
+# What _set_progress_line returns when the card should be left as it is.
+_LEAVE_CARD = ""
+
+
+async def _set_progress_line(sonarr, fix, tracked: list, progress, ctx):
+    """The Progress line for a Fix over several episodes, whose percent
+    covers the whole set, not just what is still queued; None for a Fix over
+    one episode or none. _LEAVE_CARD when Sonarr knows none of the tracked
+    episodes. A failed file lookup raises, which _paint_progress's handler
+    turns into leaving the card as it is."""
+    if len(tracked) <= 1:
+        return None
+    by_id = {e.id: e.has_file for e in
+             await sonarr.get_series_episodes(fix.sonarr_series_id)}
+    known = [i for i in tracked if i in by_id]
+    with_file = {i for i in known if by_id[i]}
+    if not known:
+        return _LEAVE_CARD
+    if progress is None and not with_file:
+        return "🔎 Searching for a replacement…"
+    return await resolve_set_progress_line(
+        ctx, progress, known, with_file, key=fix.id,
+        fallback_line=fix.last_progress)
+
+
 async def _paint_progress(ctx: ContextTypes.DEFAULT_TYPE, store: UserStore,
                           fix, final: str = "") -> None:
     """Paint a fix's Progress card (the /issue confirmation, or the new
@@ -484,7 +511,6 @@ async def _paint_progress(ctx: ContextTypes.DEFAULT_TYPE, store: UserStore,
     try:
         if final:
             line = final
-            forget_set_floor(fix.id)
         else:
             progress = None
             set_line = None
@@ -498,24 +524,10 @@ async def _paint_progress(ctx: ContextTypes.DEFAULT_TYPE, store: UserStore,
                     tracked = fix.tracked_episode_ids()
                     progress = await sonarr.get_queue_progress(
                         fix.sonarr_series_id, tracked or None)
-                    if len(tracked) > 1:
-                        # A Fix over many episodes: the percent covers the
-                        # whole set, not just what is still queued. A failed
-                        # file lookup raises to the handler below, which
-                        # leaves the card as it is.
-                        by_id = {e.id: e.has_file for e in
-                                 await sonarr.get_series_episodes(
-                                     fix.sonarr_series_id)}
-                        known = [i for i in tracked if i in by_id]
-                        with_file = {i for i in known if by_id[i]}
-                        if not known:
-                            return
-                        if progress is None and not with_file:
-                            set_line = "🔎 Searching for a replacement…"
-                        else:
-                            set_line = await resolve_set_progress_line(
-                                ctx, progress, known, with_file,
-                                key=fix.id)
+                    set_line = await _set_progress_line(
+                        sonarr, fix, tracked, progress, ctx)
+                    if set_line == _LEAVE_CARD:
+                        return
             if set_line is not None:
                 line = set_line
             elif progress is None:

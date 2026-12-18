@@ -72,8 +72,8 @@ class QueueProgress:
     count: int                # queue records aggregated
     # Per-record view for a Fix over a set of episodes: episode id -> a
     # (percent, download id) pair for each record naming it, and the same
-    # pairs for records that name no episode. Left empty by callers that
-    # only need the aggregate.
+    # pairs for records that name no episode. Empty by default when a
+    # QueueProgress is built by hand; parse_queue_records always fills them.
     episode_records: dict = field(default_factory=dict)
     loose_records: list = field(default_factory=list)
 

@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from bot import progress_card
-from bot.autofix_poll import _paint_progress
+from bot.autofix_poll import _paint_progress, poll_pending_autofixes
 from fix_result import parse_queue_records
 from store import PendingAutofix
 from tests._handler_harness import make_ctx
@@ -79,8 +79,9 @@ async def _paint(ctx, fix):
 
 
 async def test_most_episodes_imported_last_two_nearly_done_reads_the_whole_season():
-    """22 of 24 imported, the last two at 99% in the queue: the line reads
-    the season, not the two that are left (which read 99%)."""
+    """22 of 24 imported, the last two at 99% in the queue: the line counts
+    22 of 24 and holds the 99 cap; with 14 imported it reads the season's
+    percent, not the queue's."""
     ids = list(range(1, 25))
     ctx, fix = _setup([_rec(23, 10), _rec(24, 10)], set(range(1, 23)), ids)
     await _paint(ctx, fix)
@@ -155,7 +156,7 @@ async def test_percent_never_drops_as_episodes_import():
     assert seen == sorted(seen)
 
 
-# --- a season pack and singles ---------------------------------------------------------------
+# --- a season pack, singles and id-less records ---------------------------------------------------------------
 
 
 async def test_season_pack_one_download_over_many_episodes_paints_one_percent():
@@ -239,7 +240,7 @@ async def test_sab_not_configured_uses_the_arr_percent():
     assert _percent(_text(ctx)) == 50
 
 
-async def test_sab_error_uses_the_arr_percent_and_skips_sab_for_a_while():
+async def test_sab_error_uses_the_arr_percent_and_sets_the_sab_cooldown():
     sab = AsyncMock()
     sab.get_items_status.side_effect = RuntimeError("wedged")
     ctx, fix = _setup([_rec(1, 500), _rec(2, 500)], set(), [1, 2], sab=sab)
@@ -268,7 +269,7 @@ async def test_episodes_sonarr_no_longer_knows_leave_the_set():
     assert "1 of 1 episodes" in _text(ctx)
 
 
-# --- one member, movies: as before ------------------------------------------------------------
+# --- one member: as before ------------------------------------------------------------
 
 
 async def test_single_episode_set_keeps_todays_line_and_makes_no_file_lookup():
@@ -292,3 +293,137 @@ def test_parse_queue_records_keeps_each_records_percent_per_episode():
     assert p.episode_records == {1: [(75.0, "a")], 2: [(50.0, "b")],
                                  3: [(50.0, "b")]}
     assert p.loose_records == [(0.0, None)]
+
+
+# --- SABnzbd states when no job is downloading ----------------------------------------
+
+
+async def test_postprocessing_job_names_its_stage_where_the_time_left_goes():
+    ids = list(range(1, 25))
+    sab = _sab({"nzo_23": ("postproc", 100, "Extracting"),
+                "nzo_24": ("postproc", 100, "Extracting")})
+    ctx, fix = _setup([_rec(23, 900), _rec(24, 900)], set(range(1, 23)), ids,
+                      sab=sab)
+    await _paint(ctx, fix)
+    assert _text(ctx).endswith(
+        "⬇️ Replacing - 99% · Post-processing (Extracting)… · 22 of 24 episodes")
+
+
+async def test_postprocessing_without_a_known_stage_says_post_processing():
+    sab = _sab({"nzo_1": ("postproc", 100, "Queued")})
+    ctx, fix = _setup([_rec(1, 900)], {2}, [1, 2], sab=sab)
+    await _paint(ctx, fix)
+    assert "· Post-processing… · 1 of 2 episodes" in _text(ctx)
+    assert "📦" not in _text(ctx)
+
+
+async def test_completed_job_says_importing():
+    sab = _sab({"nzo_1": ("completed", 100, "")})
+    ctx, fix = _setup([_rec(1, 900)], {2}, [1, 2], sab=sab)
+    await _paint(ctx, fix)
+    assert "· Importing… · 1 of 2 episodes" in _text(ctx)
+    assert "📥" not in _text(ctx)
+
+
+async def test_postprocessing_wins_over_importing():
+    sab = _sab({"nzo_1": ("completed", 100, ""),
+                "nzo_2": ("postproc", 100, "Moving")})
+    ctx, fix = _setup([_rec(1, 900), _rec(2, 900)], set(), [1, 2], sab=sab)
+    await _paint(ctx, fix)
+    assert "Post-processing (Moving)…" in _text(ctx)
+    assert "Importing" not in _text(ctx)
+
+
+async def test_a_downloading_job_keeps_the_time_left_and_hides_the_state():
+    sab = _sab({"nzo_1": ("downloading", 40, "0:09:00"),
+                "nzo_2": ("postproc", 100, "Extracting")})
+    ctx, fix = _setup([_rec(1, 900), _rec(2, 900)], set(), [1, 2], sab=sab)
+    await _paint(ctx, fix)
+    assert "~0:09:00 left" in _text(ctx)
+    assert "Post-processing" not in _text(ctx)
+
+
+async def test_every_known_job_failed_says_the_download_failed():
+    sab = _sab({"nzo_1": ("failed", 100, ""), "nzo_2": ("failed", 100, "")})
+    ctx, fix = _setup([_rec(1, 500), _rec(2, 500)], set(), [1, 2], sab=sab)
+    await _paint(ctx, fix)
+    assert _text(ctx).endswith(
+        "⬇️ Replacing - 50% · Download failed: waiting for another release… "
+        "· 0 of 2 episodes")
+    assert "⚠️" not in _text(ctx)
+
+
+async def test_failed_wording_is_held_back_while_a_job_sab_does_not_know_downloads():
+    sab = _sab({"nzo_1": ("failed", 100, "")})
+    ctx, fix = _setup([_rec(1, 500), _rec(2, 500, did="nzo_other")], set(),
+                      [1, 2], sab=sab)
+    await _paint(ctx, fix)
+    assert "Download failed" not in _text(ctx)
+    assert "~00:05:00 left" in _text(ctx)
+
+
+async def test_failed_wording_is_held_back_for_a_record_with_no_download_id():
+    sab = _sab({"nzo_1": ("failed", 100, "")})
+    idless = {"episodeId": 2, "size": 1000, "sizeleft": 500, "timeleft": ""}
+    ctx, fix = _setup([_rec(1, 500), idless], set(), [1, 2], sab=sab)
+    await _paint(ctx, fix)
+    assert "Download failed" not in _text(ctx)
+
+
+# --- the floor survives a restart and does not leak -----------------------------------------
+
+
+async def test_floor_is_seeded_from_the_stored_set_line_after_a_restart():
+    ctx, fix = _setup([_rec(1, 900)], set(), [1, 2])      # would read 5%
+    fix.last_progress = "⬇️ Replacing - 60% · ~0:05:00 left · 1 of 2 episodes"
+    await _paint(ctx, fix)
+    assert _percent(_text(ctx)) == 60
+
+
+async def test_an_older_format_stored_line_does_not_seed_the_floor():
+    ctx, fix = _setup([_rec(1, 900)], set(), [1, 2])
+    fix.last_progress = "⬇️ Replacing - 98% · 2 files"
+    await _paint(ctx, fix)
+    assert _percent(_text(ctx)) == 5
+
+
+async def test_a_stored_line_without_a_percent_does_not_seed_the_floor():
+    ctx, fix = _setup([_rec(1, 900)], set(), [1, 2])
+    fix.last_progress = "📦 Post-processing… · 1 of 2 episodes"
+    await _paint(ctx, fix)
+    assert _percent(_text(ctx)) == 5
+
+
+async def test_an_existing_floor_entry_is_not_overridden_by_the_stored_line():
+    ctx, fix = _setup([_rec(1, 900)], set(), [1, 2])
+    progress_card._set_floor[fix.id] = 30
+    fix.last_progress = "⬇️ Replacing - 60% · 1 of 2 episodes"
+    await _paint(ctx, fix)
+    assert _percent(_text(ctx)) == 30
+
+
+def test_prune_keeps_only_the_given_fixes():
+    progress_card._set_floor.update({1: 40, 2: 70, 3: 10})
+    progress_card.prune_set_floor({1, 3})
+    assert progress_card._set_floor == {1: 40, 3: 10}
+
+
+async def _poll(pending):
+    ctx = make_ctx()
+    store = ctx.bot_data["store"]
+    store.list_pending_autofixes = AsyncMock(return_value=pending)
+    await poll_pending_autofixes(ctx)
+
+
+async def test_each_poll_drops_the_floor_of_a_fix_that_is_no_longer_pending():
+    progress_card._set_floor.update({1: 40, 2: 70})
+    fix = _fix([1, 2], message_id=None)
+    fix.is_complete = AsyncMock(return_value=(False, ""))  # type: ignore[method-assign]
+    await _poll([fix])
+    assert progress_card._set_floor == {1: 40}
+
+
+async def test_a_poll_with_nothing_pending_clears_every_floor():
+    progress_card._set_floor.update({1: 40, 2: 70})
+    await _poll([])
+    assert progress_card._set_floor == {}

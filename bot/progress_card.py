@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import html
 import logging
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -45,6 +46,49 @@ _sab_down_until = 0.0
 _PP_STAGES = {"Verifying", "Repairing", "Extracting", "Moving"}
 
 
+async def _sab_statuses(ctx, ids):
+    """One batched SABnzbd lookup of `ids`, behind the outage cooldown.
+    Returns the statuses ({} when SABnzbd is not configured, has no ids to
+    look up, or is cooling down) or None when the lookup just failed, which
+    also starts the cooldown."""
+    global _sab_down_until
+    sab = ctx.bot_data.get("sabnzbd")
+    now = time.monotonic()
+    if sab is None or not ids or now < _sab_down_until:
+        return {}
+    try:
+        return await sab.get_items_status(ids)
+    except Exception:
+        logger.debug("SAB status lookup failed; skipping SAB for %.0fs",
+                     _SAB_SKIP_S, exc_info=True)
+        _sab_down_until = now + _SAB_SKIP_S
+        return None
+
+
+def _timeleft_suffix(raw, zero: str) -> str:
+    """" · ~T left" for an arr or SABnzbd time left, or "" when it is empty
+    or `zero` (the zero value in that source's format)."""
+    timeleft = html.escape((raw or "").strip())
+    return f" · ~{timeleft} left" if timeleft and timeleft != zero else ""
+
+
+def _sab_state(known: list, *, failed_ok: bool = True):
+    """(emoji, words) for SABnzbd jobs none of which is downloading:
+    post-processing (with its stage) first, then importing, then a failed
+    download when every job failed and `failed_ok`. None when none applies."""
+    postproc = [s for s in known if s[0] == "postproc"]
+    if postproc:
+        stage = postproc[0][2]
+        if stage in _PP_STAGES:
+            return "📦", f"Post-processing ({html.escape(stage)})…"
+        return "📦", "Post-processing…"
+    if any(s[0] == "completed" for s in known):
+        return "📥", "Importing…"
+    if failed_ok and known and all(s[0] == "failed" for s in known):
+        return "⚠️", "Download failed: waiting for another release…"
+    return None
+
+
 async def resolve_progress_line(ctx, progress, *, verb: str = "Downloading",
                                 fallback_line: str = "") -> str:
     """Human progress line for a set of queue records. Prefers SABnzbd's
@@ -60,84 +104,68 @@ async def resolve_progress_line(ctx, progress, *, verb: str = "Downloading",
     flashing the arr's lagging numbers, and SAB is skipped for a cooldown;
     during the cooldown cards run on the arr's own (laggier but moving)
     numbers."""
-    global _sab_down_until
-    sab = ctx.bot_data.get("sabnzbd")
-    now = time.monotonic()
-    if sab is not None and progress.download_ids and now >= _sab_down_until:
-        try:
-            statuses = await sab.get_items_status(progress.download_ids)
-        except Exception:
-            logger.debug("SAB status lookup failed; skipping SAB for %.0fs",
-                         _SAB_SKIP_S, exc_info=True)
-            _sab_down_until = now + _SAB_SKIP_S
-            statuses = None
-        if statuses:
-            known = list(statuses.values())
-            downloading = [s for s in known if s[0] == "downloading"]
-            if downloading:
-                percent = round(sum(s[1] for s in downloading) / len(downloading))
-                slowest = min(downloading, key=lambda s: s[1])
-                line = f"⬇️ {verb} - {percent}%"
-                timeleft = html.escape((slowest[2] or "").strip())
-                if timeleft and timeleft != "0:00:00":
-                    line += f" · ~{timeleft} left"
-                if len(progress.download_ids) > 1:
-                    line += f" · {len(progress.download_ids)} files"
-                return line
-            postproc = [s for s in known if s[0] == "postproc"]
-            if postproc:
-                stage = postproc[0][2]
-                if stage in _PP_STAGES:
-                    return f"📦 Post-processing ({html.escape(stage)})…"
-                return "📦 Post-processing…"
-            if any(s[0] == "completed" for s in known):
-                return "📥 Importing…"
-            if known and all(s[0] == "failed" for s in known):
-                return "⚠️ Download failed: waiting for another release…"
-        elif statuses is None and fallback_line:
-            # Transient SAB error: keep the last painted line instead of
-            # flashing the arr's lagging percent backwards for one tick.
-            return fallback_line
+    statuses = await _sab_statuses(ctx, progress.download_ids)
+    if statuses:
+        known = list(statuses.values())
+        downloading = [s for s in known if s[0] == "downloading"]
+        if downloading:
+            percent = round(sum(s[1] for s in downloading) / len(downloading))
+            slowest = min(downloading, key=lambda s: s[1])
+            line = (f"⬇️ {verb} - {percent}%"
+                    + _timeleft_suffix(slowest[2], "0:00:00"))
+            if len(progress.download_ids) > 1:
+                line += f" · {len(progress.download_ids)} files"
+            return line
+        state = _sab_state(known)
+        if state:
+            return " ".join(state)
+    elif statuses is None and fallback_line:
+        # Transient SAB error: keep the last painted line instead of
+        # flashing the arr's lagging percent backwards for one tick.
+        return fallback_line
     # Fallback: the arr queue's own numbers.
-    line = f"⬇️ {verb} - {progress.percent}%"
-    timeleft = html.escape((progress.timeleft or "").strip())
-    if timeleft and timeleft != "00:00:00":
-        line += f" · ~{timeleft} left"
+    line = (f"⬇️ {verb} - {progress.percent}%"
+            + _timeleft_suffix(progress.timeleft, "00:00:00"))
     if progress.count > 1:
         line += f" · {progress.count} files"
     return line
 
 
-# Highest percent each Fix's set line has shown, so the number never drops
-# while an episode has left the queue and its file is not yet seen.
+# Highest percent this process has worked out for each Fix's set line, so
+# the number does not drop when an episode has left the queue and its file
+# is not yet seen. In memory only: after a restart it is seeded from the
+# Fix's stored line when that is a set line.
 _set_floor: dict = {}
 
+# A stored set line: a percent and "N of M episodes" (the older "N files"
+# lines carry no episode count and do not match).
+_SET_LINE = re.compile(r"- (\d+)%.* · \d+ of \d+ episodes")
 
-def forget_set_floor(key) -> None:
-    _set_floor.pop(key, None)
+
+def prune_set_floor(pending_ids) -> None:
+    """Drop the floor of every Fix not in `pending_ids`."""
+    for key in [k for k in _set_floor if k not in pending_ids]:
+        del _set_floor[key]
 
 
 async def resolve_set_progress_line(ctx, progress, tracked: list, with_file: set,
-                                    *, key, verb: str = "Replacing") -> str:
+                                    *, key, verb: str = "Replacing",
+                                    fallback_line: str = "") -> str:
     """Progress line for a Fix over a set of episodes: every episode counts
     equally, an episode with its file back is 100%, one in the queue is at
-    its download's percent (SABnzbd's when it knows the job, else the arr's
-    record), one not grabbed yet is 0%, and the sum is divided by the size
-    of the set. `progress` is the queue read for the set and may be None
-    (nothing queued); `tracked` holds only episodes the arr still knows.
-    The percent never drops below what this Fix (`key`) showed before."""
-    global _sab_down_until
-    statuses: dict = {}
-    sab = ctx.bot_data.get("sabnzbd")
-    now = time.monotonic()
-    if (sab is not None and progress is not None and progress.download_ids
-            and now >= _sab_down_until):
-        try:
-            statuses = await sab.get_items_status(progress.download_ids) or {}
-        except Exception:
-            logger.debug("SAB status lookup failed; skipping SAB for %.0fs",
-                         _SAB_SKIP_S, exc_info=True)
-            _sab_down_until = now + _SAB_SKIP_S
+    its download's percent (SABnzbd's percent while it reports the job
+    downloading, 100% once it is post-processing or done, else the arr
+    record's; the highest record counts), one not grabbed yet is 0%, and the
+    sum is divided by the size of the set. `progress` is the queue read for
+    the set and may be None (nothing queued); `tracked` holds only episodes
+    the arr still knows. The percent never drops below the highest one
+    worked out for this Fix (`key`) since the bot started, or the percent in
+    `fallback_line` (the Fix's stored line) when it is a set line and this
+    process has none yet. When no job SABnzbd knows is downloading, its
+    post-processing, importing or failed state replaces the time left; the
+    failed wording only when no other queued job is unknown to SABnzbd."""
+    statuses = (await _sab_statuses(
+        ctx, progress.download_ids if progress is not None else [])) or {}
 
     def record_percent(rec) -> float:
         own, did = rec
@@ -161,21 +189,29 @@ async def resolve_set_progress_line(ctx, progress, tracked: list, with_file: set
             recs = (progress.episode_records.get(episode_id)
                     or progress.loose_records)
         total += max((record_percent(r) for r in recs), default=0.0)
+    if key not in _set_floor:
+        seed = _SET_LINE.search(fallback_line)
+        _set_floor[key] = int(seed.group(1)) if seed else 0
     # 100% is for a set whose every file is back.
     percent = min(100 if done == len(tracked) else 99,
-                  max(int(round(total / len(tracked))), _set_floor.get(key, 0)))
+                  max(int(round(total / len(tracked))), _set_floor[key]))
     _set_floor[key] = percent
     line = f"⬇️ {verb} - {percent}%"
     downloading = [s for s in statuses.values() if s[0] == "downloading"]
     if downloading:
-        timeleft = (min(downloading, key=lambda s: s[1])[2] or "")
-        zero = "0:00:00"
+        slowest = min(downloading, key=lambda s: s[1])
+        line += _timeleft_suffix(slowest[2], "0:00:00")
     else:
-        timeleft = (progress.timeleft or "") if progress is not None else ""
-        zero = "00:00:00"
-    timeleft = html.escape(timeleft.strip())
-    if timeleft and timeleft != zero:
-        line += f" · ~{timeleft} left"
+        # A queued job SABnzbd does not report may still be downloading:
+        # the failed wording waits for it.
+        unknown = progress is not None and (
+            any(d not in statuses for d in progress.download_ids)
+            or progress.count > len(progress.download_ids))
+        state = _sab_state(list(statuses.values()), failed_ok=not unknown)
+        if state:
+            line += f" · {state[1]}"
+        elif progress is not None:
+            line += _timeleft_suffix(progress.timeleft, "00:00:00")
     return line + f" · {done} of {len(tracked)} episodes"
 
 
