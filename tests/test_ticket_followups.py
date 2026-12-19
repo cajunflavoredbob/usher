@@ -326,7 +326,7 @@ async def test_panel_refuses_bad_ages_with_a_message(client, delay, close):
     assert (s.followup_delay_days, s.autoclose_days) == (3, 7)
 
 
-# --- the reminder text (#154) ----------------------------------------------
+# --- the reminder text -----------------------------------------------------
 
 def test_the_reminder_text_defaults_and_round_trips():
     s = Settings()

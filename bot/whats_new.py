@@ -9,7 +9,7 @@ so a blocked Admin, a Telegram error or a missing CHANGELOG.md leaves it as it
 was and the next start tries again. The Users mark is the version Users were
 last sent up to, or skipped up to. A new install and a downgrade set both
 marks without a DM. A DM that finds no Users mark (an update from before this
-feature, or ticket 01's first run) settles it once as a baseline, and writes
+feature) settles it once as a baseline, and writes
 it before the DM goes out, so that a tap on the buttons can never be undone
 by a later baseline write, and two unanswered updates in a row lose nothing.
 

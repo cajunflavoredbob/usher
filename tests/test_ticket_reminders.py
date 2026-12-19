@@ -1,4 +1,4 @@
-"""Ticket reminders go to whoever owes the next reply (#154): the Admin when
+"""Ticket reminders go to whoever owes the next reply: the Admin when
 the Reporter, anyone else or no one commented last, the Reporter (a comment
 on the Ticket as the Admin, and a DM to a linked Reporter) when the Admin
 did. Driven with a controllable clock over a real store and a fake Seerr,

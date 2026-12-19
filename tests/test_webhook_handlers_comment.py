@@ -220,7 +220,7 @@ async def test_reporter_followup_admin_unlinked_nobody_notified():
     app.bot.send_message.assert_not_called()
 
 
-# --- the follow-up job's reminder comment is not announced (#154) ------------
+# --- the follow-up job's reminder comment is not announced -------------------
 
 REMINDER = "Any news on Movie?\nReply here."
 

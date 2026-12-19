@@ -59,7 +59,7 @@ A stranger's request, sent through the bot, for the Admin to Invite them. It com
 A plain-text message the Admin sends from the Admin Hub to every Linked user except themselves, under a "From the Admin" header. It is sent as a job that records each recipient as sent or failed, so a restart resumes it without repeats.
 
 **What's new**:
-The Admin's DM after an update, listing the headline of every Added, Changed and Fixed entry in CHANGELOG.md since the version the Admin last heard about. When those releases have a `### For users` section it adds "Users will get:" with that text and two buttons, Send to users and Don't send. Send to users runs the Broadcast job under a "🆕 What's new" header (as HTML, to the same Linked users except the Admin); Don't send makes sure Users never get those notes. Two saved versions track it: the one the Admin was told about and the one Users were last sent or skipped up to.
+The Admin's DM after an update, listing the headline of every Added, Changed and Fixed entry in CHANGELOG.md since the version the Admin last heard about. When those releases have a `### For users` section it adds "Users will get:" with that text and two buttons, Send to users and Don't send. Send to users runs the Broadcast job under a "🆕 What's new" header, as HTML, to the same Linked users except the Admin. Don't send makes sure Users never get those notes. Two saved versions track it: the one the Admin was told about and the one Users were last sent or skipped up to.
 
 ## Tickets
 
@@ -74,7 +74,7 @@ The kind of problem a Ticket describes: Video, Audio, Subtitles, or Other.
 The part of a show a Ticket covers: one episode, one season, or all seasons. The bot itself offers one episode or a whole season (Specials go to Seerr as season 0, which Seerr treats as all seasons) and has no all-seasons button; a whole-show Ticket is made in Seerr's own UI.
 
 **Reminder**:
-The message Usher sends about an open Ticket with no Auto-fix, once at the Follow-up delay and once at the Auto-close age (only one if the Ticket is already past both), to whoever owes the next reply. When the Reporter, anyone else or no one has commented last, or Usher can't tell, that is the Admin, by DM. When the Admin commented last, that is the Reporter: a comment on the Ticket made as the Admin, and a DM too when the Reporter is linked, both with the Reminder text the Admin sets on the panel's Tickets page. The text can hold `{title}`, and an empty text means the default. The Admin's own Tickets get none. A Ticket with an Auto-fix asks the Reporter whether it works now instead.
+The message Usher sends about an open Ticket with no Auto-fix, once at the Follow-up delay and once at the Auto-close age, to whoever owes the next reply. A Ticket already past both gets only one. When the Reporter, anyone else or no one has commented last, or Usher can't tell, that is the Admin, by DM. When the Admin commented last, that is the Reporter: a comment on the Ticket made as the Admin, and a DM too when the Reporter is linked, both with the Reminder text the Admin sets on the panel's Tickets page. The text can hold `{title}`, and an empty text means the default. The Admin's own Tickets get none. A Ticket with an Auto-fix asks the Reporter whether it works now instead.
 _Avoid_: nudge
 
 **Fix**:
