@@ -23,6 +23,7 @@ from fix_kinds import (KIND_MARK_FAILED, OUTCOME_COMPLETE, OUTCOME_FAILED,
 from fix_result import ReleaseFingerprint, compare_fingerprints
 from http_util import NotFoundAPIError, TransientAPIError
 from radarr import RadarrClient
+from seerr import ISSUE_STATUS_RESOLVED
 from sonarr import SonarrClient
 from store import UserStore
 
@@ -36,6 +37,7 @@ from bot.progress_card import (maybe_bump_priority, prune_set_floor,
                                resolve_set_progress_line)
 from bot.stuck_downloads import card_state
 from bot.title_languages import default_language
+from bot.webhook_handlers import admin_seerr_ids
 from bot.shared import (ISSUE_TYPE_SUBTITLES, end_action, media_action_key,
                         record_btn, try_begin_action)
 from bot.tickets import (enqueue_fix_completion, resolve_fix_context,
@@ -158,8 +160,7 @@ async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                         ctx, fix, extra, repeat=repeat,
                         refunded=refunded and _limit_enforced(ctx),
                         retrying=retrying)
-                    if repeat is None:
-                        await _ask_reporter_on_ticket(ctx, fix)
+                    await _ask_reporter_on_ticket(ctx, fix)
                 elif not waiting_on_plex:
                     await _paint_progress(ctx, store, fix)
             except NotFoundAPIError:
@@ -668,15 +669,15 @@ def _is_admin_fix(ctx, fix) -> bool:
 def _reporter_question(fix) -> str:
     """The comment that asks the Reporter whether the Ticket is resolved,
     naming what was replaced: a movie, one episode, the several episodes
-    that shared one file, a whole season with its episode count, or a
-    whole show with its episode count."""
+    that shared one file, or, for a whole season or whole show, the count of
+    episodes that were replaced (the ones whose file Usher deleted)."""
     count = len(fix.tracked_episode_ids())
-    episodes = "1 episode" if count == 1 else f"{count} episodes"
     if fix.sonarr_season is not None:
-        what = f"all {episodes} of {fix.label}"
+        what = (f"{count} episode{'' if count == 1 else 's'} "
+                f"of {fix.label}")
     elif count > 1:
-        what = f"{fix.label} and the {count - 1} other " + (
-            "episode" if count == 2 else "episodes") + " in the same file"
+        what = (f"{fix.label} and the {count - 1} other "
+                f"episode{'' if count == 2 else 's'} in the same file")
     else:
         what = fix.label
     return (f"Replaced {what}. Is it working now? Reply here if not, or "
@@ -686,21 +687,26 @@ def _reporter_question(fix) -> str:
 async def _ask_reporter_on_ticket(ctx: ContextTypes.DEFAULT_TYPE, fix) -> None:
     """After an Admin's Fix on someone else's Ticket completes, comment on
     the Ticket as the Admin (the API key's account) to ask the Reporter
-    whether it is resolved. Runs once, from the completion branch of the
-    poller, after the Admin's own DM. Skipped when the Reporter is the Admin
-    or cannot be told apart from the Admin. Never raises: a Seerr error is
-    logged and nothing else waits on it. Usher's comment webhook sees the
-    Admin as the commenter, so it DMs the Reporter and not the Admin."""
+    whether it is resolved. Runs from the completion branch of the poller,
+    after the Admin's own DM, also when the file looks like a Repeat. Skipped
+    when the Reporter is the Admin or cannot be told apart from the Admin,
+    and when the Ticket is already resolved. Never raises: a Seerr error is
+    logged, and the Admin's own DM has already gone. Usher's comment webhook
+    sees the Admin as the commenter, so, when the Reporter is Linked and
+    `tg_notify_issues` is on, it DMs the Reporter and not the Admin."""
     if not _is_admin_fix(ctx, fix):
         return
     try:
         seerr = ctx.bot_data["seerr"]
         issue = await seerr.get_issue(fix.ticket_id)
+        if issue.status == ISSUE_STATUS_RESOLVED:
+            logger.info("no comment on ticket #%d: already resolved",
+                        fix.ticket_id)
+            return
         reporter_id = getattr(issue, "created_by_id", None)
         admin_link = await ctx.bot_data["store"].get(
             ctx.bot_data["admin_id"])
-        from bot.webhook_handlers import _admin_seerr_ids
-        admin_ids = await _admin_seerr_ids(ctx.application, admin_link)
+        admin_ids = await admin_seerr_ids(ctx.application, admin_link)
         if not isinstance(reporter_id, int) or not admin_ids:
             logger.info("no comment on ticket #%d: can't tell the Reporter "
                         "from the Admin", fix.ticket_id)

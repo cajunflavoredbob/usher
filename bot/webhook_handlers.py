@@ -68,7 +68,7 @@ async def _issue_party_ids(
             commenter if isinstance(commenter, int) else None)
 
 
-async def _admin_seerr_ids(app: Application, admin_link) -> set[int]:
+async def admin_seerr_ids(app: Application, admin_link) -> set[int]:
     """Seerr user ids that count as the admin: the linked admin account and
     the account the admin API key acts as (used for key-attributed actions)."""
     ids: set[int] = set()
@@ -135,7 +135,7 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
     admin_link = await store.get(admin_id) if admin_id else None
     admin_plex = (admin_link.plex_username if admin_link else "") or ""
     if commenter_sid is not None:
-        commenter_is_admin = commenter_sid in await _admin_seerr_ids(app, admin_link)
+        commenter_is_admin = commenter_sid in await admin_seerr_ids(app, admin_link)
     else:
         commenter_is_admin = bool(
             commenter_username and admin_plex
@@ -361,7 +361,7 @@ async def handle_seerr_reported(app: Application, payload: dict) -> None:
     store: UserStore = app.bot_data["store"]
     admin_link = await store.get(admin_id)
     if reporter_sid is not None:
-        admin_filed = reporter_sid in await _admin_seerr_ids(app, admin_link)
+        admin_filed = reporter_sid in await admin_seerr_ids(app, admin_link)
     else:
         admin_filed = bool(
             admin_link and admin_link.plex_username and reporter_username
