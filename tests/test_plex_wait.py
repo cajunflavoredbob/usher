@@ -421,3 +421,283 @@ async def test_plex_part_sizes_are_read_from_the_media_part():
     item = _parse_item({"ratingKey": "1", "Media": [{"Part": [
         {"file": "/a/b.mkv", "size": 5}, {"file": "/a/c.mkv"}]}]}, None)
     assert item.parts == [("/a/b.mkv", 5), ("/a/c.mkv", None)]
+
+
+# --- a whole season or a whole show ---------------------------------------------
+
+SHOW_DIR = "/tv/Show (2020)"
+
+
+def _show(*, locations=(SHOW_DIR,)):
+    return PlexItem("100", "Show", "show", "2", [], locations=list(locations))
+
+
+def _ep(rk, idx, folder, name, size=10):
+    path = f"{folder}/{name}"
+    return PlexItem(rk, name, "episode", "2", [path], parts=[(path, size)],
+                    index=idx)
+
+
+def _tv_plex(seasons: dict, *, show=None):
+    """A Plex whose show lists `seasons` ({season number: [episodes]})."""
+    show = show or _show()
+    items = [PlexItem(f"10{n}", f"S{n}", "season", "2", [], index=n)
+             for n in seasons]
+    by_key = {f"10{n}": eps for n, eps in seasons.items()}
+    return SimpleNamespace(
+        get_item=AsyncMock(return_value=show), scan=AsyncMock(),
+        get_children=AsyncMock(side_effect=lambda k: items if k == "100"
+                               else by_key.get(k, [])))
+
+
+async def _read(plex, **kw):
+    kw.setdefault("episode", None)
+    return await read_plex_target(plex, rating_key="100", media_type="tv",
+                                  whole=True, **kw)
+
+
+async def test_a_whole_seasons_target_is_the_folder_all_its_files_share():
+    f1 = f"{SHOW_DIR}/Season 01"
+    plex = _tv_plex({1: [_ep("201", 1, f1, "a.mkv"), _ep("202", 2, f1, "b.mkv")],
+                     2: [_ep("203", 1, f"{SHOW_DIR}/Season 02", "c.mkv")]})
+    t = await _read(plex, season=1)
+    assert (t.wait, t.rating_key, t.section, t.folder) == (True, "100", "2", f1)
+
+
+async def test_a_whole_season_whose_files_sit_in_two_folders_scans_the_show_folder():
+    plex = _tv_plex({1: [_ep("201", 1, f"{SHOW_DIR}/Season 01", "a.mkv"),
+                         _ep("202", 2, f"{SHOW_DIR}/Season 01 extra", "b.mkv")]})
+    assert (await _read(plex, season=1)).folder == SHOW_DIR
+
+
+async def test_a_whole_season_plex_does_not_list_scans_the_show_folder():
+    plex = _tv_plex({2: [_ep("203", 1, f"{SHOW_DIR}/Season 02", "c.mkv")]})
+    assert (await _read(plex, season=1)).folder == SHOW_DIR
+
+
+async def test_a_whole_season_with_no_show_folder_to_fall_back_on_scans_the_section():
+    plex = _tv_plex({}, show=_show(locations=()))
+    t = await _read(plex, season=1)
+    assert (t.wait, t.section, t.folder) == (True, "2", "")
+
+
+async def test_a_whole_shows_target_is_the_folder_plex_names_for_the_show():
+    plex = _tv_plex({1: [_ep("201", 1, f"{SHOW_DIR}/Season 01", "a.mkv")],
+                     0: [_ep("202", 1, f"{SHOW_DIR}/Specials", "s.mkv")]})
+    for season in (0, None):
+        t = await _read(plex, season=season)
+        assert (t.wait, t.section, t.folder) == (True, "2", SHOW_DIR)
+
+
+async def test_a_whole_show_with_files_flat_in_its_folder_never_scans_the_library_root():
+    plex = _tv_plex({1: [_ep("201", 1, SHOW_DIR, "a.mkv")]})
+    assert (await _read(plex, season=None)).folder == SHOW_DIR
+
+
+async def test_a_whole_show_with_no_or_several_folders_scans_the_section():
+    for locations in ((), ("/tv/a/Show", "/tv2/Show")):
+        plex = _tv_plex({1: [_ep("201", 1, f"{SHOW_DIR}/Season 01", "a.mkv")]},
+                        show=_show(locations=locations))
+        t = await _read(plex, season=None)
+        assert (t.wait, t.section, t.folder) == (True, "2", "")
+
+
+async def test_a_whole_show_with_windows_paths_keeps_the_path_as_plex_gave_it():
+    win = r"D:\TV\Show (2020)"
+    plex = _tv_plex({}, show=_show(locations=(win,)))
+    assert (await _read(plex, season=None)).folder == win
+
+
+async def test_a_plex_error_while_reading_a_whole_scope_keeps_the_wait():
+    plex = _tv_plex({})
+    plex.get_children.side_effect = TransientAPIError("down")
+    t = await _read(plex, season=1)
+    assert (t.wait, t.section) == (True, "2")
+    plex.get_item.side_effect = TransientAPIError("down")
+    t = await _read(plex, season=None)
+    assert t.wait and t.section == "" and t.folder == ""
+
+
+async def test_a_whole_scope_fix_stores_the_plex_target_read_before_the_delete():
+    from bot import tickets as tickets_mod
+    from bot.callback_prefixes import TK_FIX_CONFIRM
+    from bot.tickets import tk_fix_confirm
+    from seerr import IssueListItem
+    from sonarr import FixScope, SonarrEpisode, SonarrSeries
+    order = []
+    f1 = f"{SHOW_DIR}/Season 01"
+    for season, folder in ((1, f1), (0, SHOW_DIR), (None, SHOW_DIR)):
+        order.clear()
+        ctx = make_ctx(admin_id=ADMIN)
+        ctx.bot_data["seerr"].get_issue.return_value = IssueListItem(
+            id=42, issue_type=1, status=1, created_at="2026-05-29T12:00:00Z",
+            tmdb_id=7, media_type="tv", problem_season=season,
+            problem_episode=None, created_by="someone")
+        ctx.bot_data["seerr"].get_issue.return_value.rating_key = "100"
+        ctx.bot_data["seerr"].get_tv_seasons.return_value = ([], 42)
+        ctx.bot_data["seerr"].get_media_title.return_value = ("Show", "2020")
+        plex = _tv_plex({1: [_ep("201", 1, f1, "a.mkv")]})
+        plex.get_item.side_effect = lambda k: order.append("read") or _show()
+        ctx.bot_data["plex_server"] = plex
+        scope = FixScope(series=SonarrSeries(id=8, title="Show"),
+                         season=season or None,
+                         episodes=[SonarrEpisode(101, 1, 1, "E", True, 900)])
+        sonarr = ctx.bot_data["sonarr"]
+        sonarr.read_scope.return_value = (scope, None)
+        sonarr.auto_fix_scope.side_effect = lambda *a: order.append("fix") or (
+            FixResult.success("done", ["delete", "search"], poll_info={
+                "series_id": 8, "episode_id": 101, "episode_ids": [101]}))
+        ctx.bot.send_message = AsyncMock(
+            return_value=SimpleNamespace(message_id=1))
+        ctx.bot_data["store"].add_pending_autofix = AsyncMock(return_value=41)
+        upd = make_update(callback_data=f"{TK_FIX_CONFIRM}:42:d:1",
+                          user_id=ADMIN)
+        await tk_fix_confirm(upd, ctx)
+        kwargs = ctx.bot_data["store"].add_pending_autofix.call_args.kwargs
+        assert (kwargs["plex_wait"], kwargs["plex_rating_key"],
+                kwargs["plex_section"], kwargs["plex_folder"]) == (
+            True, "100", "2", folder), season
+        assert order[0] == "read" and order[-1] == "fix", order
+
+
+async def test_a_whole_scope_fix_with_plex_down_still_runs_and_waits():
+    from bot.callback_prefixes import TK_FIX_CONFIRM
+    from bot.tickets import tk_fix_confirm
+    from seerr import IssueListItem
+    from sonarr import FixScope, SonarrEpisode, SonarrSeries
+    ctx = make_ctx(admin_id=ADMIN)
+    ctx.bot_data["seerr"].get_issue.return_value = IssueListItem(
+        id=42, issue_type=1, status=1, created_at="2026-05-29T12:00:00Z",
+        tmdb_id=7, media_type="tv", problem_season=1,
+        problem_episode=None, created_by="someone")
+    ctx.bot_data["seerr"].get_issue.return_value.rating_key = "100"
+    ctx.bot_data["seerr"].get_tv_seasons.return_value = ([], 42)
+    ctx.bot_data["seerr"].get_media_title.return_value = ("Show", "2020")
+    ctx.bot_data["plex_server"] = SimpleNamespace(
+        get_item=AsyncMock(side_effect=TransientAPIError("down")))
+    scope = FixScope(series=SonarrSeries(id=8, title="Show"), season=1,
+                     episodes=[SonarrEpisode(101, 1, 1, "E", True, 900)])
+    sonarr = ctx.bot_data["sonarr"]
+    sonarr.read_scope.return_value = (scope, None)
+    sonarr.auto_fix_scope.return_value = FixResult.success(
+        "done", ["delete", "search"],
+        poll_info={"series_id": 8, "episode_id": 101, "episode_ids": [101]})
+    ctx.bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=1))
+    ctx.bot_data["store"].add_pending_autofix = AsyncMock(return_value=41)
+    await tk_fix_confirm(make_update(callback_data=f"{TK_FIX_CONFIRM}:42:d:1",
+                                     user_id=ADMIN), ctx)
+    sonarr.auto_fix_scope.assert_awaited_once()
+    kwargs = ctx.bot_data["store"].add_pending_autofix.call_args.kwargs
+    assert (kwargs["plex_wait"], kwargs["plex_section"],
+            kwargs["plex_folder"]) == (True, "", "")
+
+
+async def _whole_row(store, *, ids, folder, season=None):
+    return await store.add_pending_autofix(
+        chat_id=1, user_id=ADMIN, media_type="tv", label="Show",
+        ticket_id=7, ticket_url="u", action_name="Redownload",
+        sonarr_series_id=8, sonarr_episode_id=ids[0],
+        expected_episode_ids=ids, sonarr_season=season or 0, message_id=300,
+        plex_wait=True, plex_rating_key="100", plex_section="2",
+        plex_folder=folder)
+
+
+def _whole_ctx(store, plex, files):
+    """`files`: {episode id: (season, file name, size)}; a Sonarr that has a
+    file for each."""
+    link = SimpleNamespace(telegram_id=ADMIN, seerr_id=1)
+    ctx = make_ctx(admin_id=ADMIN, link=link,
+                   bot_data_overrides={"store": store})
+    ctx.bot_data["plex_server"] = plex
+    ctx.bot_data["settings_store"].settings.daily_autofix_unlimited = True
+    store.get = AsyncMock(return_value=link)     # the Admin's own Link
+    seerr = ctx.bot_data["seerr"]
+    seerr.get_issue = AsyncMock(
+        return_value=SimpleNamespace(created_by_id=21, status=1))
+    seerr.get_admin_user_id = AsyncMock(return_value=None)
+    seerr.add_issue_comment = AsyncMock()
+    ctx.bot_data["sonarr"] = SimpleNamespace(
+        episode_has_file=AsyncMock(return_value=True),
+        episode_new_file=AsyncMock(side_effect=lambda i: (
+            files[i][0], (files[i][1], files[i][2]))),
+        get_queue_progress=AsyncMock(return_value=None),
+        get_series_episodes=AsyncMock(return_value=[]),
+        read_fingerprint=AsyncMock(side_effect=RuntimeError("n/a")))
+    ctx.bot.send_message = AsyncMock(return_value=make_message(message_id=900))
+    ctx.bot.edit_message_text = AsyncMock()
+    return ctx
+
+
+async def test_a_whole_show_scans_once_waits_for_every_season_and_then_asks_the_reporter(
+        fresh_store):
+    files = {101: (1, "a.mkv", 10), 102: (1, "b.mkv", 11),
+             201: (2, "c.mkv", 12), 202: (2, "d.mkv", 13)}
+    s1 = [_ep("11", 1, "/tv/S1", "a.mkv", 10)]
+    s2 = [_ep("21", 1, "/tv/S2", "c.mkv", 12),
+          _ep("22", 2, "/tv/S2", "d.mkv", 13)]
+    plex = _tv_plex({1: s1, 2: s2})
+    pid = await _whole_row(fresh_store, ids=[101, 102, 201, 202],
+                           folder=SHOW_DIR)
+    ctx = _whole_ctx(fresh_store, plex, files)
+    await poll_pending_autofixes(ctx)
+    plex.scan.assert_awaited_once_with("2", SHOW_DIR)
+    assert not await _status(fresh_store, pid)         # b.mkv not listed
+    assert "Downloaded, waiting for Plex to add it" in _edits(ctx)[-1]
+    ctx.bot_data["seerr"].add_issue_comment.assert_not_awaited()
+    s1.append(_ep("12", 2, "/tv/S1", "b.mkv", 11))
+    await poll_pending_autofixes(ctx)
+    assert await _status(fresh_store, pid)
+    plex.scan.assert_awaited_once()
+    ctx.bot_data["seerr"].add_issue_comment.assert_awaited_once()
+
+
+async def test_a_whole_season_with_one_file_for_two_episodes_completes_on_that_one_part(
+        fresh_store):
+    files = {101: (1, "pack.mkv", 50), 102: (1, "pack.mkv", 50)}
+    plex = _tv_plex({1: [_ep("11", 1, "/tv/S1", "pack.mkv", 50)]})
+    pid = await _whole_row(fresh_store, ids=[101, 102], folder="/tv/S1",
+                           season=1)
+    await poll_pending_autofixes(_whole_ctx(fresh_store, plex, files))
+    assert await _status(fresh_store, pid)
+
+
+async def test_a_partial_whole_scope_fix_waits_only_for_the_episodes_it_re_searched(
+        fresh_store):
+    files = {101: (1, "a.mkv", 10), 103: (1, "c.mkv", 12)}
+    plex = _tv_plex({1: [_ep("11", 1, "/tv/S1", "a.mkv", 10),
+                         _ep("12", 2, "/tv/S1", "keeps-old.mkv", 99),
+                         _ep("13", 3, "/tv/S1", "c.mkv", 12)]})
+    pid = await _whole_row(fresh_store, ids=[101, 103], folder="/tv/S1",
+                           season=1)
+    await poll_pending_autofixes(_whole_ctx(fresh_store, plex, files))
+    assert await _status(fresh_store, pid)
+
+
+async def test_a_whole_show_check_reads_the_season_list_once_not_once_per_season(
+        fresh_store):
+    files = {101: (1, "a.mkv", 10), 201: (2, "c.mkv", 12),
+             301: (3, "e.mkv", 14)}
+    plex = _tv_plex({1: [_ep("11", 1, "/tv/S1", "a.mkv", 10)],
+                     2: [_ep("21", 1, "/tv/S2", "c.mkv", 12)],
+                     3: [_ep("31", 1, "/tv/S3", "e.mkv", 14)]})
+    await _whole_row(fresh_store, ids=[101, 201, 301], folder=SHOW_DIR)
+    await poll_pending_autofixes(_whole_ctx(fresh_store, plex, files))
+    # One read of the season list plus one per season: 4, not 6.
+    assert plex.get_children.await_count == 4
+    assert plex.get_item.await_count == 0
+
+
+async def test_a_whole_scope_wait_that_runs_out_says_plex_has_not_added_it(
+        fresh_store):
+    files = {101: (1, "a.mkv", 10)}
+    plex = _tv_plex({1: []})
+    await _whole_row(fresh_store, ids=[101], folder="/tv/S1", season=1)
+    ctx = _whole_ctx(fresh_store, plex, files)
+    await poll_pending_autofixes(ctx)
+    import sqlite3
+    with sqlite3.connect(fresh_store.path) as c:
+        c.execute("UPDATE pending_autofixes SET timeout_at = '2000-01-01 00:00:00'")
+    await poll_pending_autofixes(ctx)
+    assert "Plex hasn't added it yet" in _edits(ctx)[-1]
+    assert any("Plex hasn't added it yet" in t for t in _texts(ctx))
+    ctx.bot_data["seerr"].add_issue_comment.assert_not_awaited()

@@ -199,3 +199,14 @@ async def test_a_non_json_answer_raises_a_clean_error():
     with pytest.raises(PermanentAPIError):
         await c.get_libraries()
     await c.close()
+
+
+async def test_get_item_lists_a_shows_own_folders():
+    body = {"MediaContainer": {"Metadata": [{
+        "ratingKey": "100", "type": "show", "title": "Show",
+        "librarySectionID": 2,
+        "Location": [{"id": 1, "path": "/tv/Show (2020)"}, {"id": 2}]}]}}
+    c = _client(lambda request: httpx.Response(200, json=body))
+    item = await c.get_item(100)
+    assert item.locations == ["/tv/Show (2020)"]
+    await c.close()

@@ -1302,13 +1302,12 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
         await card.show(f"⏳ {action_name} for #{ticket_id} - working...")
         await _restore_ticket_card(update, q, ctx, ticket_id, from_list, from_dm)
 
-        # Read before the Fix deletes anything, so the folder is known.
-        # A whole season or show doesn't wait for Plex: it is complete when
-        # the download system has the files.
-        plex_target = PlexTarget() if fix.whole else await read_plex_target(
+        # Read before the Fix deletes anything, so the folder is known. A
+        # whole season or show waits for Plex too: one scan of its folder.
+        plex_target = await read_plex_target(
             ctx.bot_data.get("plex_server"), rating_key=fix.rating_key,
             media_type=fix.media["type"], season=fix.season,
-            episode=fix.episode)
+            episode=fix.episode, whole=fix.whole)
         action: FixAction = "fix" if strategy == "redownload" else "mark_failed"
         result = await run_arr_action(
             fix.media, fix.season, fix.episode, radarr, sonarr, action=action,

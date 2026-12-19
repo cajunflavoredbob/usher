@@ -461,10 +461,23 @@ async def test_a_whole_scope_run_makes_one_progress_card_and_one_pending_row_exp
     store.set_autofix_message.assert_awaited_once()
 
 
-async def test_a_whole_scope_run_does_not_wait_for_plex():
+async def test_a_whole_scope_run_waits_for_plex_when_plex_is_connected():
     ctx = _ctx(season=1)
     ctx.bot_data["plex_server"] = SimpleNamespace(
-        get_item=AsyncMock(side_effect=AssertionError("Plex was read")))
+        get_item=AsyncMock(return_value=None))
+    ctx.bot_data["seerr"].get_issue.return_value.rating_key = "500"
+    ctx.bot_data["sonarr"].auto_fix_scope.return_value = FixResult.success(
+        "done", ["delete", "search"],
+        poll_info={"series_id": 8, "episode_id": 101, "episode_ids": [101]})
+    upd = make_update(callback_data=f"{TK_FIX_CONFIRM}:42:d:10", user_id=ADMIN)
+    await tk_fix_confirm(upd, ctx)
+    kwargs = ctx.bot_data["store"].add_pending_autofix.call_args.kwargs
+    assert (kwargs["plex_wait"], kwargs["plex_rating_key"]) == (True, "500")
+
+
+async def test_a_whole_scope_run_without_a_plex_connection_does_not_wait():
+    ctx = _ctx(season=1)
+    ctx.bot_data["plex_server"] = None
     ctx.bot_data["seerr"].get_issue.return_value.rating_key = "500"
     ctx.bot_data["sonarr"].auto_fix_scope.return_value = FixResult.success(
         "done", ["delete", "search"],

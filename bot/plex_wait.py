@@ -38,11 +38,17 @@ def _folder_of(files: list[str]) -> str:
 
 async def read_plex_target(plex, *, rating_key: Optional[str], media_type: str,
                            season: Optional[int],
-                           episode: Optional[int]) -> PlexTarget:
+                           episode: Optional[int],
+                           whole: bool = False) -> PlexTarget:
     """Where Plex keeps the title now (before the Fix deletes anything): its
-    Library section and the folder of its file (a movie's own file, an
-    episode's own file). With no Plex connection, or no rating key to look the title up by,
-    the target does not wait.
+    Library section and the folder to scan (a movie's own file folder, an
+    episode's own file folder). For a whole season (`whole`, with a season)
+    it is the folder all the season's files share, else the show's folder;
+    for a whole show (`whole`, no season) it is the show's own folder as Plex
+    names it, never a guess from a file's folder (a show with no season
+    folders would give the Library root). "" means scan the whole section.
+    With no Plex connection, or no rating key to look the title up by, the
+    target does not wait.
     Never raises."""
     if plex is None:
         return PlexTarget()
@@ -59,6 +65,17 @@ async def read_plex_target(plex, *, rating_key: Optional[str], media_type: str,
         if media_type == "movie":
             target.folder = _folder_of(item.files)
             return target
+        if whole:
+            # One folder Plex names for the show; with several, none is
+            # right, so the whole section is scanned.
+            show_dir = item.locations[0] if len(item.locations) == 1 else ""
+            target.folder = show_dir
+            if season:
+                episodes = await _season_episodes(plex, rating_key, season)
+                folders = {_folder_of(e.files) for e in episodes if e.files}
+                if len(folders) == 1:
+                    target.folder = folders.pop()
+            return target
         episodes = await _season_episodes(plex, rating_key, season)
         with_files = [e for e in episodes if e.files]
         pick = next((e for e in with_files if e.index == episode),
@@ -69,10 +86,14 @@ async def read_plex_target(plex, *, rating_key: Optional[str], media_type: str,
     return target
 
 
-async def _season_episodes(plex, show_key, season: Optional[int]) -> list:
+async def _season_episodes(plex, show_key, season: Optional[int],
+                           seasons: Optional[list] = None) -> list:
     """The episodes Plex lists for one season of a show ([] when it has no
-    such season)."""
-    for s in await plex.get_children(show_key):
+    such season). `seasons` is the show's season list when the caller
+    already has it, which saves asking for it again."""
+    if seasons is None:
+        seasons = await plex.get_children(show_key)
+    for s in seasons:
         if s.index == season:
             return await plex.get_children(s.rating_key)
     return []
@@ -88,7 +109,8 @@ def _listed(parts) -> set[tuple[str, int]]:
 
 async def plex_lists_new_files(plex, fix, radarr, sonarr) -> bool:
     """True when Plex lists a file with the new file's name and size for every tracked
-    item: the movie, or each tracked episode. False while the download system
+    item: the movie, or each tracked episode (of a whole season or show, every
+    episode in scope). False while the download system
     has no name for a file or Plex lists none that matches. Raises when Plex
     or the download system cannot be read, so the caller keeps waiting."""
     if not fix.plex_rating_key:
@@ -111,9 +133,12 @@ async def plex_lists_new_files(plex, fix, radarr, sonarr) -> bool:
         wanted.setdefault(season, set()).add(new)
     if not wanted:
         return False
+    # One read of the show's season list, then one read per season in scope.
+    seasons = await plex.get_children(fix.plex_rating_key)
     for season, names in wanted.items():
         listed = set()
-        for e in await _season_episodes(plex, fix.plex_rating_key, season):
+        for e in await _season_episodes(plex, fix.plex_rating_key, season,
+                                        seasons):
             listed |= _listed(e.parts)
         if not names <= listed:
             return False

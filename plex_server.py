@@ -24,7 +24,8 @@ _SERVICE = "Plex"
 class PlexItem:
     """One item as the server lists it. `section_id` is the Library section
     the item sits in (None when the server did not say) and `files` are the
-    full file paths of its media parts, as the server sees them."""
+    full file paths of its media parts, as the server sees them. A show also
+    lists the folders it lives in (`locations`)."""
     rating_key: str
     title: str
     type: str
@@ -33,6 +34,8 @@ class PlexItem:
     parts: list[tuple[str, Optional[int]]] = field(default_factory=list)
                                   # (file path, size in bytes or None) per part
     index: Optional[int] = None   # a season's or episode's number in its parent
+    locations: list[str] = field(default_factory=list)
+                                  # a show's own folders, as the server sees them
 
 
 def _container(body: dict) -> dict:
@@ -55,13 +58,17 @@ def _parse_item(row: dict, default_section: Optional[str]) -> PlexItem:
                 parts.append((f, size if isinstance(size, int)
                               and not isinstance(size, bool) and size > 0
                               else None))
+    locations = [loc["path"] for loc in (row.get("Location") or [])
+                 if isinstance(loc, dict) and isinstance(loc.get("path"), str)
+                 and loc["path"]]
     return PlexItem(
         rating_key=str(row.get("ratingKey", "")),
         title=str(row.get("title", "")),
         type=str(row.get("type", "")),
         section_id=str(section) if section not in (None, "") else None,
         files=files, parts=parts,
-        index=row["index"] if isinstance(row.get("index"), int) else None)
+        index=row["index"] if isinstance(row.get("index"), int) else None,
+        locations=locations)
 
 
 def _items(body: dict) -> list[PlexItem]:
