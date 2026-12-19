@@ -114,6 +114,7 @@ from http_util import APIError, user_friendly_message
 
 from bot.ask_admin import SUBTITLE_ASK_LABEL, ask_admin_button
 from bot.callback_prefixes import RESOLVE, SUBTITLE_CODE_PATTERN
+from bot.ticket_owner import read_ticket_owner
 from bot.shared import record_btn
 # The Subtitle fetch's time-limited call helpers and the "service did not
 # answer" signal are reused so both jobs treat an outage the same way.
@@ -1037,17 +1038,25 @@ async def _finish_found(ctx, search) -> None:
                 f"</b> now has {name} subtitles.")
     await _paint_card(ctx, search, card)
     await _comment(ctx, search, note)
+    # The Admin's fix on a Ticket the Admin did not file is worded as the
+    # fixer, like an Admin's Auto-fix completion DM.
+    owner = (await read_ticket_owner(ctx, search.ticket_id)
+             if search.user_id == ctx.bot_data.get("admin_id") else None)
+    as_fixer = owner is not None and owner.as_fixer
     keyboard = [[
         InlineKeyboardButton(
-            "✅ Yes, close it", callback_data=f"{RESOLVE}:{search.ticket_id}:yes"),
+            "✅ Close it" if as_fixer else "✅ Yes, close it",
+            callback_data=f"{RESOLVE}:{search.ticket_id}:yes"),
         InlineKeyboardButton(
-            "💬 No, add a comment",
+            "💬 Add a note" if as_fixer else "💬 No, add a comment",
             callback_data=f"{RESOLVE}:{search.ticket_id}:no")]]
     if search.user_id != ctx.bot_data.get("admin_id"):
         keyboard.append([ask_admin_button(search.ticket_id, ASK_LABEL)])
     await _send(ctx, search, [
         head, *_ticket_line(search), "",
-        "Did this resolve the problem?"], keyboard)
+        (f"Close the Ticket, or add a note for "
+         f"<b>{html.escape(owner.name)}</b>?" if as_fixer
+         else "Did this resolve the problem?")], keyboard)
 
 
 async def _finish_unfound(ctx, search, outcome: str, card: str, head: str,

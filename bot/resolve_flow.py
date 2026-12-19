@@ -22,6 +22,7 @@ from seerr import PlexTokenInvalidError, SeerrClient
 from bot.ask_admin import (DEFAULT_ASK_LABEL, SUBTITLE_ASK_LABEL,
                            ask_admin_button, is_subtitle_ticket)
 from bot.callback_prefixes import RESOLVE
+from bot.ticket_owner import read_ticket_owner
 from bot.shared import (
     REPLACED_PROMPT_TEXT,
     DECRYPT_FAILED_MSG,
@@ -50,6 +51,10 @@ _COMMENT_CHAT_KEY = "awaiting_comment_chat"
 # from the marker, which the newer prompt clears when it ends: the older chat
 # still gets REPLACED_PROMPT_TEXT then. A prompt sent in a chat takes it off.
 _REPLACED_CHATS_KEY = "awaiting_comment_replaced"
+# Who the Admin's note is for, set only when the Admin is adding a note to a
+# Ticket they did not file (or whose Reporter can't be read): the Reporter's
+# name, or "the Reporter". Absent for a Reporter and for the Admin's own Ticket.
+_NOTE_FOR_KEY = "awaiting_comment_note_for"
 
 
 def _owns_comment_prompt(ctx, update) -> bool:
@@ -65,6 +70,7 @@ def _clear_comment_prompt(ctx, update) -> None:
     if _owns_comment_prompt(ctx, update):
         ctx.user_data.pop("awaiting_comment_for", None)
         ctx.user_data.pop(_COMMENT_CHAT_KEY, None)
+        ctx.user_data.pop(_NOTE_FOR_KEY, None)
 
 
 async def _resolve_timeout(update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
@@ -139,10 +145,13 @@ async def reporter_identity(q, ctx, user_id: int):
 
 
 async def close_as_reporter(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
-                            ticket_id: int, token: Optional[str]) -> None:
+                            ticket_id: int, token: Optional[str],
+                            as_fixer: bool = False) -> None:
     """Close the Ticket on behalf of the Reporter who tapped "Yes, close it"
     (the completion message's button, or the follow-up's) and mark its
-    follow-up record answered and closed."""
+    follow-up record answered and closed. `as_fixer` is True for an Admin
+    closing a Ticket they did not file: the confirmation does not thank
+    them."""
     q = update.callback_query
     # Double-tap guard + immediate working state, mirroring
     # tk_close_direct: with concurrent_updates a second tap raced the
@@ -166,7 +175,8 @@ async def close_as_reporter(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             return
         await mark_followup(ctx.bot_data, ticket_id)
         await mark_followup(ctx.bot_data, ticket_id, closed=True)
-        await q.edit_message_text(f"✅ Ticket #{ticket_id} closed. Thanks!")
+        await q.edit_message_text(
+            f"✅ Ticket #{ticket_id} closed." + ("" if as_fixer else " Thanks!"))
     finally:
         end_action(ctx, f"close:{ticket_id}")
 
@@ -189,8 +199,12 @@ async def resolve_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if identity is None:
         return ConversationHandler.END
     is_admin, token = identity
+    # An Admin on a Ticket they did not file is the fixer, not the Reporter.
+    # Read at the tap, so a button sent before an upgrade gets the same words.
+    owner = await read_ticket_owner(ctx, ticket_id) if is_admin else None
+    as_fixer = owner is not None and owner.as_fixer
     if choice == "yes":
-        await close_as_reporter(update, ctx, ticket_id, token)
+        await close_as_reporter(update, ctx, ticket_id, token, as_fixer)
         return ConversationHandler.END
     # "no" -> ask for comment. Refuse while another text-awaiting flow is
     # active: both conversations would await the next message
@@ -212,8 +226,17 @@ async def resolve_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     replaced.discard(update.effective_chat.id)
     ctx.user_data["awaiting_comment_for"] = ticket_id
     ctx.user_data[_COMMENT_CHAT_KEY] = update.effective_chat.id
+    if as_fixer:
+        ctx.user_data[_NOTE_FOR_KEY] = owner.name
+    else:
+        ctx.user_data.pop(_NOTE_FOR_KEY, None)
     await mark_followup(ctx.bot_data, ticket_id)
-    if is_admin:
+    if as_fixer:
+        await q.edit_message_text(
+            f"What should {owner.name} see on Ticket #{ticket_id}? "
+            "(Send a brief message; I'll add it as a comment.)"
+        )
+    elif is_admin:
         await q.edit_message_text(
             "Sorry it's still broken. What's still wrong? "
             "(Send a brief message; I'll add it to the ticket.)"
@@ -227,17 +250,21 @@ async def resolve_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
 
 
 async def _reply_comment_added(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
-                               ticket_id: int, is_admin: bool) -> None:
+                               ticket_id: int, is_admin: bool,
+                               as_fixer: bool = False) -> None:
     """The "Added your comment" confirmation. A non-Admin also gets "Ask the
     Admin to try a different release" ("Ask the Admin" on a subtitle
-    Ticket); the Admin follows up on their own."""
+    Ticket); the Admin follows up on their own. An Admin adding a note to a
+    Ticket they did not file (`as_fixer`) gets "Note added"."""
     followup = "" if is_admin else " Admin will follow up."
     label = None
     if not is_admin and await is_subtitle_ticket(ctx, ticket_id):
         label = SUBTITLE_ASK_LABEL
     # The comment is posted: a failed reply is logged, never "run it again".
     sent = await reply_after_write(
-        update, f"💬 Added your comment to ticket #{ticket_id}.{followup}",
+        update,
+        (f"💬 Note added to ticket #{ticket_id}." if as_fixer else
+         f"💬 Added your comment to ticket #{ticket_id}.{followup}"),
         reply_markup=(None if is_admin else
                       InlineKeyboardMarkup([[ask_admin_button(
                           ticket_id, label or DEFAULT_ASK_LABEL)]])),
@@ -289,7 +316,8 @@ async def resolve_comment(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int
         await update.effective_message.reply_text(f"Couldn't add comment. {user_friendly_message(exc)}")
         _clear_comment_prompt(ctx, update)
         return ConversationHandler.END
-    await _reply_comment_added(update, ctx, ticket_id, is_admin)
+    as_fixer = is_admin and _NOTE_FOR_KEY in ctx.user_data
+    await _reply_comment_added(update, ctx, ticket_id, is_admin, as_fixer)
     _clear_comment_prompt(ctx, update)
     return ConversationHandler.END
 

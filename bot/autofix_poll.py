@@ -37,9 +37,9 @@ from bot.progress_card import (maybe_bump_priority, prune_set_floor,
                                resolve_set_progress_line)
 from bot.stuck_downloads import card_state
 from bot.title_languages import default_language
-from bot.webhook_handlers import admin_seerr_ids
 from bot.shared import (ISSUE_TYPE_SUBTITLES, end_action, media_action_key,
                         record_btn, try_begin_action)
+from bot.ticket_owner import OTHER, TicketOwner, read_ticket_owner
 from bot.tickets import (enqueue_fix_completion, resolve_fix_context,
                          run_arr_action)
 from const import AUTOFIX_TIMEOUT_HOURS
@@ -156,11 +156,12 @@ async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                     retrying = (repeat is not None
                                 and await _blocklist_on_repeat(
                                     ctx, store, fix, repeat))
+                    owner = await _read_owner(ctx, fix)
                     await _notify_complete(
                         ctx, fix, extra, repeat=repeat,
                         refunded=refunded and _limit_enforced(ctx),
-                        retrying=retrying)
-                    await _ask_reporter_on_ticket(ctx, fix)
+                        retrying=retrying, owner=owner)
+                    await _ask_reporter_on_ticket(ctx, fix, owner)
                 elif not waiting_on_plex:
                     await _paint_progress(ctx, store, fix)
             except NotFoundAPIError:
@@ -611,7 +612,14 @@ async def _notify_media_gone(ctx: ContextTypes.DEFAULT_TYPE, fix) -> None:
 async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
                            repeat: Optional[Repeat] = None,
                            refunded: bool = False,
-                           retrying: bool = False) -> None:
+                           retrying: bool = False,
+                           owner: Optional[TicketOwner] = None) -> None:
+    """The completion DM. When the Admin's Fix is on a Ticket the Admin did
+    not file (or whose Reporter can't be read) the Admin is asked as the
+    fixer: close it, or add a note for the Reporter."""
+    if owner is None:
+        owner = await _read_owner(ctx, fix)
+    as_fixer = owner is not None and owner.as_fixer
     if repeat is not None:
         head = [f"🔁 {_fix_name(fix)} complete: <b>{html.escape(fix.label)}</b> "
                 f"downloaded{extra}.", _repeat_sentence(repeat)]
@@ -627,13 +635,16 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
         *head,
         *_ticket_line(fix),
         "",
-        "Did this resolve the problem?",
+        (f"Close the Ticket, or add a note for <b>{html.escape(owner.name)}</b>?"
+         if as_fixer else "Did this resolve the problem?"),
     ]
-    row = [InlineKeyboardButton("💬 No, add a comment", callback_data=f"{RESOLVE}:{fix.ticket_id}:no")]
+    row = [InlineKeyboardButton("💬 Add a note" if as_fixer else "💬 No, add a comment",
+                                callback_data=f"{RESOLVE}:{fix.ticket_id}:no")]
     if not retrying:
         # No close button while the bot's own retry runs: the Ticket is not
         # done until that retry lands.
-        row.insert(0, InlineKeyboardButton("✅ Yes, close it", callback_data=f"{RESOLVE}:{fix.ticket_id}:yes"))
+        row.insert(0, InlineKeyboardButton("✅ Close it" if as_fixer else "✅ Yes, close it",
+                                           callback_data=f"{RESOLVE}:{fix.ticket_id}:yes"))
     keyboard = [row]
     if repeat is not None and not retrying:
         # The Admin's own repeat offers Mark Failed; a Reporter asks the Admin
@@ -666,6 +677,16 @@ def _is_admin_fix(ctx, fix) -> bool:
                 and admin_id is not None and fix.user_id == admin_id)
 
 
+async def _read_owner(ctx, fix) -> Optional[TicketOwner]:
+    """Whose Ticket an Admin's own Fix is on, read once for the completion
+    DM and the Reporter comment. None for any other Fix (the Admin's
+    Auto-fix on their own Ticket, or a Reporter's), which keeps today's
+    words."""
+    if not _is_admin_fix(ctx, fix):
+        return None
+    return await read_ticket_owner(ctx, fix.ticket_id)
+
+
 def _reporter_question(fix) -> str:
     """The comment that asks the Reporter whether the Ticket is resolved,
     naming what was replaced: a movie, one episode, the several episodes
@@ -684,7 +705,8 @@ def _reporter_question(fix) -> str:
             "close the Ticket if it is.")
 
 
-async def _ask_reporter_on_ticket(ctx: ContextTypes.DEFAULT_TYPE, fix) -> None:
+async def _ask_reporter_on_ticket(ctx: ContextTypes.DEFAULT_TYPE, fix,
+                                  owner: Optional[TicketOwner] = None) -> None:
     """After an Admin's Fix on someone else's Ticket completes, comment on
     the Ticket as the Admin (the API key's account) to ask the Reporter
     whether it is resolved. Runs from the completion branch of the poller,
@@ -693,28 +715,29 @@ async def _ask_reporter_on_ticket(ctx: ContextTypes.DEFAULT_TYPE, fix) -> None:
     and when the Ticket is already resolved. Never raises: a Seerr error is
     logged, and the Admin's own DM has already gone. Usher's comment webhook
     sees the Admin as the commenter, so, when the Reporter is Linked and
-    `tg_notify_issues` is on, it DMs the Reporter and not the Admin."""
+    `tg_notify_issues` is on, it DMs the Reporter and not the Admin. `owner`
+    is the read the completion DM used, so the Ticket is read once."""
     if not _is_admin_fix(ctx, fix):
         return
     try:
-        seerr = ctx.bot_data["seerr"]
-        issue = await seerr.get_issue(fix.ticket_id)
+        if owner is None:
+            owner = await read_ticket_owner(ctx, fix.ticket_id)
+        issue = owner.issue
+        if issue is None:
+            logger.info("no comment on ticket #%d: the Ticket could not be "
+                        "read", fix.ticket_id)
+            return
         if issue.status == ISSUE_STATUS_RESOLVED:
             logger.info("no comment on ticket #%d: already resolved",
                         fix.ticket_id)
             return
-        reporter_id = getattr(issue, "created_by_id", None)
-        admin_link = await ctx.bot_data["store"].get(
-            ctx.bot_data["admin_id"])
-        admin_ids = await admin_seerr_ids(ctx.application, admin_link)
-        if not isinstance(reporter_id, int) or not admin_ids:
-            logger.info("no comment on ticket #%d: can't tell the Reporter "
-                        "from the Admin", fix.ticket_id)
+        if owner.standing != OTHER:
+            if owner.standing != OWN:
+                logger.info("no comment on ticket #%d: can't tell the "
+                            "Reporter from the Admin", fix.ticket_id)
             return
-        if reporter_id in admin_ids:
-            return
-        await seerr.add_issue_comment(fix.ticket_id, _reporter_question(fix),
-                                      as_plex_token=None)
+        await ctx.bot_data["seerr"].add_issue_comment(
+            fix.ticket_id, _reporter_question(fix), as_plex_token=None)
     except Exception:
         logger.exception("couldn't ask the Reporter on ticket #%d after the "
                          "Fix", fix.ticket_id)

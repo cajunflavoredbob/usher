@@ -3,6 +3,8 @@ decrypt-failed non-admin must never fall through to the admin API key),
 admin attribution, and conversation hygiene (timeout)."""
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from telegram.ext import ConversationHandler
 
 from bot.callback_prefixes import RELINK
@@ -112,7 +114,9 @@ async def test_user_comment_prompt_mentions_admin():
 async def test_admin_comment_prompt_omits_admin_reference():
     """The admin IS the admin; 'admin will see it' reads wrong for them."""
     upd = make_update(callback_data="resolve:42:no", user_id=999)
-    ctx = make_ctx(admin_id=999)
+    ctx = make_ctx(admin_id=999, link=make_link(telegram_id=999, seerr_id=7))
+    ctx.bot_data["seerr"].get_issue.return_value = SimpleNamespace(
+        created_by_id=7, created_by="Admin Name")
     state = await resolve_start(upd, ctx)
     assert state == AWAIT_COMMENT
     text = upd.callback_query.edits[0]["text"]
