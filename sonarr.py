@@ -772,6 +772,35 @@ class SonarrClient:
         name = file_name_of(record)
         return season, (name, file_size_of(record)) if name else None
 
+    async def episodes_new_files(
+            self, series_id: int, episode_ids: list[int]
+    ) -> "dict[int, tuple[Optional[int], Optional[tuple[str, Optional[int]]]]]":
+        """What episode_new_file gives for each of `episode_ids`, from two
+        reads of the whole series (GET /episode?seriesId= and GET
+        /episodefile?seriesId=) instead of two per episode. An episode Sonarr
+        no longer lists is (None, None); one with no file, or whose file row
+        is missing or has no name, is (season, None)."""
+        episodes = {e.id: e for e in await self.get_series_episodes(series_id)}
+        r = await execute(self._client, "GET", "/episodefile",
+                          service=_SERVICE, params={"seriesId": series_id})
+        files = {}
+        for f in json_or_raise(r, service=_SERVICE, what="episode files",
+                               expect=list):
+            if (isinstance(f, dict) and isinstance(f.get("id"), int)
+                    and f.get("seriesId") in (None, series_id)):
+                files[f["id"]] = f
+        out: dict = {}
+        for episode_id in episode_ids:
+            episode = episodes.get(episode_id)
+            if episode is None:
+                out[episode_id] = (None, None)
+                continue
+            record = files.get(episode.episode_file_id)
+            name = file_name_of(record) if record else None
+            out[episode_id] = (episode.season,
+                               (name, file_size_of(record)) if name else None)
+        return out
+
     async def episode_has_file(self, episode_id: int) -> bool:
         r = await execute(self._client, "GET", f"/episode/{episode_id}",
                           service=_SERVICE)

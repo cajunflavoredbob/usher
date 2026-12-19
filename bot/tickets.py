@@ -1303,7 +1303,8 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
         await _restore_ticket_card(update, q, ctx, ticket_id, from_list, from_dm)
 
         # Read before the Fix deletes anything, so the folder is known. A
-        # whole season or show waits for Plex too: one scan of its folder.
+        # whole season or show waits for Plex too: one scan of its folder,
+        # or of the whole Library when no folder is known.
         plex_target = await read_plex_target(
             ctx.bot_data.get("plex_server"), rating_key=fix.rating_key,
             media_type=fix.media["type"], season=fix.season,

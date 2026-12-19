@@ -40,13 +40,13 @@ async def read_plex_target(plex, *, rating_key: Optional[str], media_type: str,
                            season: Optional[int],
                            episode: Optional[int],
                            whole: bool = False) -> PlexTarget:
-    """Where Plex keeps the title now (before the Fix deletes anything): its
-    Library section and the folder to scan (a movie's own file folder, an
+    """Where Plex keeps the title now (before the Fix deletes anything): the
+    Library it sits in and the folder to scan (a movie's own file folder, an
     episode's own file folder). For a whole season (`whole`, with a season)
     it is the folder all the season's files share, else the show's folder;
     for a whole show (`whole`, no season) it is the show's own folder as Plex
     names it, never a guess from a file's folder (a show with no season
-    folders would give the Library root). "" means scan the whole section.
+    folders would give the Library root). "" means scan the whole Library.
     With no Plex connection, or no rating key to look the title up by, the
     target does not wait.
     Never raises."""
@@ -67,7 +67,7 @@ async def read_plex_target(plex, *, rating_key: Optional[str], media_type: str,
             return target
         if whole:
             # One folder Plex names for the show; with several, none is
-            # right, so the whole section is scanned.
+            # right, so the whole Library is scanned.
             show_dir = item.locations[0] if len(item.locations) == 1 else ""
             target.folder = show_dir
             if season:
@@ -126,8 +126,16 @@ async def plex_lists_new_files(plex, fix, radarr, sonarr) -> bool:
     if sonarr is None:
         return False
     wanted: dict[Optional[int], set[tuple[str, Optional[int]]]] = {}
-    for episode_id in fix.tracked_episode_ids():
-        season, new = await sonarr.episode_new_file(episode_id)
+    tracked = fix.tracked_episode_ids()
+    if len(tracked) > 1 and fix.sonarr_series_id:
+        # Several episodes: two reads of the series, not two per episode on
+        # every tick.
+        news = await sonarr.episodes_new_files(fix.sonarr_series_id, tracked)
+    else:
+        news = None
+    for episode_id in tracked:
+        season, new = (news[episode_id] if news is not None
+                       else await sonarr.episode_new_file(episode_id))
         if not new:
             return False
         wanted.setdefault(season, set()).add(new)

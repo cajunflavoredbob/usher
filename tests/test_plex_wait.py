@@ -271,8 +271,8 @@ async def test_every_tracked_episode_must_be_listed_before_completion(
     ctx = _ctx(fresh_store, plex)
     sonarr = SimpleNamespace(
         episode_has_file=AsyncMock(return_value=True),
-        episode_new_file=AsyncMock(side_effect=lambda i: (
-            1, ("a.mkv", 10) if i == 501 else ("b.mkv", 20))),
+        episodes_new_files=AsyncMock(return_value={
+            501: (1, ("a.mkv", 10)), 502: (1, ("b.mkv", 20))}),
         get_queue_progress=AsyncMock(return_value=None),
         read_fingerprint=AsyncMock(side_effect=RuntimeError("n/a")))
     ctx.bot_data["sonarr"] = sonarr
@@ -518,38 +518,46 @@ async def test_a_plex_error_while_reading_a_whole_scope_keeps_the_wait():
     assert t.wait and t.section == "" and t.folder == ""
 
 
-async def test_a_whole_scope_fix_stores_the_plex_target_read_before_the_delete():
-    from bot import tickets as tickets_mod
-    from bot.callback_prefixes import TK_FIX_CONFIRM
-    from bot.tickets import tk_fix_confirm
+def _whole_fix_ctx(plex, season):
+    """A confirm of an Admin's whole-scope Fix of one episode (id 101) of a
+    show Plex knows as "100", on `season` (None for the whole show)."""
     from seerr import IssueListItem
     from sonarr import FixScope, SonarrEpisode, SonarrSeries
+    ctx = make_ctx(admin_id=ADMIN)
+    ctx.bot_data["seerr"].get_issue.return_value = IssueListItem(
+        id=42, issue_type=1, status=1, created_at="2026-05-29T12:00:00Z",
+        tmdb_id=7, media_type="tv", problem_season=season,
+        problem_episode=None, created_by="someone")
+    ctx.bot_data["seerr"].get_issue.return_value.rating_key = "100"
+    ctx.bot_data["seerr"].get_tv_seasons.return_value = ([], 42)
+    ctx.bot_data["seerr"].get_media_title.return_value = ("Show", "2020")
+    ctx.bot_data["plex_server"] = plex
+    scope = FixScope(series=SonarrSeries(id=8, title="Show"),
+                     season=season or None,
+                     episodes=[SonarrEpisode(101, 1, 1, "E", True, 900)])
+    sonarr = ctx.bot_data["sonarr"]
+    sonarr.read_scope.return_value = (scope, None)
+    sonarr.auto_fix_scope.return_value = FixResult.success(
+        "done", ["delete", "search"],
+        poll_info={"series_id": 8, "episode_id": 101, "episode_ids": [101]})
+    ctx.bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=1))
+    ctx.bot_data["store"].add_pending_autofix = AsyncMock(return_value=41)
+    return ctx, sonarr
+
+
+async def test_a_whole_scope_fix_stores_the_plex_target_read_before_the_delete():
+    from bot.callback_prefixes import TK_FIX_CONFIRM
+    from bot.tickets import tk_fix_confirm
     order = []
     f1 = f"{SHOW_DIR}/Season 01"
     for season, folder in ((1, f1), (0, SHOW_DIR), (None, SHOW_DIR)):
         order.clear()
-        ctx = make_ctx(admin_id=ADMIN)
-        ctx.bot_data["seerr"].get_issue.return_value = IssueListItem(
-            id=42, issue_type=1, status=1, created_at="2026-05-29T12:00:00Z",
-            tmdb_id=7, media_type="tv", problem_season=season,
-            problem_episode=None, created_by="someone")
-        ctx.bot_data["seerr"].get_issue.return_value.rating_key = "100"
-        ctx.bot_data["seerr"].get_tv_seasons.return_value = ([], 42)
-        ctx.bot_data["seerr"].get_media_title.return_value = ("Show", "2020")
         plex = _tv_plex({1: [_ep("201", 1, f1, "a.mkv")]})
         plex.get_item.side_effect = lambda k: order.append("read") or _show()
-        ctx.bot_data["plex_server"] = plex
-        scope = FixScope(series=SonarrSeries(id=8, title="Show"),
-                         season=season or None,
-                         episodes=[SonarrEpisode(101, 1, 1, "E", True, 900)])
-        sonarr = ctx.bot_data["sonarr"]
-        sonarr.read_scope.return_value = (scope, None)
+        ctx, sonarr = _whole_fix_ctx(plex, season)
         sonarr.auto_fix_scope.side_effect = lambda *a: order.append("fix") or (
             FixResult.success("done", ["delete", "search"], poll_info={
                 "series_id": 8, "episode_id": 101, "episode_ids": [101]}))
-        ctx.bot.send_message = AsyncMock(
-            return_value=SimpleNamespace(message_id=1))
-        ctx.bot_data["store"].add_pending_autofix = AsyncMock(return_value=41)
         upd = make_update(callback_data=f"{TK_FIX_CONFIRM}:42:d:1",
                           user_id=ADMIN)
         await tk_fix_confirm(upd, ctx)
@@ -563,27 +571,9 @@ async def test_a_whole_scope_fix_stores_the_plex_target_read_before_the_delete()
 async def test_a_whole_scope_fix_with_plex_down_still_runs_and_waits():
     from bot.callback_prefixes import TK_FIX_CONFIRM
     from bot.tickets import tk_fix_confirm
-    from seerr import IssueListItem
-    from sonarr import FixScope, SonarrEpisode, SonarrSeries
-    ctx = make_ctx(admin_id=ADMIN)
-    ctx.bot_data["seerr"].get_issue.return_value = IssueListItem(
-        id=42, issue_type=1, status=1, created_at="2026-05-29T12:00:00Z",
-        tmdb_id=7, media_type="tv", problem_season=1,
-        problem_episode=None, created_by="someone")
-    ctx.bot_data["seerr"].get_issue.return_value.rating_key = "100"
-    ctx.bot_data["seerr"].get_tv_seasons.return_value = ([], 42)
-    ctx.bot_data["seerr"].get_media_title.return_value = ("Show", "2020")
-    ctx.bot_data["plex_server"] = SimpleNamespace(
+    plex = SimpleNamespace(
         get_item=AsyncMock(side_effect=TransientAPIError("down")))
-    scope = FixScope(series=SonarrSeries(id=8, title="Show"), season=1,
-                     episodes=[SonarrEpisode(101, 1, 1, "E", True, 900)])
-    sonarr = ctx.bot_data["sonarr"]
-    sonarr.read_scope.return_value = (scope, None)
-    sonarr.auto_fix_scope.return_value = FixResult.success(
-        "done", ["delete", "search"],
-        poll_info={"series_id": 8, "episode_id": 101, "episode_ids": [101]})
-    ctx.bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=1))
-    ctx.bot_data["store"].add_pending_autofix = AsyncMock(return_value=41)
+    ctx, sonarr = _whole_fix_ctx(plex, 1)
     await tk_fix_confirm(make_update(callback_data=f"{TK_FIX_CONFIRM}:42:d:1",
                                      user_id=ADMIN), ctx)
     sonarr.auto_fix_scope.assert_awaited_once()
@@ -620,6 +610,8 @@ def _whole_ctx(store, plex, files):
         episode_has_file=AsyncMock(return_value=True),
         episode_new_file=AsyncMock(side_effect=lambda i: (
             files[i][0], (files[i][1], files[i][2]))),
+        episodes_new_files=AsyncMock(side_effect=lambda series, ids: {
+            i: (files[i][0], (files[i][1], files[i][2])) for i in ids}),
         get_queue_progress=AsyncMock(return_value=None),
         get_series_episodes=AsyncMock(return_value=[]),
         read_fingerprint=AsyncMock(side_effect=RuntimeError("n/a")))
@@ -638,11 +630,18 @@ async def test_a_whole_show_scans_once_waits_for_every_season_and_then_asks_the_
     plex = _tv_plex({1: s1, 2: s2})
     pid = await _whole_row(fresh_store, ids=[101, 102, 201, 202],
                            folder=SHOW_DIR)
+    s2.pop()                                           # season 2: d.mkv missing
+    s1.append(_ep("12", 2, "/tv/S1", "b.mkv", 11))
     ctx = _whole_ctx(fresh_store, plex, files)
     await poll_pending_autofixes(ctx)
     plex.scan.assert_awaited_once_with("2", SHOW_DIR)
-    assert not await _status(fresh_store, pid)         # b.mkv not listed
+    assert not await _status(fresh_store, pid)         # season 2 blocks
     assert "Downloaded, waiting for Plex to add it" in _edits(ctx)[-1]
+    ctx.bot_data["seerr"].add_issue_comment.assert_not_awaited()
+    s2.append(_ep("22", 2, "/tv/S2", "d.mkv", 13))
+    s1.pop()                                           # season 1: b.mkv missing
+    await poll_pending_autofixes(ctx)
+    assert not await _status(fresh_store, pid)         # season 1 blocks
     ctx.bot_data["seerr"].add_issue_comment.assert_not_awaited()
     s1.append(_ep("12", 2, "/tv/S1", "b.mkv", 11))
     await poll_pending_autofixes(ctx)
@@ -701,3 +700,104 @@ async def test_a_whole_scope_wait_that_runs_out_says_plex_has_not_added_it(
     assert "Plex hasn't added it yet" in _edits(ctx)[-1]
     assert any("Plex hasn't added it yet" in t for t in _texts(ctx))
     ctx.bot_data["seerr"].add_issue_comment.assert_not_awaited()
+
+
+# --- reading Sonarr in bulk while waiting ----------------------------------------
+
+
+def _sonarr_client(handler):
+    import httpx
+    from sonarr import SonarrClient
+    c = SonarrClient("http://sonarr.test", "key")
+    c._client = httpx.AsyncClient(base_url="http://sonarr.test/api/v3",
+                                  transport=httpx.MockTransport(handler))
+    return c
+
+
+async def test_the_bulk_read_gives_what_episode_new_file_gives_in_two_requests():
+    import httpx
+    seen = []
+
+    def handler(request):
+        seen.append((request.url.path, dict(request.url.params)))
+        if request.url.path.endswith("/episode"):
+            return httpx.Response(200, json=[
+                {"id": 1, "seriesId": 8, "seasonNumber": 1, "hasFile": True,
+                 "episodeFileId": 11},
+                {"id": 2, "seriesId": 8, "seasonNumber": 2, "hasFile": True,
+                 "episodeFileId": 12},
+                {"id": 3, "seriesId": 8, "seasonNumber": 2, "hasFile": False},
+                {"id": 4, "seriesId": 8, "seasonNumber": 2, "hasFile": True,
+                 "episodeFileId": 99}])
+        return httpx.Response(200, json=[
+            {"id": 11, "seriesId": 8, "path": "/tv/Show/S1/a.mkv", "size": 5},
+            {"id": 12, "seriesId": 8, "relativePath": "S2/b.mkv", "size": 6}])
+
+    got = await _sonarr_client(handler).episodes_new_files(8, [1, 2, 3, 4, 5])
+    assert got == {1: (1, ("a.mkv", 5)), 2: (2, ("b.mkv", 6)),
+                   3: (2, None), 4: (2, None), 5: (None, None)}
+    assert seen == [("/api/v3/episode", {"seriesId": "8"}),
+                    ("/api/v3/episodefile", {"seriesId": "8"})]
+
+
+async def test_a_sonarr_error_in_the_bulk_read_raises():
+    import httpx
+    from http_util import APIError
+
+    def handler(request):
+        return httpx.Response(500)
+
+    with pytest.raises(APIError):
+        await _sonarr_client(handler).episodes_new_files(8, [1, 2])
+
+
+def _fix(ids, *, series_id=8):
+    return SimpleNamespace(
+        plex_rating_key="100", media_type="tv", sonarr_series_id=series_id,
+        tracked_episode_ids=lambda: ids)
+
+
+def _bulk_sonarr(result):
+    return SimpleNamespace(
+        episodes_new_files=AsyncMock(return_value=result),
+        episode_new_file=AsyncMock(side_effect=AssertionError("per episode")))
+
+
+async def test_a_multi_episode_fix_checks_sonarr_in_bulk_not_per_episode():
+    from bot.plex_wait import plex_lists_new_files
+    plex = _tv_plex({1: [_ep("11", 1, "/tv/S1", "a.mkv", 10),
+                         _ep("12", 2, "/tv/S1", "b.mkv", 11)]})
+    sonarr = _bulk_sonarr({1: (1, ("a.mkv", 10)), 2: (1, ("b.mkv", 11))})
+    assert await plex_lists_new_files(plex, _fix([1, 2]), None, sonarr)
+    sonarr.episodes_new_files.assert_awaited_once_with(8, [1, 2])
+    sonarr.episode_new_file.assert_not_awaited()
+
+
+async def test_a_multi_episode_fix_is_not_ready_while_sonarr_has_no_name_for_a_file():
+    from bot.plex_wait import plex_lists_new_files
+    plex = _tv_plex({1: [_ep("11", 1, "/tv/S1", "a.mkv", 10)]})
+    for missing in ((None, None), (1, None)):
+        sonarr = _bulk_sonarr({1: (1, ("a.mkv", 10)), 2: missing})
+        assert not await plex_lists_new_files(plex, _fix([1, 2]), None, sonarr)
+
+
+async def test_a_sonarr_error_in_the_bulk_check_raises_so_the_wait_goes_on():
+    from bot.plex_wait import plex_lists_new_files
+    sonarr = _bulk_sonarr({})
+    sonarr.episodes_new_files.side_effect = TransientAPIError("down")
+    with pytest.raises(TransientAPIError):
+        await plex_lists_new_files(_tv_plex({}), _fix([1, 2]), None, sonarr)
+
+
+async def test_a_one_episode_fix_and_a_row_with_no_series_keep_the_per_episode_read():
+    from bot.plex_wait import plex_lists_new_files
+    plex = _tv_plex({1: [_ep("11", 1, "/tv/S1", "a.mkv", 10),
+                         _ep("12", 2, "/tv/S1", "b.mkv", 11)]})
+    for ids, series_id in (([1], 8), ([1, 2], None)):
+        sonarr = SimpleNamespace(
+            episodes_new_files=AsyncMock(side_effect=AssertionError("bulk")),
+            episode_new_file=AsyncMock(side_effect=lambda i: (
+                1, ("a.mkv", 10) if i == 1 else ("b.mkv", 11))))
+        assert await plex_lists_new_files(
+            plex, _fix(ids, series_id=series_id), None, sonarr)
+        assert sonarr.episode_new_file.await_count == len(ids)
