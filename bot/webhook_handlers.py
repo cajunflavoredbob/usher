@@ -67,20 +67,16 @@ async def _fetch_issue(app: Application, ticket_id: int):
         return None
 
 
-async def _issue_party_ids(
-    app: Application, ticket_id: int,
-) -> tuple[Optional[int], Optional[int]]:
-    """(reporter_seerr_id, newest_commenter_seerr_id) for a Ticket.
+async def _reporter_seerr_id(app: Application, ticket_id: int) -> Optional[int]:
+    """The Reporter's Seerr user id for a Ticket.
 
     Display names in the webhook payload are user-editable in Seerr, so a
     custom name hides a DM and a spoofed one can route it to someone else.
-    The ids come from fetching the issue with the admin key. Either is None
-    when the fetch fails or Seerr omits it; callers then fall back to the
-    historical username match."""
+    The id comes from fetching the issue with the admin key. None when the
+    fetch fails or Seerr omits it; callers then fall back to the historical
+    username match."""
     issue = await _fetch_issue(app, ticket_id)
-    if issue is None:
-        return None, None
-    return issue_party_ids(issue)
+    return None if issue is None else issue_party_ids(issue)[0]
 
 
 def comment_writer(issue, text: str) -> tuple[bool, Optional[int]]:
@@ -125,10 +121,11 @@ async def admin_seerr_ids(app: Application, admin_link) -> set[int]:
 async def handle_seerr_comment(app: Application, payload: dict) -> None:
     """Process an ISSUE_COMMENT webhook and notify the other party in the
     conversation: the reporter when someone else comments, and the admin when
-    the reporter (or a third party) comments. Whoever wrote the comment is
-    never notified about their own comment. The writer is found by matching
-    the comment's text against the Ticket's comments; when that can't tell,
-    the reporter and the admin are both notified. The follow-up job's reminder
+    the reporter (or a third party) comments. The writer is found by matching
+    the comment's text against the Ticket's comments and is not notified about
+    their own comment when the writer can be told. When the text can't tell,
+    the reporter and the admin are both notified. When the Ticket can't be
+    fetched or has no user ids on its comments, the username match is used. The follow-up job's reminder
     comment (see bot.reminder_marks) and its no-reply note are not announced:
     the job sends its own message for each."""
     if not app.bot_data["settings_store"].settings.tg_notify_issues:
@@ -186,7 +183,8 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
     # this comment (and must therefore not be notified about it).
     admin_link = await store.get(admin_id) if admin_id else None
     admin_plex = (admin_link.plex_username if admin_link else "") or ""
-    if writer_told and commenter_sid is None:
+    unknown_writer = writer_told and commenter_sid is None
+    if unknown_writer:
         commenter_is_admin = False
     elif commenter_sid is not None:
         commenter_is_admin = commenter_sid in await admin_seerr_ids(app, admin_link)
@@ -195,7 +193,7 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
             commenter_username and admin_plex
             and commenter_username.lower() == admin_plex.lower()
         )
-    if writer_told and commenter_sid is None:
+    if unknown_writer:
         commenter_is_reporter = False
     elif commenter_sid is not None and reporter_sid is not None:
         commenter_is_reporter = commenter_sid == reporter_sid
@@ -305,7 +303,7 @@ async def handle_seerr_resolved(app: Application, payload: dict) -> None:
         return
 
     reporter_username = (ticket.get("reportedBy_username") or "").strip()
-    reporter_sid, _ = await _issue_party_ids(app, ticket_id)
+    reporter_sid = await _reporter_seerr_id(app, ticket_id)
     if not reporter_username and reporter_sid is None:
         logger.info("Webhook resolved on ticket #%d: no reporter username; dropping", ticket_id)
         return
@@ -404,7 +402,7 @@ async def handle_seerr_reported(app: Application, payload: dict) -> None:
         return
 
     reporter_username = (ticket.get("reportedBy_username") or "").strip()
-    reporter_sid, _ = await _issue_party_ids(app, ticket_id)
+    reporter_sid = await _reporter_seerr_id(app, ticket_id)
     if not reporter_username and reporter_sid is None:
         logger.info("Webhook reported on ticket #%d: no reporter username; dropping", ticket_id)
         return

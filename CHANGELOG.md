@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### For users
 
 - If you report a problem in a group chat and the bot checks back later, you now get that message in your private chat with the bot instead of in the group.
-- If you and the admin comment on a Ticket close together, the notice about each comment now goes to the other person, not back to the one who wrote it.
+- If you and the admin comment on a Ticket close together, the notice about each comment now goes to the other person, not back to the one who wrote it. If the bot can't tell who wrote a comment (for example the same words from both of you), you both get the notice.
 
 ## [0.29.0] - 2026-12-19
 

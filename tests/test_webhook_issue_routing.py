@@ -6,6 +6,8 @@ from __future__ import annotations
 from dataclasses import replace
 from unittest.mock import AsyncMock
 
+import pytest
+
 from bot import reminder_marks
 from bot.webhook_handlers import (
     handle_seerr_comment,
@@ -166,9 +168,10 @@ async def test_admins_comment_with_reporters_comment_newest_notifies_reporter_no
     assert _sent(app) == [REPORTER_TG]
 
 
-async def test_third_partys_comment_notifies_both_whatever_is_newest():
-    app = _app(_issue(commenter_id=ADMIN_SID, writers=[
-        (VICTIM_SID, "me too"), (ADMIN_SID, "looking now")]))
+@pytest.mark.parametrize("newest", [ADMIN_SID, REPORTER_SID, VICTIM_SID])
+async def test_third_partys_comment_notifies_both_whatever_is_newest(newest):
+    app = _app(_issue(commenter_id=newest, writers=[
+        (VICTIM_SID, "me too"), (newest, "looking now")]))
     await handle_seerr_comment(app, _payload(
         reporter="x", commenter="y", text="me too"))
     assert _sent(app) == sorted([ADMIN_TG, REPORTER_TG])
@@ -214,8 +217,10 @@ async def test_text_matches_across_line_endings_and_edge_spaces():
     assert _sent(app) == [ADMIN_TG]
 
 
-async def test_an_empty_comment_is_dropped_whoever_wrote_it():
-    app = _app(_issue(writers=[(REPORTER_SID, ""), (ADMIN_SID, "x")]))
+@pytest.mark.parametrize("writer,other", [(REPORTER_SID, ADMIN_SID),
+                                          (ADMIN_SID, REPORTER_SID)])
+async def test_an_empty_comment_is_dropped_whoever_wrote_it(writer, other):
+    app = _app(_issue(writers=[(writer, ""), (other, "x")]))
     await handle_seerr_comment(app, _payload(
         reporter="x", commenter="y", text="   "))
     assert _sent(app) == []
@@ -240,9 +245,10 @@ async def test_an_unknown_writer_is_one_notice_when_admin_is_the_reporter():
     assert _sent(app) == [ADMIN_TG]
 
 
-async def test_the_reminders_own_comment_is_not_announced_whoever_is_newest():
-    app = _app(_issue(commenter_id=REPORTER_SID, writers=[
-        (ADMIN_SID, "reminder text"), (REPORTER_SID, "hi")]))
+@pytest.mark.parametrize("newest", [REPORTER_SID, ADMIN_SID])
+async def test_the_reminders_own_comment_is_not_announced_whoever_is_newest(newest):
+    app = _app(_issue(commenter_id=newest, writers=[
+        (ADMIN_SID, "reminder text"), (newest, "hi")]))
     reminder_marks.mark(app.bot_data, 42, "reminder text")
     await handle_seerr_comment(app, _payload(
         reporter="x", commenter="y", text="reminder text"))

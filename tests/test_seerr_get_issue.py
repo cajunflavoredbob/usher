@@ -120,7 +120,7 @@ async def test_ids_are_none_when_seerr_omits_them(monkeypatch):
     assert issue.last_comment_user_id is None
 
 
-async def test_every_comment_keeps_its_writer_id_and_text_original_report_first(monkeypatch):
+async def test_every_comment_keeps_its_writer_id_and_trimmed_text_original_report_first(monkeypatch):
     issue = await _client(monkeypatch, _payload([
         {"message": " broken ", "user": {"id": 5}},
         {"message": "on it", "user": {"id": 1}},

@@ -262,7 +262,7 @@ class IssueListItem:
     last_comment_user_id: Optional[int] = None  # Seerr user id behind the newest
                                # comment (the original report counts when there
                                # are no replies). Populated by get_issue only.
-    comment_writers: list = field(default_factory=list)  # (Seerr user id or None,
+    comment_writers: list[tuple[Optional[int], str]] = field(default_factory=list)  # (Seerr user id or None,
                                # message) of every comment, the original report
                                # first, in Seerr's order. get_issue only.
     rating_key: Optional[str] = None   # Plex ratingKey of the title (media.ratingKey);
