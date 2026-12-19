@@ -1,14 +1,20 @@
 """The Ticket follow-up job.
 
 An hourly job walks the open `ticket_followups` rows (one per Ticket Usher
-filed). For a Ticket with no Auto-fix, the Admin gets one DM at
-the Follow-up delay and one at the Auto-close age, naming the title, Issue
-type, description and age, with buttons for the Ticket detail and the Fix
-menu. Those Tickets are never closed by the job. A Ticket found closed in
-Seerr is marked closed and skipped; the Admin's own Tickets get no reminder.
+filed). For a Ticket with no Auto-fix, one reminder goes at the Follow-up
+delay and one at the Auto-close age, to whoever owes the next reply
+(`_followup_no_autofix`). When the Admin commented last, that is the
+Reporter: a DM and a comment on the Ticket made as the Admin, both with the
+Admin's reminder text (`reminder_text`). Otherwise (the Reporter or anyone
+else commented last, no one has replied since the report, or the last
+commenter or the Admin's Seerr accounts can't be told) it is the Admin: a DM
+naming the title, Issue type, description and age, with buttons for the
+Ticket detail and the Fix menu. Those Tickets are never closed by the job. A
+Ticket found closed in Seerr is marked closed and skipped; the Admin's own
+Tickets get no reminder.
 
-A step's sent time is written before its DM, so a failed send is not retried
-every hour (the poller's "lose one notice rather than spam" policy).
+A step's sent time is written before its message, so a failed send is not
+retried every hour (the poller's "lose one notice rather than spam" policy).
 
 A Ticket with an Auto-fix (`_followup_after_autofix`): once no Fix for it is
 pending (its own or the bot's retry) and the Follow-up delay has passed since
@@ -30,14 +36,18 @@ from telegram.ext import ContextTypes
 from const import db_time, parse_db_time
 from http_util import NotFoundAPIError
 from seerr import ISSUE_STATUS_RESOLVED
+from settings import DEFAULT_FOLLOWUP_REMINDER_TEXT
 from store import (AUTO_CLOSE_NOTE_PREFIX, FOLLOWUP_ADMIN_CLOSE, FOLLOWUP_ADMIN_DELAY, FOLLOWUP_ASKED,
                    FOLLOWUP_AUTO_CLOSED, TicketFollowup, UserStore)
 
-from bot.callback_prefixes import FOLLOWUP_ANSWER, RESOLVE, TK_FIX, TK_OPEN
+from bot import reminder_marks
+from bot.callback_prefixes import (FOLLOWUP_ANSWER, RESOLVE, TK_FIX, TK_OPEN,
+                                   TK_REPLY)
 from bot.hub import keyboard_callbacks
 from bot.resolve_flow import close_as_reporter, reporter_identity
 from bot.shared import (ISSUE_TYPES, end_action, mark_followup, record_btn,
                         truncate_message, try_begin_action)
+from bot.webhook_handlers import admin_seerr_ids
 
 logger = logging.getLogger("usher")
 
@@ -77,22 +87,24 @@ def _reminder_text(row: TicketFollowup, issue, age: timedelta) -> str:
     ]))
 
 
-async def _remind_admin(app, store: UserStore, row: TicketFollowup,
-                        issue, age: timedelta, admin_id: int,
-                        now: datetime, *, at_close_age: bool) -> None:
+async def _claim_reminder(store: UserStore, row: TicketFollowup,
+                          now: datetime, *, at_close_age: bool) -> bool:
     """Claim the step (and the delay step too at the close age, so a Ticket
-    that is past both gets one reminder, not two), then send the DM."""
+    that is past both gets one reminder, not two). False when it was already
+    claimed."""
     stamp = db_time(now)
     if at_close_age:
         await store.claim_ticket_followup_step(
             row.ticket_id, FOLLOWUP_ADMIN_DELAY, stamp)
-        claimed = await store.claim_ticket_followup_step(
+        return await store.claim_ticket_followup_step(
             row.ticket_id, FOLLOWUP_ADMIN_CLOSE, stamp)
-    else:
-        claimed = await store.claim_ticket_followup_step(
-            row.ticket_id, FOLLOWUP_ADMIN_DELAY, stamp)
-    if not claimed:
-        return
+    return await store.claim_ticket_followup_step(
+        row.ticket_id, FOLLOWUP_ADMIN_DELAY, stamp)
+
+
+async def _remind_admin(app, row: TicketFollowup, issue, age: timedelta,
+                        admin_id: int) -> None:
+    """The Admin's reminder DM; the step is already claimed."""
     try:
         sent = await app.bot.send_message(
             chat_id=admin_id, text=_reminder_text(row, issue, age),
@@ -102,6 +114,75 @@ async def _remind_admin(app, store: UserStore, row: TicketFollowup,
     except Exception:
         logger.exception("ticket #%d reminder DM failed (not retried)",
                          row.ticket_id)
+
+
+def reminder_text(template: Optional[str], label: str, *,
+                  for_html: bool) -> str:
+    """The Admin's reminder text for the Reporter: the default when the
+    template is empty, `{title}` replaced by the Ticket's title (`your Ticket`
+    when the row has no label). Only that exact token is replaced, once, so
+    other braces stay as written and the title is never read as a
+    placeholder. `for_html` escapes the whole result once, for an HTML
+    Telegram DM; the Seerr comment takes it as is."""
+    text = (template or "").strip() or DEFAULT_FOLLOWUP_REMINDER_TEXT
+    title = label or "your Ticket"
+    out = text.replace("{title}", title)
+    return html.escape(out, quote=False) if for_html else out
+
+
+async def _remind_reporter(app, store: UserStore, row: TicketFollowup,
+                           template: str) -> None:
+    """The Reporter's reminder; the step is already claimed. A comment on the
+    Ticket as the Admin, marked first so the comment webhook does not DM the
+    Reporter about it, then the Reporter's DM (not for an unlinked
+    Reporter). Each failure is logged and does not stop the other."""
+    comment = reminder_text(template, row.label, for_html=False)
+    reminder_marks.mark(app.bot_data, row.ticket_id)
+    try:
+        await app.bot_data["seerr"].add_issue_comment(
+            row.ticket_id, comment, as_plex_token=None)
+    except Exception:
+        reminder_marks.clear(app.bot_data, row.ticket_id)
+        logger.exception("ticket #%d reminder comment failed (not retried)",
+                         row.ticket_id)
+    try:
+        if await store.get(row.user_id) is None:
+            return
+        sent = await app.bot.send_message(
+            chat_id=row.chat_id, parse_mode="HTML",
+            disable_web_page_preview=True,
+            text=truncate_message(reminder_text(
+                template, row.label, for_html=True)),
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    "💬 Reply", callback_data=f"{TK_REPLY}:{row.ticket_id}"),
+                InlineKeyboardButton(
+                    "📜 History", callback_data=f"{TK_OPEN}:{row.ticket_id}"),
+            ]]))
+        record_btn(app, row.user_id, sent)
+    except Exception:
+        logger.exception("ticket #%d reminder DM failed (not retried)",
+                         row.ticket_id)
+
+
+async def _admin_commented_last(app, store: UserStore, issue,
+                                admin_id: int) -> bool:
+    """True when the Ticket's newest comment (the report counts) is by the
+    Admin's Seerr account and the Ticket is someone else's. False for
+    anything else, including when the last commenter, the Reporter or the
+    Admin's accounts can't be told: then the Admin is reminded and no comment
+    is posted on a guess."""
+    last = getattr(issue, "last_comment_user_id", None)
+    reporter = getattr(issue, "created_by_id", None)
+    if not isinstance(last, int) or not isinstance(reporter, int):
+        return False
+    try:
+        admin_ids = await admin_seerr_ids(app, await store.get(admin_id))
+    except Exception:
+        logger.warning("couldn't tell the Admin's Seerr accounts",
+                       exc_info=True)
+        return False
+    return last in admin_ids and reporter not in admin_ids
 
 
 def _asked_markup(ticket_id: int) -> InlineKeyboardMarkup:
@@ -341,8 +422,13 @@ async def _followup_no_autofix(app, store: UserStore, row: TicketFollowup,
     if issue.status == ISSUE_STATUS_RESOLVED:
         await store.mark_ticket_followup_closed(row.ticket_id)
         return
-    await _remind_admin(app, store, row, issue, age, admin_id, now,
-                        at_close_age=at_close)
+    if not await _claim_reminder(store, row, now, at_close_age=at_close):
+        return
+    if await _admin_commented_last(app, store, issue, admin_id):
+        await _remind_reporter(app, store, row,
+                               settings.followup_reminder_text)
+    else:
+        await _remind_admin(app, row, issue, age, admin_id)
 
 
 async def run_ticket_followups(app, now: Optional[datetime] = None) -> None:

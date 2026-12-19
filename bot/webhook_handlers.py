@@ -18,6 +18,7 @@ from bot.callback_prefixes import TK_OPEN, TK_REPLY
 from bot.follows import notice_markup
 from bot.file_languages import ticket_languages_line
 from bot.playback import playback_lines
+from bot.reminder_marks import take as take_reminder_mark
 from bot.request_admin import admin_request_kb, seerr_link
 from bot.shared import (
     ISSUE_TYPE_LABELS,
@@ -91,7 +92,9 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
     """Process an ISSUE_COMMENT webhook and notify the other party in the
     conversation: the reporter when someone else comments, and the admin when
     the reporter (or a third party) comments. Whoever wrote the comment is
-    never notified about their own comment."""
+    never notified about their own comment. The follow-up job's reminder
+    comment (see bot.reminder_marks) and its no-reply note are not announced:
+    the Reporter gets a message of the job's own for each."""
     if not app.bot_data["settings_store"].settings.tg_notify_issues:
         return
     ticket = payload.get("issue") or {}
@@ -141,6 +144,10 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
             commenter_username and admin_plex
             and commenter_username.lower() == admin_plex.lower()
         )
+    # The follow-up job's reminder to the Reporter is its own comment: the
+    # Reporter got a DM for it, so this comment is not announced as well.
+    if commenter_is_admin and take_reminder_mark(app.bot_data, ticket_id):
+        return
     if commenter_sid is not None and reporter_sid is not None:
         commenter_is_reporter = commenter_sid == reporter_sid
     else:

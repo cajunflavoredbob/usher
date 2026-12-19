@@ -116,6 +116,14 @@ WHOLE_NUMBER_LIMITS = {
 }
 
 
+def reminder_text_or_default(value) -> str:
+    """The Ticket reminder text trimmed, or the default when it is not text
+    or is empty."""
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return DEFAULT_FOLLOWUP_REMINDER_TEXT
+
+
 def ticket_ages_error(delay_days: int, close_days: int) -> str:
     """The reason when the Auto-close age is not greater than the Follow-up
     delay, else empty. The rule the panel's Tickets page and the bot's
@@ -151,6 +159,14 @@ class AdminAccount:
 DEFAULT_DAILY_AUTOFIX_LIMIT = 3
 DEFAULT_FOLLOWUP_DELAY_DAYS = 3
 DEFAULT_AUTOCLOSE_DAYS = 7
+# The Ticket reminder text for a Reporter (one text for the DM and the Seerr
+# comment); {title} stands for the Ticket's title.
+DEFAULT_FOLLOWUP_REMINDER_TEXT = (
+    "Just checking in on this Ticket. Is it still a problem? Reply here, or "
+    "close it if it's working now.")
+# The most characters the panel accepts for it (a Telegram message holds
+# 4096, and the title is added to the text).
+FOLLOWUP_REMINDER_MAX = 1000
 DEFAULT_INACTIVE_SHARE_DAYS = 60
 DEFAULT_LOW_DISK_PERCENT = 10
 DEFAULT_LOW_DISK_GB = 0
@@ -255,12 +271,15 @@ class Settings:
     # When True, a Reporter's Auto-fix that comes back as a repeat makes the
     # bot run Mark Failed once by itself. Off by default (it blocklists).
     autofix_blocklist_on_repeat: bool = False
-    # Ticket follow-ups: the hourly job reminds the Admin (and, after an
-    # Auto-fix, asks the Reporter) once a Ticket is followup_delay_days old,
-    # and again at autoclose_days, which must be greater than the delay.
+    # Ticket follow-ups: the hourly job reminds whoever owes the next reply
+    # on a Ticket (the Admin, or the Reporter when the Admin commented last,
+    # with followup_reminder_text) once it is followup_delay_days old and
+    # again at autoclose_days, which must be greater than the delay; after an
+    # Auto-fix it asks the Reporter instead.
     ticket_followups_enabled: bool = True
     followup_delay_days: int = DEFAULT_FOLLOWUP_DELAY_DAYS
     autoclose_days: int = DEFAULT_AUTOCLOSE_DAYS
+    followup_reminder_text: str = DEFAULT_FOLLOWUP_REMINDER_TEXT
     webhook_secret: str = ""
     # Admin dismissed the "Seerr's New Plex Sign-In is enabled" banner.
     # Cleared automatically whenever a check observes the setting OFF, so
@@ -416,6 +435,8 @@ class Settings:
                 data.get("ticket_followups_enabled", True)),
             followup_delay_days=delay_days,
             autoclose_days=close_days,
+            followup_reminder_text=reminder_text_or_default(
+                data.get("followup_reminder_text")),
             webhook_secret=data.get("webhook_secret", "") or "",
             seerr_new_plex_login_ack=bool(data.get("seerr_new_plex_login_ack")),
             webhook_pending=bool(data.get("webhook_pending")),

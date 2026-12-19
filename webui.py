@@ -93,6 +93,7 @@ from settings import (
     DEFAULT_BAZARR_SEARCHES_PER_PASS,
     DEFAULT_DAILY_AUTOFIX_LIMIT,
     DEFAULT_FOLLOWUP_DELAY_DAYS,
+    FOLLOWUP_REMINDER_MAX,
     MONTHLY_WHEN,
     PBKDF2_ITERATIONS,
     SABNZBD_BOOST_CHOICES,
@@ -101,6 +102,7 @@ from settings import (
     WHOLE_NUMBER_LIMITS,
     hash_password,
     public_base_url,
+    reminder_text_or_default,
     iterations_of,
     linked_user_label,
     parse_id_list,
@@ -1995,7 +1997,7 @@ def _form_tickets(c: _Ctx) -> str:
     <input type="checkbox" id="ticket-followups" name="ticket_followups_enabled"{v.checked("ticket_followups_enabled")}>
     Follow up on open Tickets
   </label>
-  <div class="note">Applies to Tickets filed through Usher. When no Auto-fix ran, you get a reminder once at the Follow-up delay and once at the Auto-close age; Usher never closes those Tickets. When an Auto-fix ran, the Reporter is asked once at the Follow-up delay (after the fix ends), and Usher closes the Ticket if there is no reply by the Auto-close age.</div>
+  <div class="note">Applies to Tickets filed through Usher. When no Auto-fix ran, a reminder goes once at the Follow-up delay and once at the Auto-close age to whoever owes the next reply: you, when the Reporter (or anyone else) commented last or no one has replied since the report, or the Reporter, when you commented last. The Reporter gets the reminder text below as a message and as a comment on the Ticket made as you. Usher never closes those Tickets. When an Auto-fix ran, the Reporter is asked once at the Follow-up delay (after the fix ends), and Usher closes the Ticket if there is no reply by the Auto-close age.</div>
 
   <label>Follow-up delay (days)</label>
   <input type="text" name="followup_delay_days" value="{_esc(v.text("followup_delay_days"))}" inputmode="numeric" pattern="[0-9]+" required>
@@ -2004,6 +2006,10 @@ def _form_tickets(c: _Ctx) -> str:
   <label>Auto-close age (days)</label>
   <input type="text" name="autoclose_days" value="{_esc(v.text("autoclose_days"))}" inputmode="numeric" pattern="[0-9]+" required>
   <div class="note">Must be greater than the Follow-up delay. Default {DEFAULT_AUTOCLOSE_DAYS}.</div>
+
+  <label for="followup-reminder-text">Reminder text for the Reporter</label>
+  <textarea id="followup-reminder-text" name="followup_reminder_text" rows="3" maxlength="{FOLLOWUP_REMINDER_MAX}">{_esc(v.text("followup_reminder_text"))}</textarea>
+  <div class="note">Sent to the Reporter when you commented last, and posted on the Ticket. {{title}} becomes the Ticket's title. Up to {FOLLOWUP_REMINDER_MAX} characters. Leave it empty for the default.</div>
 
   <div class="btn-row divided">
     <button type="submit">Save</button>{c.marker("tickets")}
@@ -3400,7 +3406,8 @@ async def autofix_post(request: web.Request) -> web.Response:
 
 
 async def tickets_post(request: web.Request) -> web.Response:
-    """The Tickets page: follow-ups on or off, the delay and the auto-close age."""
+    """The Tickets page: follow-ups on or off, the delay, the auto-close age
+    and the reminder text."""
     store: SettingsStore = request.app["settings_store"]
     form = await request.post()
     csrf_resp = _csrf_check_or_403(request, form)
@@ -3417,6 +3424,17 @@ async def tickets_post(request: web.Request) -> web.Response:
     err = ticket_ages_error(ages["followup_delay_days"], ages["autoclose_days"])
     if err:
         return _topic_error(request, "tickets", err, form)
+    # The reminder text: a field not sent keeps the saved text, an empty one
+    # means the default.
+    if form.get("followup_reminder_text") is not None:
+        text = reminder_text_or_default(
+            str(form.get("followup_reminder_text")).replace("\r\n", "\n"))
+        if len(text) > FOLLOWUP_REMINDER_MAX:
+            return _topic_error(
+                request, "tickets",
+                f"Reminder text must be {FOLLOWUP_REMINDER_MAX} characters "
+                "or fewer.", form)
+        s.followup_reminder_text = text
     s.followup_delay_days = ages["followup_delay_days"]
     s.autoclose_days = ages["autoclose_days"]
     s.ticket_followups_enabled = form.get("ticket_followups_enabled") is not None

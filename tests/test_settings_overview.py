@@ -305,7 +305,7 @@ async def test_each_arr_page_holds_its_own_url_key_test_and_save(client, page, k
 async def test_the_tickets_page_holds_the_follow_up_fields(client):
     html = await (await _get(client, "/admin/tickets")).text()
     for name in ("ticket_followups_enabled", "followup_delay_days",
-                 "autoclose_days"):
+                 "autoclose_days", "followup_reminder_text"):
         assert f'name="{name}"' in html
     assert 'name="daily_autofix_limit"' not in html
     assert 'name="radarr_url"' not in html
@@ -362,7 +362,7 @@ async def test_saving_one_page_never_changes_another_pages_fields(client, page):
             "daily_autofix_limit", "daily_autofix_unlimited",
             "autofix_blocklist_on_repeat", "autofix_add_new_linked"},
         "tickets": {"ticket_followups_enabled", "followup_delay_days",
-                    "autoclose_days"},
+                    "autoclose_days", "followup_reminder_text"},
     }[page]
     s = client.store.settings
     # Give every other page's fields distinctive saved values.

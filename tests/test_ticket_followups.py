@@ -4,6 +4,8 @@ controllable clock over a real store and a fake Seerr), the closed-webhook
 mark, and the three panel settings."""
 from __future__ import annotations
 
+import json
+import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -320,3 +322,100 @@ async def test_panel_refuses_bad_ages_with_a_message(client, delay, close):
             or "must be a whole number of 1 or more" in text)
     s = webui.SettingsStore(client.path).settings
     assert (s.followup_delay_days, s.autoclose_days) == (3, 7)
+
+
+# --- the reminder text (#154) ----------------------------------------------
+
+def test_the_reminder_text_defaults_and_round_trips():
+    from settings import DEFAULT_FOLLOWUP_REMINDER_TEXT
+    s = Settings()
+    assert s.followup_reminder_text == DEFAULT_FOLLOWUP_REMINDER_TEXT
+    assert "{title}" not in DEFAULT_FOLLOWUP_REMINDER_TEXT
+    s.followup_reminder_text = "Any news on {title}?"
+    again = Settings.from_dict(s.to_dict())
+    assert again.followup_reminder_text == "Any news on {title}?"
+
+
+@pytest.mark.parametrize("saved", [{}, {"followup_reminder_text": ""},
+                                   {"followup_reminder_text": " \n\t "},
+                                   {"followup_reminder_text": None},
+                                   {"followup_reminder_text": 5}])
+def test_an_old_file_or_an_empty_text_loads_the_default(saved):
+    from settings import DEFAULT_FOLLOWUP_REMINDER_TEXT
+    assert Settings.from_dict(saved).followup_reminder_text == (
+        DEFAULT_FOLLOWUP_REMINDER_TEXT)
+
+
+def test_a_saved_text_loads_trimmed():
+    s = Settings.from_dict({"followup_reminder_text": "  Still there?\n"})
+    assert s.followup_reminder_text == "Still there?"
+
+
+async def test_panel_shows_the_default_text_in_its_own_field(client):
+    from settings import DEFAULT_FOLLOWUP_REMINDER_TEXT
+    r = await client.get("/admin/tickets",
+                         cookies={webui.SESSION_COOKIE: _SESSION})
+    html = await r.text()
+    assert re.search(r'<textarea[^>]*name="followup_reminder_text"[^>]*>'
+                     + re.escape(DEFAULT_FOLLOWUP_REMINDER_TEXT)
+                     + r'</textarea>', html)
+    assert "{title}" in html
+
+
+async def test_panel_saves_the_text_and_it_is_in_the_settings_file(client):
+    r = await _post(client, followup_delay_days="3", autoclose_days="7",
+                    followup_reminder_text="Any news on {title}?\r\nReply.")
+    assert r.status == 200
+    saved = webui.SettingsStore(client.path).settings
+    assert saved.followup_reminder_text == "Any news on {title}?\nReply."
+    # The backup zips this file as it is (webui.backup_download).
+    on_disk = json.loads(client.path.read_text(encoding="utf-8"))
+    assert on_disk["followup_reminder_text"] == "Any news on {title}?\nReply."
+
+
+async def test_panel_saving_an_empty_text_stores_the_default(client):
+    from settings import DEFAULT_FOLLOWUP_REMINDER_TEXT
+    await _post(client, followup_delay_days="3", autoclose_days="7",
+                followup_reminder_text="Custom")
+    r = await _post(client, followup_delay_days="3", autoclose_days="7",
+                    followup_reminder_text="  ")
+    assert r.status == 200
+    assert webui.SettingsStore(client.path).settings.followup_reminder_text == (
+        DEFAULT_FOLLOWUP_REMINDER_TEXT)
+
+
+async def test_panel_save_without_the_text_field_keeps_the_saved_text(client):
+    await _post(client, followup_delay_days="3", autoclose_days="7",
+                followup_reminder_text="Custom")
+    await _post(client, followup_delay_days="3", autoclose_days="8")
+    assert webui.SettingsStore(client.path).settings.followup_reminder_text == (
+        "Custom")
+
+
+async def test_panel_takes_a_text_of_exactly_the_limit(client):
+    exact = "x" * webui.FOLLOWUP_REMINDER_MAX
+    r = await _post(client, followup_delay_days="3", autoclose_days="7",
+                    followup_reminder_text=exact)
+    assert r.status == 200
+    assert webui.SettingsStore(client.path).settings.followup_reminder_text == (
+        exact)
+
+
+async def test_panel_refuses_a_text_over_the_limit_and_keeps_what_was_typed(
+        client):
+    long = "x" * (webui.FOLLOWUP_REMINDER_MAX + 1)
+    r = await _post(client, followup_delay_days="3", autoclose_days="7",
+                    followup_reminder_text=long)
+    assert r.status == 400
+    text = await r.text()
+    assert f"{webui.FOLLOWUP_REMINDER_MAX} characters or fewer" in text
+    assert long in text
+    assert webui.SettingsStore(client.path).settings.followup_reminder_text != (
+        long)
+
+
+async def test_panel_note_says_who_gets_the_reminder(client):
+    r = await client.get("/admin/tickets",
+                         cookies={webui.SESSION_COOKIE: _SESSION})
+    html = await r.text()
+    assert "whoever owes the next reply" in html
