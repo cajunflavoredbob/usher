@@ -931,7 +931,7 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     #    nothing.
     #  - What's new on a /help message: read-only, it only sends a new
     #    message, and a /help message is not recorded. In a group the owner
-    #    check above still applies.
+    #    check below still applies.
     #  - Approve/Ignore on an Access ask DM: Admin-only, and each ask is acted
     #    on once (the ask's status is re-read before anything happens).
     #  - More like this sits on detail cards, which are not in the history. It

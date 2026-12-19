@@ -483,7 +483,7 @@ def test_latest_notes_are_html_escaped():
     assert "• Use &lt;b&gt; &amp; more" in latest_user_notes(rels, "1.0.0")
 
 
-def test_a_release_whose_notes_cannot_fit_counts_as_having_none():
+def test_a_release_whose_first_bullet_cannot_fit_counts_as_having_none():
     rels = parse_changelog(_log(_users_release("1.1.0", "w" * 4000),
                                 _users_release("1.0.0", "Small.")))
     out = latest_user_notes(rels, "1.1.0")

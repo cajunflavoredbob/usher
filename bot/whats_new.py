@@ -16,7 +16,11 @@ by a later baseline write, and two unanswered updates in a row lose nothing.
 Send to users creates the Broadcast job (kind WHATS_NEW_KIND) and sets the
 Users mark in one store transaction, only if the mark is still what the
 handler read; Don't send sets the mark the same way. Nothing in the startup
-rule may stop startup."""
+rule may stop startup.
+
+The module also owns the What's new button on the /help message: it shows the
+notes of the latest release that has any, read from CHANGELOG.md at /help time
+and again at the tap, and touches neither mark."""
 from __future__ import annotations
 
 import logging
@@ -129,7 +133,7 @@ async def _announce(app, current: str, path: Path) -> None:
 def latest_notes_text() -> str:
     """The text the /help What's new button opens, read from CHANGELOG.md now;
     empty when the file is missing or unreadable or holds no For users notes
-    for the running version or an older one."""
+    for the running version or an older one whose first bullet fits."""
     try:
         releases = parse_changelog(CHANGELOG_PATH.read_text(encoding="utf-8"))
     except (OSError, UnicodeError) as exc:
@@ -149,15 +153,19 @@ def help_markup() -> Optional[InlineKeyboardMarkup]:
 
 
 async def whats_new_view(update, ctx) -> None:
-    """The /help What's new button, for anyone: send the latest notes as a new
-    message, or answer with a short line and send nothing when there are
-    none now."""
+    """The /help What's new button, for anyone the gate lets through: send the
+    latest notes as a new message, or answer with a short line and send
+    nothing when there are none now."""
     q = update.callback_query
     text = latest_notes_text()
     if not text:
         await q.answer("There are no release notes to show right now.")
         return
-    await q.answer()
+    try:
+        await q.answer()
+    except Exception as exc:
+        logger.warning("What's new button: the tap's answer failed: %s", exc,
+                       exc_info=exc)
     await q.message.reply_text(text, parse_mode="HTML")
 
 

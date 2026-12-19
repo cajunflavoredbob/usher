@@ -9,7 +9,8 @@ import pytest
 import bot.app as app_mod
 import bot.whats_new as wn
 from bot.callback_prefixes import WHATS_NEW_VIEW
-from bot.shared import _GATE_EXEMPT_PREFIXES, global_btn_gate
+from bot.shared import _GATE_EXEMPT_PREFIXES, global_btn_gate, record_btn
+from telegram.error import BadRequest
 from telegram.ext import ApplicationHandlerStop
 from tests._handler_harness import make_ctx, make_link, make_update
 
@@ -71,7 +72,7 @@ async def test_help_still_works_with_the_changelog_missing(tmp_path, monkeypatch
     assert "Requests" in call["text"]
 
 
-async def test_start_keeps_the_text_and_has_no_button(changelog):
+async def test_start_has_no_button(changelog):
     upd = make_update(text="/start", user_id=USER)
     await app_mod.cmd_start(upd, _ctx())
     assert _buttons(upd.effective_message.reply_calls[0]) == []
@@ -113,8 +114,56 @@ async def test_a_tap_when_the_changelog_has_no_notes_sends_nothing(changelog):
     assert upd.effective_message.reply_calls == []
 
 
-def test_the_button_is_gate_exempt_so_an_old_help_message_still_works():
+def test_the_button_prefix_is_gate_exempt():
     assert WHATS_NEW_VIEW in _GATE_EXEMPT_PREFIXES
+
+
+async def test_a_dm_tap_on_an_old_help_message_passes_the_gate(changelog):
+    ctx = _ctx()
+    record_btn(ctx.application, USER,
+               SimpleNamespace(message_id=555, chat_id=100))
+    upd = make_update(callback_data=WHATS_NEW_VIEW, user_id=USER,
+                      message_id=100)
+    q = upd.callback_query
+    q.message.chat = SimpleNamespace(id=100, type="private")
+    await global_btn_gate(upd, ctx)
+    assert q.answers == []
+
+
+def _group_tap(ctx, tapper):
+    upd = make_update(callback_data=WHATS_NEW_VIEW, user_id=tapper,
+                      chat_id=-500)
+    q = upd.callback_query
+    q.message.chat = SimpleNamespace(id=-500, type="group")
+    q.message.reply_to_message = SimpleNamespace(
+        from_user=SimpleNamespace(id=USER, is_bot=False))
+    return upd
+
+
+async def test_the_member_help_was_sent_to_passes_the_gate_in_a_group(
+        changelog):
+    upd = _group_tap(_ctx(), USER)
+    await global_btn_gate(upd, _ctx())
+    assert upd.callback_query.answers == []
+
+
+@pytest.mark.parametrize("who,linked", [(USER, True), (USER, False),
+                                         (ADMIN, True)])
+async def test_help_in_a_group_carries_the_button(changelog, who, linked):
+    upd = make_update(text="/help", user_id=who, chat_id=-500)
+    upd.effective_chat.type = "group"
+    await app_mod.cmd_help(upd, _ctx(linked=linked))
+    assert _buttons(upd.effective_message.reply_calls[0]) == [WHATS_NEW_VIEW]
+
+
+async def test_a_failed_answer_still_sends_the_notes(changelog):
+    upd = make_update(callback_data=WHATS_NEW_VIEW, user_id=USER)
+
+    async def boom(*a, **k):
+        raise BadRequest("Query is too old")
+    upd.callback_query.answer = boom
+    await wn.whats_new_view(upd, _ctx())
+    assert len(upd.effective_message.reply_calls) == 1
 
 
 async def test_the_gate_still_refuses_another_group_member(changelog):
