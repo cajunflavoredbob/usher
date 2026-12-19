@@ -158,6 +158,8 @@ async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                         ctx, fix, extra, repeat=repeat,
                         refunded=refunded and _limit_enforced(ctx),
                         retrying=retrying)
+                    if repeat is None:
+                        await _ask_reporter_on_ticket(ctx, fix)
                 elif not waiting_on_plex:
                     await _paint_progress(ctx, store, fix)
             except NotFoundAPIError:
@@ -652,6 +654,64 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
         record_btn(ctx.application, fix.user_id, sent)
     except Exception as exc:
         logger.exception("notify_complete send_message failed for fix %d", fix.id, exc_info=exc)
+
+
+def _is_admin_fix(ctx, fix) -> bool:
+    """True for a Fix the Admin started from the Fix menu: it has its own
+    name, belongs to a Ticket and is the Admin's. A Reporter's Auto-fix has
+    no name, and the bot's own retry after a Repeat has none either."""
+    admin_id = ctx.bot_data.get("admin_id")
+    return bool(fix.action_name and fix.ticket_id
+                and admin_id is not None and fix.user_id == admin_id)
+
+
+def _reporter_question(fix) -> str:
+    """The comment that asks the Reporter whether the Ticket is resolved,
+    naming what was replaced: a movie, one episode, the several episodes
+    that shared one file, a whole season with its episode count, or a
+    whole show with its episode count."""
+    count = len(fix.tracked_episode_ids())
+    episodes = "1 episode" if count == 1 else f"{count} episodes"
+    if fix.sonarr_season is not None:
+        what = f"all {episodes} of {fix.label}"
+    elif count > 1:
+        what = f"{fix.label} and the {count - 1} other " + (
+            "episode" if count == 2 else "episodes") + " in the same file"
+    else:
+        what = fix.label
+    return (f"Replaced {what}. Is it working now? Reply here if not, or "
+            "close the Ticket if it is.")
+
+
+async def _ask_reporter_on_ticket(ctx: ContextTypes.DEFAULT_TYPE, fix) -> None:
+    """After an Admin's Fix on someone else's Ticket completes, comment on
+    the Ticket as the Admin (the API key's account) to ask the Reporter
+    whether it is resolved. Runs once, from the completion branch of the
+    poller, after the Admin's own DM. Skipped when the Reporter is the Admin
+    or cannot be told apart from the Admin. Never raises: a Seerr error is
+    logged and nothing else waits on it. Usher's comment webhook sees the
+    Admin as the commenter, so it DMs the Reporter and not the Admin."""
+    if not _is_admin_fix(ctx, fix):
+        return
+    try:
+        seerr = ctx.bot_data["seerr"]
+        issue = await seerr.get_issue(fix.ticket_id)
+        reporter_id = getattr(issue, "created_by_id", None)
+        admin_link = await ctx.bot_data["store"].get(
+            ctx.bot_data["admin_id"])
+        from bot.webhook_handlers import _admin_seerr_ids
+        admin_ids = await _admin_seerr_ids(ctx.application, admin_link)
+        if not isinstance(reporter_id, int) or not admin_ids:
+            logger.info("no comment on ticket #%d: can't tell the Reporter "
+                        "from the Admin", fix.ticket_id)
+            return
+        if reporter_id in admin_ids:
+            return
+        await seerr.add_issue_comment(fix.ticket_id, _reporter_question(fix),
+                                      as_plex_token=None)
+    except Exception:
+        logger.exception("couldn't ask the Reporter on ticket #%d after the "
+                         "Fix", fix.ticket_id)
 
 
 async def _notify_timeout(ctx: ContextTypes.DEFAULT_TYPE, fix,
