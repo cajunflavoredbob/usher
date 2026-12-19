@@ -70,12 +70,12 @@ The kind of problem a Ticket describes: Video, Audio, Subtitles, or Other.
 **Scope**:
 The part of a show a Ticket covers: one episode, one season, or all seasons. The bot itself offers one episode or a whole season (Specials go to Seerr as season 0, which Seerr treats as all seasons) and has no all-seasons button; a whole-show Ticket is made in Seerr's own UI.
 
+**Reminder**:
+The message Usher sends about an open Ticket with no Auto-fix, once at the Follow-up delay and once at the Auto-close age (only one if the Ticket is already past both), to whoever owes the next reply. When the Reporter, anyone else or no one has commented last, or Usher can't tell, that is the Admin, by DM. When the Admin commented last, that is the Reporter: a comment on the Ticket made as the Admin, and a DM too when the Reporter is linked, both with the Reminder text the Admin sets on the panel's Tickets page. The text can hold `{title}`, and an empty text means the default. The Admin's own Tickets get none. A Ticket with an Auto-fix asks the Reporter whether it works now instead.
+_Avoid_: nudge
+
 **Fix**:
 Replacing a bad file named in a Ticket. The Admin can also Fix a whole season or a whole show: Redownload or Mark failed first shows a confirm with the count of episode files, then replaces only the episodes that have a file, with one Progress card for the run. Specials are left out of a whole show.
-
-**Reminder**:
-The message Usher sends about an open Ticket with no Auto-fix, once at the Follow-up delay and once at the Auto-close age, to whoever owes the next reply. When the Reporter, anyone else or no one has commented last, or Usher can't tell, that is the Admin, by DM. When the Admin commented last, that is the Reporter, by DM and by a comment on the Ticket made as the Admin, both with the Reminder text the Admin sets on the panel's Tickets page. The text can hold `{title}`, and an empty text means the default. The Admin's own Tickets get none. A Ticket with an Auto-fix asks the Reporter whether it works now instead.
-_Avoid_: nudge
 
 **Redownload**:
 A Fix that deletes the file and searches for it again.

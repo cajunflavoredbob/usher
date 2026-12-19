@@ -2,16 +2,17 @@
 
 An hourly job walks the open `ticket_followups` rows (one per Ticket Usher
 filed). For a Ticket with no Auto-fix, one reminder goes at the Follow-up
-delay and one at the Auto-close age, to whoever owes the next reply
-(`_followup_no_autofix`). When the Admin commented last, that is the
-Reporter: a DM and a comment on the Ticket made as the Admin, both with the
-Admin's reminder text (`reminder_text`). Otherwise (the Reporter or anyone
-else commented last, no one has replied since the report, or the last
-commenter or the Admin's Seerr accounts can't be told) it is the Admin: a DM
-naming the title, Issue type, description and age, with buttons for the
-Ticket detail and the Fix menu. Those Tickets are never closed by the job. A
-Ticket found closed in Seerr is marked closed and skipped; the Admin's own
-Tickets get no reminder.
+delay and one at the Auto-close age (only one if the Ticket is already past
+both), to whoever owes the next reply (`_followup_no_autofix`). When the Admin
+commented last, that is the Reporter: a comment on the Ticket made as the
+Admin, and a DM to the Reporter's own chat when the Reporter is linked, both
+with the Admin's reminder text (`reporter_reminder_text`). Otherwise (the
+Reporter or anyone else commented last, no one has replied since the report,
+or the last commenter can't be told, or no Seerr account of the Admin's is
+known) it is the Admin: a DM naming the title, Issue type, description and
+age, with buttons for the Ticket detail and the Fix menu. Those Tickets are
+never closed by the job. A Ticket found closed in Seerr is marked closed and
+skipped; the Admin's own Tickets get no reminder.
 
 A step's sent time is written before its message, so a failed send is not
 retried every hour (the poller's "lose one notice rather than spam" policy).
@@ -36,7 +37,7 @@ from telegram.ext import ContextTypes
 from const import db_time, parse_db_time
 from http_util import NotFoundAPIError
 from seerr import ISSUE_STATUS_RESOLVED
-from settings import DEFAULT_FOLLOWUP_REMINDER_TEXT
+from settings import reminder_text_or_default
 from store import (AUTO_CLOSE_NOTE_PREFIX, FOLLOWUP_ADMIN_CLOSE, FOLLOWUP_ADMIN_DELAY, FOLLOWUP_ASKED,
                    FOLLOWUP_AUTO_CLOSED, TicketFollowup, UserStore)
 
@@ -47,7 +48,7 @@ from bot.hub import keyboard_callbacks
 from bot.resolve_flow import close_as_reporter, reporter_identity
 from bot.shared import (ISSUE_TYPES, end_action, mark_followup, record_btn,
                         truncate_message, try_begin_action)
-from bot.webhook_handlers import admin_seerr_ids
+from bot.webhook_handlers import admin_seerr_ids, issue_party_ids
 
 logger = logging.getLogger("usher")
 
@@ -69,7 +70,7 @@ def reminder_markup(ticket_id: int) -> InlineKeyboardMarkup:
     ]])
 
 
-def _reminder_text(row: TicketFollowup, issue, age: timedelta) -> str:
+def _admin_reminder_text(row: TicketFollowup, issue, age: timedelta) -> str:
     emoji, name = ISSUE_TYPES.get(issue.issue_type, ISSUE_TYPES[4])
     desc = (issue.description or "").strip() or "(no description)"
     if len(desc) > _DESCRIPTION_MAX:
@@ -107,7 +108,7 @@ async def _remind_admin(app, row: TicketFollowup, issue, age: timedelta,
     """The Admin's reminder DM; the step is already claimed."""
     try:
         sent = await app.bot.send_message(
-            chat_id=admin_id, text=_reminder_text(row, issue, age),
+            chat_id=admin_id, text=_admin_reminder_text(row, issue, age),
             parse_mode="HTML", disable_web_page_preview=True,
             reply_markup=reminder_markup(row.ticket_id))
         record_btn(app, admin_id, sent)
@@ -116,42 +117,42 @@ async def _remind_admin(app, row: TicketFollowup, issue, age: timedelta,
                          row.ticket_id)
 
 
-def reminder_text(template: Optional[str], label: str, *,
-                  for_html: bool) -> str:
+def reporter_reminder_text(template: Optional[str], label: str, *,
+                           for_html: bool) -> str:
     """The Admin's reminder text for the Reporter: the default when the
     template is empty, `{title}` replaced by the Ticket's title (`your Ticket`
-    when the row has no label). Only that exact token is replaced, once, so
-    other braces stay as written and the title is never read as a
-    placeholder. `for_html` escapes the whole result once, for an HTML
-    Telegram DM; the Seerr comment takes it as is."""
-    text = (template or "").strip() or DEFAULT_FOLLOWUP_REMINDER_TEXT
-    title = label or "your Ticket"
-    out = text.replace("{title}", title)
+    when the row has no label). Only that exact token is replaced, everywhere
+    it appears, in one pass, so other braces stay as written and the title is
+    never read as a placeholder. `for_html` escapes the whole result once, for
+    an HTML Telegram DM; the Seerr comment takes it as is."""
+    text = reminder_text_or_default(template)
+    out = text.replace("{title}", _plain_title(label))
     return html.escape(out, quote=False) if for_html else out
 
 
 async def _remind_reporter(app, store: UserStore, row: TicketFollowup,
                            template: str) -> None:
     """The Reporter's reminder; the step is already claimed. A comment on the
-    Ticket as the Admin, marked first so the comment webhook does not DM the
-    Reporter about it, then the Reporter's DM (not for an unlinked
-    Reporter). Each failure is logged and does not stop the other."""
-    comment = reminder_text(template, row.label, for_html=False)
-    reminder_marks.mark(app.bot_data, row.ticket_id)
+    Ticket as the Admin, marked first with its text so the comment webhook
+    does not announce it (the mark stays when the post fails: a timed out post
+    may still have been saved), then the DM to the Reporter's own chat (not
+    for an unlinked Reporter). Each failure is logged and does not stop the
+    other."""
+    comment = reporter_reminder_text(template, row.label, for_html=False)
+    reminder_marks.mark(app.bot_data, row.ticket_id, comment)
     try:
         await app.bot_data["seerr"].add_issue_comment(
             row.ticket_id, comment, as_plex_token=None)
     except Exception:
-        reminder_marks.clear(app.bot_data, row.ticket_id)
         logger.exception("ticket #%d reminder comment failed (not retried)",
                          row.ticket_id)
     try:
         if await store.get(row.user_id) is None:
             return
         sent = await app.bot.send_message(
-            chat_id=row.chat_id, parse_mode="HTML",
+            chat_id=row.user_id, parse_mode="HTML",
             disable_web_page_preview=True,
-            text=truncate_message(reminder_text(
+            text=truncate_message(reporter_reminder_text(
                 template, row.label, for_html=True)),
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton(
@@ -169,12 +170,12 @@ async def _admin_commented_last(app, store: UserStore, issue,
                                 admin_id: int) -> bool:
     """True when the Ticket's newest comment (the report counts) is by the
     Admin's Seerr account and the Ticket is someone else's. False for
-    anything else, including when the last commenter, the Reporter or the
-    Admin's accounts can't be told: then the Admin is reminded and no comment
-    is posted on a guess."""
-    last = getattr(issue, "last_comment_user_id", None)
-    reporter = getattr(issue, "created_by_id", None)
-    if not isinstance(last, int) or not isinstance(reporter, int):
+    anything else, including when the last commenter or the Reporter can't be
+    told, or no Seerr account of the Admin's is known (a linked account still
+    counts when the key lookup fails): then the Admin is reminded and no
+    comment is posted on a guess."""
+    reporter, last = issue_party_ids(issue)
+    if last is None or reporter is None:
         return False
     try:
         admin_ids = await admin_seerr_ids(app, await store.get(admin_id))
@@ -194,8 +195,12 @@ def _asked_markup(ticket_id: int) -> InlineKeyboardMarkup:
     ]])
 
 
+def _plain_title(label: str) -> str:
+    return label or "your Ticket"
+
+
 def _title(row: TicketFollowup) -> str:
-    return html.escape(row.label) if row.label else "your Ticket"
+    return html.escape(_plain_title(row.label))
 
 
 async def _ask_reporter(app, store: UserStore, row: TicketFollowup,

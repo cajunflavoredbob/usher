@@ -91,7 +91,8 @@ class ShareExpiry:
 # The follow-up steps of a Ticket, each with its own sent-time column.
 FOLLOWUP_ASKED = "asked"                    # the Reporter asked (Auto-fix ran)
 # The two reminder steps (no Auto-fix) go to the Admin or the Reporter,
-# whoever owes the next reply; the names are the stored column's.
+# whoever owes the next reply. They are step keys, stored in the
+# admin_delay_at and admin_close_at columns.
 FOLLOWUP_ADMIN_DELAY = "admin_delay"        # the reminder sent at the delay
 FOLLOWUP_ADMIN_CLOSE = "admin_close_age"    # the reminder sent at the close age
 FOLLOWUP_AUTO_CLOSED = "auto_closed"        # the Ticket closed by Usher

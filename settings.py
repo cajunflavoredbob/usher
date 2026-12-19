@@ -116,14 +116,6 @@ WHOLE_NUMBER_LIMITS = {
 }
 
 
-def reminder_text_or_default(value) -> str:
-    """The Ticket reminder text trimmed, or the default when it is not text
-    or is empty."""
-    if isinstance(value, str) and value.strip():
-        return value.strip()
-    return DEFAULT_FOLLOWUP_REMINDER_TEXT
-
-
 def ticket_ages_error(delay_days: int, close_days: int) -> str:
     """The reason when the Auto-close age is not greater than the Follow-up
     delay, else empty. The rule the panel's Tickets page and the bot's
@@ -171,6 +163,14 @@ DEFAULT_INACTIVE_SHARE_DAYS = 60
 DEFAULT_LOW_DISK_PERCENT = 10
 DEFAULT_LOW_DISK_GB = 0
 DEFAULT_BAZARR_SEARCHES_PER_PASS = 20
+
+
+def reminder_text_or_default(value) -> str:
+    """The Ticket reminder text trimmed, or the default when it is not text
+    or is empty."""
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return DEFAULT_FOLLOWUP_REMINDER_TEXT
 
 
 @dataclass

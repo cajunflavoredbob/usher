@@ -1997,7 +1997,7 @@ def _form_tickets(c: _Ctx) -> str:
     <input type="checkbox" id="ticket-followups" name="ticket_followups_enabled"{v.checked("ticket_followups_enabled")}>
     Follow up on open Tickets
   </label>
-  <div class="note">Applies to Tickets filed through Usher. When no Auto-fix ran, a reminder goes once at the Follow-up delay and once at the Auto-close age to whoever owes the next reply: you, when the Reporter (or anyone else) commented last or no one has replied since the report, or the Reporter, when you commented last. The Reporter gets the reminder text below as a message and as a comment on the Ticket made as you. Usher never closes those Tickets. When an Auto-fix ran, the Reporter is asked once at the Follow-up delay (after the fix ends), and Usher closes the Ticket if there is no reply by the Auto-close age.</div>
+  <div class="note">Applies to Tickets filed through Usher. When no Auto-fix ran, a reminder goes once at the Follow-up delay and once at the Auto-close age (only one if the Ticket is already past both) to whoever owes the next reply: you, when the Reporter (or anyone else) commented last or no one has replied since the report, or the Reporter, when you commented last. The Reporter gets the reminder text below as a comment on the Ticket made as you, and as a message too when they are linked to Usher. Usher never closes those Tickets. When an Auto-fix ran, the Reporter is asked once at the Follow-up delay (after the fix ends), and Usher closes the Ticket if there is no reply by the Auto-close age.</div>
 
   <label>Follow-up delay (days)</label>
   <input type="text" name="followup_delay_days" value="{_esc(v.text("followup_delay_days"))}" inputmode="numeric" pattern="[0-9]+" required>
@@ -2009,7 +2009,7 @@ def _form_tickets(c: _Ctx) -> str:
 
   <label for="followup-reminder-text">Reminder text for the Reporter</label>
   <textarea id="followup-reminder-text" name="followup_reminder_text" rows="3" maxlength="{FOLLOWUP_REMINDER_MAX}">{_esc(v.text("followup_reminder_text"))}</textarea>
-  <div class="note">Sent to the Reporter when you commented last, and posted on the Ticket. {{title}} becomes the Ticket's title. Up to {FOLLOWUP_REMINDER_MAX} characters. Leave it empty for the default.</div>
+  <div class="note">Used when you commented last: posted on the Ticket as you, and sent to the Reporter as a message when they are linked. {{title}} becomes the Ticket's title. Up to {FOLLOWUP_REMINDER_MAX} characters. Leave it empty for the default.</div>
 
   <div class="btn-row divided">
     <button type="submit">Save</button>{c.marker("tickets")}

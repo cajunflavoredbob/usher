@@ -13,12 +13,12 @@ from telegram.ext import Application
 from seerr import SeerrClient
 from store import AUTO_CLOSE_NOTE_PREFIX, UserStore
 
+from bot import reminder_marks
 from bot.auto_retry import enqueue_failed_request, wait_words
 from bot.callback_prefixes import TK_OPEN, TK_REPLY
 from bot.follows import notice_markup
 from bot.file_languages import ticket_languages_line
 from bot.playback import playback_lines
-from bot.reminder_marks import take as take_reminder_mark
 from bot.request_admin import admin_request_kb, seerr_link
 from bot.shared import (
     ISSUE_TYPE_LABELS,
@@ -44,6 +44,15 @@ _TRASH_LANGUAGE_GUIDE = (
     "How-to-setup-language-custom-formats")
 
 
+def issue_party_ids(issue) -> tuple[Optional[int], Optional[int]]:
+    """(reporter_seerr_id, newest_commenter_seerr_id) of a fetched issue; each
+    None when Seerr omits it."""
+    reporter = getattr(issue, "created_by_id", None)
+    commenter = getattr(issue, "last_comment_user_id", None)
+    return (reporter if isinstance(reporter, int) else None,
+            commenter if isinstance(commenter, int) else None)
+
+
 async def _issue_party_ids(
     app: Application, ticket_id: int,
 ) -> tuple[Optional[int], Optional[int]]:
@@ -63,10 +72,7 @@ async def _issue_party_ids(
         logger.debug("Ticket #%d party lookup failed; falling back to "
                      "username match", ticket_id, exc_info=True)
         return None, None
-    reporter = getattr(issue, "created_by_id", None)
-    commenter = getattr(issue, "last_comment_user_id", None)
-    return (reporter if isinstance(reporter, int) else None,
-            commenter if isinstance(commenter, int) else None)
+    return issue_party_ids(issue)
 
 
 async def admin_seerr_ids(app: Application, admin_link) -> set[int]:
@@ -94,7 +100,7 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
     the reporter (or a third party) comments. Whoever wrote the comment is
     never notified about their own comment. The follow-up job's reminder
     comment (see bot.reminder_marks) and its no-reply note are not announced:
-    the Reporter gets a message of the job's own for each."""
+    the job sends its own message for each."""
     if not app.bot_data["settings_store"].settings.tg_notify_issues:
         return
     ticket = payload.get("issue") or {}
@@ -122,6 +128,12 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
         if record is not None and record.auto_closed_at is not None:
             return
 
+    # The follow-up job's reminder to the Reporter is its own comment, told
+    # by its text before anything is looked up: the job sends its own message
+    # for it, so it is not announced as well.
+    if reminder_marks.use_up_live_mark(app.bot_data, ticket_id, comment_text):
+        return
+
     reporter_sid, commenter_sid = await _issue_party_ids(app, ticket_id)
     if not reporter_username and reporter_sid is None:
         logger.info("Webhook comment on ticket #%d: no reporter username; dropping", ticket_id)
@@ -144,10 +156,6 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
             commenter_username and admin_plex
             and commenter_username.lower() == admin_plex.lower()
         )
-    # The follow-up job's reminder to the Reporter is its own comment: the
-    # Reporter got a DM for it, so this comment is not announced as well.
-    if commenter_is_admin and take_reminder_mark(app.bot_data, ticket_id):
-        return
     if commenter_sid is not None and reporter_sid is not None:
         commenter_is_reporter = commenter_sid == reporter_sid
     else:

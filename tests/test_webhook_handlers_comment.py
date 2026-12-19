@@ -11,6 +11,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from bot import reminder_marks
 from bot.webhook_handlers import handle_seerr_comment
 from bot.callback_prefixes import TK_OPEN, TK_REPLY
 from tests._handler_harness import make_ctx, make_link
@@ -221,6 +222,8 @@ async def test_reporter_followup_admin_unlinked_nobody_notified():
 
 # --- the follow-up job's reminder comment is not announced (#154) ------------
 
+REMINDER = "Any news on Movie?\nReply here."
+
 
 def _reminder_app():
     admin = make_link(telegram_id=999, plex_username="user1plex")
@@ -228,53 +231,73 @@ def _reminder_app():
     return _app(admin_id=999, admin_link=admin, reporter_link=reporter)
 
 
-async def test_an_admin_comment_marked_as_a_reminder_is_not_announced():
-    from bot import reminder_marks
+async def test_the_marked_reminder_text_is_not_announced():
     app = _reminder_app()
-    reminder_marks.mark(app.bot_data, 42)
-    await handle_seerr_comment(app, _payload(commenter="user1plex",
-                                             reporter="user2",
-                                             text="text the Admin edited"))
+    reminder_marks.mark(app.bot_data, 42, REMINDER)
+    # Seerr hands the text back with other line endings and spaces around it.
+    await handle_seerr_comment(app, _payload(
+        commenter="user1plex", reporter="user2",
+        text="  Any news on Movie?\r\nReply here.\n"))
     app.bot.send_message.assert_not_called()
 
 
-async def test_only_the_first_admin_comment_after_the_mark_is_skipped():
-    from bot import reminder_marks
+async def test_the_mark_is_used_once():
     app = _reminder_app()
-    reminder_marks.mark(app.bot_data, 42)
-    await handle_seerr_comment(app, _payload(commenter="user1plex",
-                                             reporter="user2"))
-    await handle_seerr_comment(app, _payload(commenter="user1plex",
-                                             reporter="user2", text="later"))
+    reminder_marks.mark(app.bot_data, 42, REMINDER)
+    for _ in range(2):
+        await handle_seerr_comment(app, _payload(
+            commenter="user1plex", reporter="user2", text=REMINDER))
     assert _sent_chat_ids(app) == [111]
 
 
 async def test_a_mark_on_another_ticket_skips_nothing_here():
-    from bot import reminder_marks
     app = _reminder_app()
-    reminder_marks.mark(app.bot_data, 43)
-    await handle_seerr_comment(app, _payload(commenter="user1plex",
-                                             reporter="user2"))
+    reminder_marks.mark(app.bot_data, 43, REMINDER)
+    await handle_seerr_comment(app, _payload(
+        commenter="user1plex", reporter="user2", text=REMINDER))
     assert _sent_chat_ids(app) == [111]
 
 
-async def test_a_reporter_comment_is_announced_and_leaves_the_mark():
-    from bot import reminder_marks
+async def test_a_reporter_reply_in_the_window_is_announced_and_the_reminder_is_still_skipped():
     app = _reminder_app()
-    reminder_marks.mark(app.bot_data, 42)
+    reminder_marks.mark(app.bot_data, 42, REMINDER)
     await handle_seerr_comment(app, _payload(commenter="user2",
                                              reporter="user2"))
     assert _sent_chat_ids(app) == [999]
-    assert reminder_marks.take(app.bot_data, 42) is True
+    await handle_seerr_comment(app, _payload(
+        commenter="user1plex", reporter="user2", text=REMINDER))
+    assert _sent_chat_ids(app) == [999]
+
+
+async def test_a_different_admin_comment_in_the_window_is_announced():
+    app = _reminder_app()
+    reminder_marks.mark(app.bot_data, 42, REMINDER)
+    await handle_seerr_comment(app, _payload(
+        commenter="user1plex", reporter="user2", text="a real reply"))
+    assert _sent_chat_ids(app) == [111]
+    # The mark is still there for the reminder's own comment.
+    await handle_seerr_comment(app, _payload(
+        commenter="user1plex", reporter="user2", text=REMINDER))
+    assert _sent_chat_ids(app) == [111]
+
+
+async def test_the_skip_holds_when_the_webhooks_seerr_lookup_fails():
+    app = _reminder_app()
+    app.bot_data["seerr"].get_issue = AsyncMock(
+        side_effect=RuntimeError("seerr down"))
+    reminder_marks.mark(app.bot_data, 42, REMINDER)
+    await handle_seerr_comment(app, _payload(
+        commenter="somebody else", reporter="user2", text=REMINDER))
+    app.bot.send_message.assert_not_called()
+    app.bot_data["seerr"].get_issue.assert_not_awaited()
 
 
 async def test_a_mark_that_was_never_answered_expires(monkeypatch):
-    from bot import reminder_marks
     app = _reminder_app()
     now = [1000.0]
     monkeypatch.setattr(reminder_marks.time, "monotonic", lambda: now[0])
-    reminder_marks.mark(app.bot_data, 42)
+    reminder_marks.mark(app.bot_data, 42, REMINDER)
     now[0] += reminder_marks.MARK_SECONDS + 1
-    await handle_seerr_comment(app, _payload(commenter="user1plex",
-                                             reporter="user2"))
+    await handle_seerr_comment(app, _payload(
+        commenter="user1plex", reporter="user2", text=REMINDER))
     assert _sent_chat_ids(app) == [111]

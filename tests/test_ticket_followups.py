@@ -1,7 +1,8 @@
-"""Ticket follow-ups, first slice: the record written when a Ticket is filed,
-the hourly job's Admin reminders for a Ticket with no Auto-fix (driven with a
-controllable clock over a real store and a fake Seerr), the closed-webhook
-mark, and the three panel settings."""
+"""Ticket follow-ups: the record written when a Ticket is filed, the hourly
+job's reminders for a Ticket with no Auto-fix and its question and
+auto-close for one with an Auto-fix (driven with a controllable clock over a
+real store and a fake Seerr), the closed-webhook mark, and the panel's
+Tickets settings (the on/off box, the two ages and the reminder text)."""
 from __future__ import annotations
 
 import json
@@ -22,7 +23,7 @@ from bot.webhook_handlers import handle_seerr_resolved
 from const import db_time
 from fix_result import FixResult
 from seerr import CreatedIssue, IssueListItem
-from settings import Settings
+from settings import DEFAULT_FOLLOWUP_REMINDER_TEXT, Settings
 from tests._handler_harness import make_ctx, make_link, make_update
 
 ADMIN = 999
@@ -38,9 +39,10 @@ def _issue(status=1, description="no sound after 10 minutes"):
 
 
 async def _setup(store, *, user_id=REPORTER, autofix=False, issue=None,
-                 enabled=True):
+                 enabled=True, chat_id=None):
     await store.add_ticket_followup(
-        ticket_id=7, user_id=user_id, chat_id=user_id, label="Movie (2026)",
+        ticket_id=7, user_id=user_id, chat_id=chat_id or user_id,
+        label="Movie (2026)",
         filed_at=db_time(FILED), autofix_ran=autofix,
         pending_id=3 if autofix else None)
     settings = Settings()
@@ -327,7 +329,6 @@ async def test_panel_refuses_bad_ages_with_a_message(client, delay, close):
 # --- the reminder text (#154) ----------------------------------------------
 
 def test_the_reminder_text_defaults_and_round_trips():
-    from settings import DEFAULT_FOLLOWUP_REMINDER_TEXT
     s = Settings()
     assert s.followup_reminder_text == DEFAULT_FOLLOWUP_REMINDER_TEXT
     assert "{title}" not in DEFAULT_FOLLOWUP_REMINDER_TEXT
@@ -341,7 +342,6 @@ def test_the_reminder_text_defaults_and_round_trips():
                                    {"followup_reminder_text": None},
                                    {"followup_reminder_text": 5}])
 def test_an_old_file_or_an_empty_text_loads_the_default(saved):
-    from settings import DEFAULT_FOLLOWUP_REMINDER_TEXT
     assert Settings.from_dict(saved).followup_reminder_text == (
         DEFAULT_FOLLOWUP_REMINDER_TEXT)
 
@@ -352,7 +352,6 @@ def test_a_saved_text_loads_trimmed():
 
 
 async def test_panel_shows_the_default_text_in_its_own_field(client):
-    from settings import DEFAULT_FOLLOWUP_REMINDER_TEXT
     r = await client.get("/admin/tickets",
                          cookies={webui.SESSION_COOKIE: _SESSION})
     html = await r.text()
@@ -374,7 +373,6 @@ async def test_panel_saves_the_text_and_it_is_in_the_settings_file(client):
 
 
 async def test_panel_saving_an_empty_text_stores_the_default(client):
-    from settings import DEFAULT_FOLLOWUP_REMINDER_TEXT
     await _post(client, followup_delay_days="3", autoclose_days="7",
                 followup_reminder_text="Custom")
     r = await _post(client, followup_delay_days="3", autoclose_days="7",
