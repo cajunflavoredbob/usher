@@ -616,9 +616,9 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
                            retrying: bool = False,
                            reporter: Optional[TicketReporter] = None) -> None:
     """The completion DM. When the Admin's Fix is on a Ticket the Admin did
-    not file, or whose Reporter can't be read, the Admin is asked as the
-    fixer: close it, or add a note for the Reporter. `reporter` is None for
-    any Fix that is not the Admin's own."""
+    not file, or when whose Ticket it is can't be told, the Admin is asked as
+    the fixer: close it, or add a note for the Reporter. `reporter` is None
+    unless the Admin started the Fix from the Fix menu (`_is_admin_fix`)."""
     words = completion_words(reporter)
     if repeat is not None:
         head = [f"🔁 {_fix_name(fix)} complete: <b>{html.escape(fix.label)}</b> "
@@ -677,10 +677,9 @@ def _is_admin_fix(ctx, fix) -> bool:
 
 
 async def _read_reporter(ctx, fix) -> Optional[TicketReporter]:
-    """Whose Ticket an Admin's own Fix is on, read once for the completion
-    DM and the Reporter comment. None for any other Fix (the Admin's
-    Auto-fix on their own Ticket, or a Reporter's), which keeps today's
-    words."""
+    """Whose Ticket a Fix is on, read once for the completion DM and the
+    Reporter comment. None unless the Admin started the Fix from the Fix
+    menu (`_is_admin_fix`)."""
     if not _is_admin_fix(ctx, fix):
         return None
     return await read_ticket_reporter(ctx, fix.ticket_id)
@@ -715,8 +714,8 @@ async def _ask_reporter_on_ticket(ctx: ContextTypes.DEFAULT_TYPE, fix,
     logged, and the Admin's own DM has already gone. Usher's comment webhook
     sees the Admin as the commenter, so, when the Reporter is Linked and
     `tg_notify_issues` is on, it DMs the Reporter and not the Admin.
-    `reporter` is the read the completion DM used (None for a Fix that is
-    not the Admin's own, which asks nothing)."""
+    `reporter` is the read the completion DM used; None, when the Admin did
+    not start the Fix from the Fix menu (`_is_admin_fix`), asks nothing."""
     if reporter is None:
         return
     try:

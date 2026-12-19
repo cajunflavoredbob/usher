@@ -406,7 +406,7 @@ async def test_a_non_admin_note_makes_no_read_and_shows_no_working_state():
     assert len(upd.callback_query.edits) == 1
 
 
-async def test_the_confirmation_keeps_the_fixer_wording_when_the_prompt_ends_mid_post():
+async def test_the_confirmation_keeps_the_fixer_wording_when_the_note_marker_is_cleared_during_the_post():
     ctx = _ctx()
     await resolve_start(make_update(callback_data="resolve:5:no",
                                     user_id=ADMIN_TG), ctx)

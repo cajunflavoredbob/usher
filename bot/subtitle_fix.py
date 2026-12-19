@@ -72,9 +72,9 @@ Finishing (`poll_subtitle_searches`, every minute from the job queue):
   above the baseline. Then the Progress card is edited, a
   comment is added to the Seerr Ticket and the Reporter is DMed "Did this
   resolve the problem?" with Ask the Admin (the Admin, as Reporter, gets no
-  Ask button). The Admin's Fix on someone else's Ticket, or one whose
-  Reporter can't be read, asks the Admin to close it or add a note for the
-  Reporter instead.
+  Ask button). The Admin's Fix on someone else's Ticket, or when whose
+  Ticket it is can't be told, asks the Admin to close it or add a note for
+  the Reporter instead.
 - A tick that finds the title gone from the subtitle service, or its file
   gone or replaced (the row keeps the file's name and size from the start),
   ends the fix with a neutral message: the file changed, so the search (or

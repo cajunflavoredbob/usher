@@ -52,8 +52,8 @@ _COMMENT_CHAT_KEY = "awaiting_comment_chat"
 # still gets REPLACED_PROMPT_TEXT then. A prompt sent in a chat takes it off.
 _REPLACED_CHATS_KEY = "awaiting_comment_replaced"
 # Set only when the Admin is adding a note to a Ticket they did not file, or
-# whose Reporter can't be read. Absent for a Reporter and for the Admin's own
-# Ticket.
+# when whose Ticket it is can't be told. Absent for a Reporter and for the
+# Admin's own Ticket.
 _NOTE_FOR_KEY = "awaiting_comment_note_for"
 # Shown on a prompt whose Reporter read ended after a newer prompt, /cancel or
 # a timeout took its markers.
@@ -205,9 +205,9 @@ async def resolve_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if identity is None:
         return ConversationHandler.END
     is_admin, token = identity
-    # An Admin on a Ticket they did not file, or whose Reporter can't be
-    # read, is the fixer, not the Reporter. The Ticket is read at the tap,
-    # so a button sent before an upgrade gets the same words.
+    # An Admin on a Ticket they did not file, or when whose Ticket it is
+    # can't be told, is the fixer, not the Reporter. The Ticket is read at
+    # the tap, so a button sent before an upgrade gets the same words.
     if choice == "yes":
         await close_as_reporter(update, ctx, ticket_id, token, is_admin)
         return ConversationHandler.END
