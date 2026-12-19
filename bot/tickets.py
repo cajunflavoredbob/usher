@@ -1304,7 +1304,8 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
 
         # Read before the Fix deletes anything, so the folder is known. A
         # whole season or show waits for Plex too: one scan of its folder,
-        # or of the whole Library when no folder is known.
+        # or of the whole Library when no folder is known (no scan, but still a
+        # wait, when the Library itself can't be read).
         plex_target = await read_plex_target(
             ctx.bot_data.get("plex_server"), rating_key=fix.rating_key,
             media_type=fix.media["type"], season=fix.season,

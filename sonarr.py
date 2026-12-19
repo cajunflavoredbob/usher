@@ -775,11 +775,13 @@ class SonarrClient:
     async def episodes_new_files(
             self, series_id: int, episode_ids: list[int]
     ) -> "dict[int, tuple[Optional[int], Optional[tuple[str, Optional[int]]]]]":
-        """What episode_new_file gives for each of `episode_ids`, from two
-        reads of the whole series (GET /episode?seriesId= and GET
-        /episodefile?seriesId=) instead of two per episode. An episode Sonarr
-        no longer lists is (None, None); one with no file, or whose file row
-        is missing or has no name, is (season, None)."""
+        """For each of `episode_ids`, the (season, (name, size)) that
+        episode_new_file gives, from two reads of the whole series (GET
+        /episode?seriesId= and GET /episodefile?seriesId=) instead of two per
+        episode. One with no file, or whose file has no name, is (season,
+        None). An episode Sonarr no longer lists, and an episode whose file
+        row is missing, give a value ((None, None) and (season, None)) where
+        episode_new_file would raise NotFoundAPIError on its 404."""
         episodes = {e.id: e for e in await self.get_series_episodes(series_id)}
         r = await execute(self._client, "GET", "/episodefile",
                           service=_SERVICE, params={"seriesId": series_id})

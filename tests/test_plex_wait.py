@@ -519,8 +519,9 @@ async def test_a_plex_error_while_reading_a_whole_scope_keeps_the_wait():
 
 
 def _whole_fix_ctx(plex, season):
-    """A confirm of an Admin's whole-scope Fix of one episode (id 101) of a
-    show Plex knows as "100", on `season` (None for the whole show)."""
+    """The context for confirming an Admin's whole-scope Fix of one episode
+    (id 101) of a show Plex knows as "100": `season` is the issue's
+    problem_season (None or 0 gives a scope with no season)."""
     from seerr import IssueListItem
     from sonarr import FixScope, SonarrEpisode, SonarrSeries
     ctx = make_ctx(admin_id=ADMIN)
@@ -714,7 +715,7 @@ def _sonarr_client(handler):
     return c
 
 
-async def test_the_bulk_read_gives_what_episode_new_file_gives_in_two_requests():
+async def test_the_bulk_read_gives_each_episodes_season_and_new_file_in_two_requests():
     import httpx
     seen = []
 
@@ -773,7 +774,7 @@ async def test_a_multi_episode_fix_checks_sonarr_in_bulk_not_per_episode():
     sonarr.episode_new_file.assert_not_awaited()
 
 
-async def test_a_multi_episode_fix_is_not_ready_while_sonarr_has_no_name_for_a_file():
+async def test_a_multi_episode_fix_is_not_ready_while_sonarr_has_no_name_for_a_file_or_lists_no_episode():
     from bot.plex_wait import plex_lists_new_files
     plex = _tv_plex({1: [_ep("11", 1, "/tv/S1", "a.mkv", 10)]})
     for missing in ((None, None), (1, None)):
@@ -781,7 +782,7 @@ async def test_a_multi_episode_fix_is_not_ready_while_sonarr_has_no_name_for_a_f
         assert not await plex_lists_new_files(plex, _fix([1, 2]), None, sonarr)
 
 
-async def test_a_sonarr_error_in_the_bulk_check_raises_so_the_wait_goes_on():
+async def test_a_sonarr_error_in_the_bulk_check_raises():
     from bot.plex_wait import plex_lists_new_files
     sonarr = _bulk_sonarr({})
     sonarr.episodes_new_files.side_effect = TransientAPIError("down")
