@@ -156,7 +156,7 @@ async def test_percent_never_drops_as_episodes_import():
     assert seen == sorted(seen)
 
 
-# --- a season pack, singles and id-less records ---------------------------------------------------------------
+# --- a season pack, singles and records naming no episode ---------------------------------------------------------------
 
 
 async def test_season_pack_one_download_over_many_episodes_paints_one_percent():
@@ -353,7 +353,7 @@ async def test_every_known_job_failed_says_the_download_failed():
     assert "⚠️" not in _text(ctx)
 
 
-async def test_failed_wording_is_held_back_while_a_job_sab_does_not_know_downloads():
+async def test_failed_wording_is_held_back_for_a_queued_job_sab_does_not_know():
     sab = _sab({"nzo_1": ("failed", 100, "")})
     ctx, fix = _setup([_rec(1, 500), _rec(2, 500, did="nzo_other")], set(),
                       [1, 2], sab=sab)
