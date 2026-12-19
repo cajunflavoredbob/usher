@@ -129,7 +129,7 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
             return
 
     # The follow-up job's reminder to the Reporter is its own comment, told
-    # by its text before anything is looked up: the job sends its own message
+    # by its text before any Seerr lookup: the job sends its own message
     # for it, so it is not announced as well.
     if reminder_marks.use_up_live_mark(app.bot_data, ticket_id, comment_text):
         return

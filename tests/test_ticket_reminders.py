@@ -311,7 +311,7 @@ async def test_the_webhook_arriving_before_the_post_returns_sends_nothing(
     assert [m["chat_id"] for m in _sent(app)] == [REPORTER, REPORTER]
 
 
-async def test_a_failed_post_leaves_a_mark_only_the_same_text_can_use(
+async def test_after_a_failed_post_a_different_admin_comment_is_still_announced(
         fresh_store):
     app, seerr = await _setup_last(fresh_store, last=ADMIN_SEERR)
     await _link_admin(fresh_store)

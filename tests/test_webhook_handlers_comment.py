@@ -281,7 +281,7 @@ async def test_a_different_admin_comment_in_the_window_is_announced():
     assert _sent_chat_ids(app) == [111]
 
 
-async def test_the_skip_holds_when_the_webhooks_seerr_lookup_fails():
+async def test_the_marked_reminder_is_skipped_without_asking_seerr_who_wrote_it():
     app = _reminder_app()
     app.bot_data["seerr"].get_issue = AsyncMock(
         side_effect=RuntimeError("seerr down"))
