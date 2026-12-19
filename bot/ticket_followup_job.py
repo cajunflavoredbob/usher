@@ -23,7 +23,8 @@ filing, the Reporter is asked once "Is <title> working now?". A Reporter who
 answered (any button) is never asked or closed on. With no answer by the
 Auto-close age (and at least the gap between the two ages after the question)
 the job closes the Ticket in Seerr as the Admin with a note and tells the
-Reporter once. `followup_answer` handles the question's buttons."""
+Reporter once. Both messages go to the Reporter's private chat, whatever chat
+the Ticket was filed in. `followup_answer` handles the question's buttons."""
 from __future__ import annotations
 
 import html
@@ -205,12 +206,14 @@ def _title(row: TicketFollowup) -> str:
 
 async def _ask_reporter(app, store: UserStore, row: TicketFollowup,
                         now: datetime) -> None:
+    """The question goes to the Reporter's private chat, never the chat the
+    Ticket was filed in. A failed send is logged and not retried."""
     if not await store.claim_ticket_followup_step(
             row.ticket_id, FOLLOWUP_ASKED, db_time(now)):
         return
     try:
         sent = await app.bot.send_message(
-            chat_id=row.chat_id, parse_mode="HTML",
+            chat_id=row.user_id, parse_mode="HTML",
             text=truncate_message(
                 f"Is <b>{_title(row)}</b> working now?\n"
                 f"Ticket #{row.ticket_id}"),
@@ -253,7 +256,7 @@ async def _auto_close(app, store: UserStore, row: TicketFollowup,
     await store.mark_ticket_followup_closed(row.ticket_id)
     try:
         await app.bot.send_message(
-            chat_id=row.chat_id, parse_mode="HTML",
+            chat_id=row.user_id, parse_mode="HTML",
             text=truncate_message(
                 f"🔒 I closed ticket #{row.ticket_id} ({_title(row)}) "
                 f"because I didn't hear back after {days} days.\n"

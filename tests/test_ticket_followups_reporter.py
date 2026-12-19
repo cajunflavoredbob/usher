@@ -122,6 +122,70 @@ async def test_followups_off_skips_the_autofix_branch_too(fresh_store):
     assert _sent(app) == []
 
 
+# --- a Ticket filed in a group ---------------------------------------------------
+
+GROUP = -100123
+
+
+async def test_a_ticket_filed_in_a_group_asks_the_reporter_in_private(
+        fresh_store):
+    app, _ = await _setup(fresh_store, autofix=True, chat_id=GROUP)
+    app.bot.send_message.return_value = SimpleNamespace(
+        message_id=55, chat_id=REPORTER)
+    await run_ticket_followups(app, _day(3))
+    sent = _sent(app)
+    assert [c["chat_id"] for c in sent] == [REPORTER]
+    assert "Is <b>Movie (2026)</b> working now?" in sent[0]["text"]
+    assert [e["chat_id"] for e in app.bot_data["btn_msgs"][REPORTER]] == [
+        REPORTER]
+
+
+async def test_a_ticket_filed_in_a_group_closes_with_the_notice_in_private(
+        fresh_store):
+    app, seerr = await _setup(fresh_store, autofix=True, chat_id=GROUP)
+    await run_ticket_followups(app, _day(3))
+    await run_ticket_followups(app, _day(7))
+    seerr.resolve_issue.assert_awaited_once_with(7, as_plex_token=None)
+    sent = _sent(app)
+    assert [c["chat_id"] for c in sent] == [REPORTER, REPORTER]
+    assert "closed ticket #7" in sent[-1]["text"]
+
+
+@pytest.mark.parametrize("day", [3, 7])
+async def test_a_failed_private_send_is_not_retried_and_never_goes_to_the_group(
+        fresh_store, day):
+    app, _ = await _setup(fresh_store, autofix=True, chat_id=GROUP)
+    if day == 7:
+        await run_ticket_followups(app, _day(3))
+        app.bot.send_message.reset_mock()
+    app.bot.send_message.side_effect = RuntimeError("blocked")
+    await run_ticket_followups(app, _day(day))
+    await run_ticket_followups(app, _day(day, hours=2))
+    assert [c["chat_id"] for c in _sent(app)] == [REPORTER]
+
+
+async def test_yes_from_the_private_chat_closes_a_ticket_filed_in_a_group(
+        fresh_store):
+    ctx = await _ctx(fresh_store, chat_id=GROUP)
+    upd = _tap(f"{FOLLOWUP_ANSWER}:7:yes")
+    await followup_answer(upd, ctx)
+    ctx.bot_data["seerr"].resolve_issue.assert_awaited_once_with(
+        7, as_plex_token="plex-abc")
+    assert (await fresh_store.get_ticket_followup(7)).closed is True
+
+
+async def test_still_broken_from_the_private_chat_works_for_a_group_ticket(
+        fresh_store):
+    ctx = await _ctx(fresh_store, chat_id=GROUP)
+    upd = _tap(f"{FOLLOWUP_ANSWER}:7:no")
+    await followup_answer(upd, ctx)
+    assert ctx.bot.send_message.await_args.kwargs["chat_id"] == ADMIN
+    offer = upd.callback_query.edits[-1]
+    assert [b.callback_data for row in offer["reply_markup"].inline_keyboard
+            for b in row] == [f"{RESOLVE}:7:no", f"{RESOLVE}:7:skip"]
+    assert (await fresh_store.get_ticket_followup(7)).answered is True
+
+
 # --- the no-reply close ------------------------------------------------------
 
 
@@ -230,9 +294,9 @@ def _tap(data, user_id=REPORTER, markup=True):
     return upd
 
 
-async def _ctx(store, user_id=REPORTER):
+async def _ctx(store, user_id=REPORTER, chat_id=None):
     await store.add_ticket_followup(
-        ticket_id=7, user_id=user_id, chat_id=user_id, label="Movie (2026)",
+        ticket_id=7, user_id=user_id, chat_id=chat_id or user_id, label="Movie (2026)",
         filed_at="2030-06-01 12:00:00", autofix_ran=True, pending_id=3)
     ctx = make_ctx(admin_id=ADMIN, link=make_link(telegram_id=user_id))
     ctx.bot_data["store"].mark_ticket_followup_answered = (

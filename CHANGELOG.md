@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Auto-fix follow-up messages go to the Reporter's private chat**: for a Ticket filed with /issue in a group, the "Is it working now?" question and the "I closed ticket" notice were posted in the group, where everyone saw a message meant for one person. Both now go to the Reporter's private chat, also for Tickets already waiting. A failed send is logged and not retried, and never falls back to the group. The question's buttons work from the private chat. A Ticket filed in a private chat behaves as before. The Progress card and the completion and timeout messages still go to the chat where the Fix was started.
+
+### For users
+
+- If you report a problem in a group chat and the bot checks back later, you now get that message in your private chat with the bot instead of in the group.
+
 ## [0.29.0] - 2026-12-19
 
 ### Added
