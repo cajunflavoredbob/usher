@@ -153,8 +153,8 @@ async def close_as_reporter(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     """Close the Ticket on behalf of the Reporter who tapped "Yes, close it"
     (the completion message's button, or the follow-up's) and mark its
     follow-up record answered and closed. For an Admin (`is_admin`) the
-    Ticket is read first: on a Ticket that is someone else's, or whose
-    Reporter can't be read, the confirmation does not thank them."""
+    Ticket is read first: on a Ticket that is someone else's, or whose it
+    is can't be told, the confirmation does not thank them."""
     q = update.callback_query
     # Double-tap guard + immediate working state, mirroring
     # tk_close_direct: with concurrent_updates a second tap raced the
@@ -205,9 +205,9 @@ async def resolve_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if identity is None:
         return ConversationHandler.END
     is_admin, token = identity
-    # An Admin on a Ticket they did not file is the fixer, not the Reporter.
-    # The Ticket is read at the tap, so a button sent before an upgrade gets
-    # the same words.
+    # An Admin on a Ticket they did not file, or whose Reporter can't be
+    # read, is the fixer, not the Reporter. The Ticket is read at the tap,
+    # so a button sent before an upgrade gets the same words.
     if choice == "yes":
         await close_as_reporter(update, ctx, ticket_id, token, is_admin)
         return ConversationHandler.END
@@ -271,7 +271,7 @@ async def _reply_comment_added(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     """The "Added your comment" confirmation. A non-Admin also gets "Ask the
     Admin to try a different release" ("Ask the Admin" on a subtitle
     Ticket); the Admin follows up on their own. An Admin adding a note to a
-    Ticket that is someone else's, or whose Reporter can't be read
+    Ticket that is someone else's, or whose it is can't be told
     (`as_fixer`), gets "Note added"."""
     followup = "" if is_admin else " Admin will follow up."
     label = None
