@@ -19,8 +19,9 @@ handler read; Don't send sets the mark the same way. Nothing in the startup
 rule may stop startup.
 
 The module also owns the What's new button on the /help message: it shows the
-notes of the latest release that has any, read from CHANGELOG.md at /help time
-and again at the tap, and touches neither mark."""
+notes of the newest release, at or below the running version, that has notes
+to show, read from CHANGELOG.md at /help time and again at the tap, and
+touches neither mark."""
 from __future__ import annotations
 
 import logging
@@ -133,7 +134,8 @@ async def _announce(app, current: str, path: Path) -> None:
 def latest_notes_text() -> str:
     """The text the /help What's new button opens, read from CHANGELOG.md now;
     empty when the file is missing or unreadable or holds no For users notes
-    for the running version or an older one whose first bullet fits."""
+    for the running version or an older one where the first bullet fits
+    USER_TEXT_LIMIT (with the closing line, when later bullets are cut)."""
     try:
         releases = parse_changelog(CHANGELOG_PATH.read_text(encoding="utf-8"))
     except (OSError, UnicodeError) as exc:

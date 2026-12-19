@@ -251,9 +251,9 @@ def user_text(releases: list[Release], after: Optional[str], current: str,
 def latest_user_notes(releases: list[Release], current: str) -> str:
     """The latest release's `### For users` notes (HTML) under a bold heading
     with its version: the newest release at or below `current` that has notes
-    and at least its first bullet fits USER_TEXT_LIMIT (later bullets that do
-    not fit are cut, with a closing line). Empty when there is none.
-    Unreleased never counts."""
+    and where the first bullet fits USER_TEXT_LIMIT (with the closing line,
+    when later bullets are cut). Empty when there is none. Unreleased never
+    counts."""
     cur = parse_version(current)
     if cur is None:
         return ""
