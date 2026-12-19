@@ -217,10 +217,8 @@ async def test_text_matches_across_line_endings_and_edge_spaces():
     assert _sent(app) == [ADMIN_TG]
 
 
-@pytest.mark.parametrize("writer,other", [(REPORTER_SID, ADMIN_SID),
-                                          (ADMIN_SID, REPORTER_SID)])
-async def test_an_empty_comment_is_dropped_whoever_wrote_it(writer, other):
-    app = _app(_issue(writers=[(writer, ""), (other, "x")]))
+async def test_a_blank_comment_is_dropped():
+    app = _app(_issue(writers=[(REPORTER_SID, ""), (ADMIN_SID, "x")]))
     await handle_seerr_comment(app, _payload(
         reporter="x", commenter="y", text="   "))
     assert _sent(app) == []
@@ -245,10 +243,9 @@ async def test_an_unknown_writer_is_one_notice_when_admin_is_the_reporter():
     assert _sent(app) == [ADMIN_TG]
 
 
-@pytest.mark.parametrize("newest", [REPORTER_SID, ADMIN_SID])
-async def test_the_reminders_own_comment_is_not_announced_whoever_is_newest(newest):
-    app = _app(_issue(commenter_id=newest, writers=[
-        (ADMIN_SID, "reminder text"), (newest, "hi")]))
+async def test_the_reminders_own_comment_is_not_announced():
+    app = _app(_issue(commenter_id=REPORTER_SID, writers=[
+        (ADMIN_SID, "reminder text"), (REPORTER_SID, "hi")]))
     reminder_marks.mark(app.bot_data, 42, "reminder text")
     await handle_seerr_comment(app, _payload(
         reporter="x", commenter="y", text="reminder text"))

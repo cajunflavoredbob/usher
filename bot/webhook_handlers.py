@@ -124,10 +124,12 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
     the reporter (or a third party) comments. The writer is found by matching
     the comment's text against the Ticket's comments and is not notified about
     their own comment when the writer can be told. When the text can't tell,
-    the reporter and the admin are both notified. When the Ticket can't be
-    fetched or has no user ids on its comments, the username match is used. The follow-up job's reminder
-    comment (see bot.reminder_marks) and its no-reply note are not announced:
-    the job sends its own message for each."""
+    neither is treated as the writer, so the reporter and the admin are each
+    notified, except that the admin gets no second notice when the admin is
+    the reporter, and an unlinked reporter gets none. When the Ticket can't be
+    fetched or has no user ids on its comments, the username match is used.
+    The follow-up job's reminder comment (see bot.reminder_marks) and its
+    no-reply note are not announced: the job sends its own message for each."""
     if not app.bot_data["settings_store"].settings.tg_notify_issues:
         return
     ticket = payload.get("issue") or {}
@@ -171,7 +173,7 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
         return
     # The writer is the one whose comment has this text, not the newest
     # commenter. An unknown writer (told, but no id) is neither Admin nor
-    # Reporter, so both are notified.
+    # Reporter, so neither is skipped as the writer.
     writer_told, commenter_sid = (
         comment_writer(issue, comment_text) if issue is not None
         else (False, None))

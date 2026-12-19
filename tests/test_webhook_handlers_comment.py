@@ -2,7 +2,7 @@
 
 The handler notifies the *other* party in the conversation: the reporter when
 someone else comments, the admin when the reporter (or a third party) comments.
-Whoever wrote the comment is never notified about their own comment. The
+The writer is not notified about their own comment when they can be told. The
 reporter-followup -> admin path is the v0.11.22 fix (User2's followup wasn't
 reaching User1 because commenter == reporter short-circuited the whole handler).
 """
