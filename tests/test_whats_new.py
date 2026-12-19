@@ -2,8 +2,8 @@
 a DM after an update, what it covers, and when the store remembers it."""
 from __future__ import annotations
 
-import inspect
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -182,7 +182,7 @@ async def test_a_missing_changelog_warns_sends_nothing_and_keeps_the_mark(
     assert any("CHANGELOG" in r.message for r in caplog.records)
 
 
-async def test_an_unreadable_changelog_warns_and_carries_on(
+async def test_an_unreadable_changelog_warns_sends_nothing_and_keeps_the_mark(
         fresh_store, tmp_path, caplog):
     p = tmp_path / "CHANGELOG.md"
     p.write_bytes(b"\xff\xfe\x00bad")
@@ -191,6 +191,7 @@ async def test_an_unreadable_changelog_warns_and_carries_on(
     with caplog.at_level(logging.WARNING, logger="usher"):
         await announce_whats_new(app, "0.27.0", p)
     app.bot.send_message.assert_not_awaited()
+    assert await fresh_store.get_poller_mark(ADMIN_MARK) == "0.24.0"
     assert any("CHANGELOG" in r.message for r in caplog.records)
 
 
@@ -240,17 +241,97 @@ async def test_a_store_failure_does_not_stop_startup(changelog):
     app.bot.send_message.assert_not_awaited()
 
 
-def test_startup_sends_it_after_the_online_dm_and_before_resuming_broadcasts():
-    src = inspect.getsource(app_mod._post_init)
-    online = src.index("Bot is online")
-    whats_new = src.index("announce_whats_new(app, USHER_VERSION)")
-    resume = src.index("resume_broadcasts(app)")
-    assert online < whats_new < resume
+class _FailingSecondWrite:
+    """A store whose second set_poller_mark call fails, once."""
+
+    def __init__(self, store):
+        self._store = store
+        self._calls = 0
+
+    def __getattr__(self, name):
+        return getattr(self._store, name)
+
+    async def set_poller_mark(self, key, value):
+        self._calls += 1
+        if self._calls == 2:
+            raise RuntimeError("db went away")
+        await self._store.set_poller_mark(key, value)
+
+
+async def test_a_new_install_whose_second_mark_write_fails_sets_both_next_start(
+        fresh_store, changelog):
+    await announce_whats_new(_app(_FailingSecondWrite(fresh_store)), "0.27.0",
+                             changelog)
+    app = _app(fresh_store)
+    await announce_whats_new(app, "0.27.0", changelog)
+    app.bot.send_message.assert_not_awaited()
+    assert await fresh_store.get_poller_mark(ADMIN_MARK) == "0.27.0"
+    assert await fresh_store.get_poller_mark(USERS_MARK) == "0.27.0"
+
+
+async def test_a_downgrade_whose_second_mark_write_fails_sets_both_next_start(
+        fresh_store, changelog):
+    await fresh_store.set_poller_mark(ADMIN_MARK, "0.27.0")
+    await announce_whats_new(_app(_FailingSecondWrite(fresh_store)), "0.25.0",
+                             changelog)
+    app = _app(fresh_store)
+    await announce_whats_new(app, "0.25.0", changelog)
+    app.bot.send_message.assert_not_awaited()
+    assert await fresh_store.get_poller_mark(ADMIN_MARK) == "0.25.0"
+    assert await fresh_store.get_poller_mark(USERS_MARK) == "0.25.0"
+
+
+async def test_post_init_sends_it_after_the_online_dm_and_before_resuming_broadcasts(
+        monkeypatch):
+    order: list[str] = []
+
+    async def noop(*a, **k):
+        return None
+
+    def sync_noop(*a, **k):
+        return None
+
+    async def send(**kwargs):
+        order.append("online" if "Bot is online" in kwargs["text"] else "other")
+
+    async def whats_new(app, version):
+        order.append("whats_new")
+
+    async def resume(app):
+        order.append("resume")
+
+    async def checks(app):
+        return {}
+
+    async def runner(*a, **k):
+        return object()
+
+    for name, fn in (("_register_commands", noop), ("_register_profile", noop),
+                     ("attach_webhook", sync_noop), ("attach_webui", sync_noop),
+                     ("start_http_server", runner), ("_check_connections", checks),
+                     ("announce_whats_new", whats_new),
+                     ("resume_broadcasts", resume)):
+        monkeypatch.setattr(app_mod, name, fn)
+    monkeypatch.setattr(app_mod, "format_status", lambda summary: "")
+    settings = SimpleNamespace(telegram_bot_token="t", admin_telegram_id=ADMIN,
+                               webhook_secret="", usher_public_url="")
+    store = SimpleNamespace(
+        prune_autofix_history=AsyncMock(return_value=(0, 0)),
+        count_decrypt_failures=AsyncMock(return_value=0))
+    app = SimpleNamespace(
+        bot=SimpleNamespace(send_message=send),
+        bot_data={"settings_store": SimpleNamespace(settings=settings),
+                  "store": store, "admin_id": ADMIN, "session_secret": "s",
+                  "data_dir": Path("."), "settings_path": Path("."),
+                  "db_path": ".", "trusted_proxies": [], "http_port": 8080,
+                  "http_bind": "127.0.0.1"})
+    await app_mod._post_init(app)
+    assert order == ["online", "whats_new", "resume"]
 
 
 def test_the_dockerfile_copies_the_changelog_next_to_the_code():
-    from pathlib import Path
     from bot.release_notes import CHANGELOG_PATH
     lines = Path(CHANGELOG_PATH.parent / "Dockerfile").read_text(
         encoding="utf-8").splitlines()
-    assert any(ln.split()[:2] == ["COPY", "CHANGELOG.md"] for ln in lines)
+    assert any(ln.split()[:3] == ["COPY", "CHANGELOG.md", "./CHANGELOG.md"]
+               for ln in lines)

@@ -115,6 +115,15 @@ def test_for_users_bullets_are_read_with_their_continuation_lines():
         "A second line of the same note.",)
 
 
+def test_a_nested_bullet_ends_the_collecting_but_keeps_the_parents_own_text():
+    text = ("## [1.0.0] - 2026-01-01\n\n### For users\n\n"
+            "- Parent text\n  wrapped parent\n  - nested\n    nested rest\n"
+            "\n### Added\n\n- **Head**: body\n  - **Nested**: x\n    more\n")
+    rel = parse_changelog(text)[0]
+    assert rel.for_users == ("Parent text wrapped parent",)
+    assert rel.added == ("Head",)
+
+
 def test_versions_compare_as_numbers_not_text():
     assert parse_version("0.9.0") < parse_version("0.10.0")
     assert parse_version("1.0.0") > parse_version("0.99.99")
@@ -141,6 +150,36 @@ def test_the_real_changelog_parses_every_release():
     assert all(r.date for r in rels)
     assert all(parse_version(r.version) for r in rels)
     assert any(r.added or r.changed or r.fixed for r in rels)
+
+
+# From 0.20.1 on, every Added, Changed and Fixed bullet has a bold headline;
+# 0.20.0 and older have some without.
+_ALL_BOLD_SINCE = "0.20.1"
+
+
+def test_every_bullet_in_the_real_changelog_since_0_20_1_gives_a_headline():
+    text = Path(CHANGELOG_PATH).read_text(encoding="utf-8")
+    # counted line by line, not through the parser
+    counts: dict[str, int] = {}
+    version, group = None, None
+    for line in text.splitlines():
+        m = re.match(r"^## \[(\d+\.\d+\.\d+)\]", line)
+        if m:
+            version, group = m.group(1), None
+        elif line.startswith("## "):
+            version, group = None, None
+        elif line.startswith("### "):
+            group = line[4:].strip().lower()
+        elif line.startswith("- ") and version and group in (
+                "added", "changed", "fixed"):
+            counts[version] = counts.get(version, 0) + 1
+    rels = {r.version: r for r in parse_changelog(text)}
+    since = parse_version(_ALL_BOLD_SINCE)
+    checked = [v for v in rels if parse_version(v) >= since]
+    assert len(checked) >= 9
+    for v in checked:
+        r = rels[v]
+        assert len(r.added) + len(r.changed) + len(r.fixed) == counts.get(v, 0), v
 
 
 # --- the Admin text ----------------------------------------------------------
@@ -186,8 +225,28 @@ def test_a_range_with_no_headlines_says_so():
                 _release("1.0.0"))
     out = admin_text(parse_changelog(text), "1.0.0", "2.0.0")
     assert out.splitlines()[0] == "🆕 What's new in Usher 2.0.0"
-    assert "No listed changes." in out
+    assert out.endswith("\n\nNo headlines listed for this update.")
     assert "Hidden" not in out
+
+
+def test_several_releases_with_no_headlines_give_the_sentence_not_bare_versions():
+    text = _log("## [2.1.0] - 2026-01-03\n\n### Added\n\n- no bold here\n",
+                "## [2.0.0] - 2026-01-02\n\n### Fixed\n\n- none here either\n",
+                _release("1.0.0"))
+    out = admin_text(parse_changelog(text), "1.0.0", "2.1.0")
+    assert out.splitlines()[0] == "🆕 What's new in Usher 2.1.0 (from 1.0.0)"
+    assert out.endswith("\n\nNo headlines listed for this update.")
+    assert "<b>2.1.0</b>" not in out and "<b>2.0.0</b>" not in out
+
+
+def test_a_release_with_no_headlines_in_a_mixed_range_has_no_bare_label():
+    text = _log(_release("3.0.0", headline="Shown"),
+                "## [2.0.0] - 2026-01-02\n\n### Added\n\n- no bold here\n",
+                _release("1.0.0"))
+    out = admin_text(parse_changelog(text), "1.0.0", "3.0.0")
+    assert "Shown 3.0.0" in out
+    assert "<b>2.0.0</b>" not in out
+    assert "No headlines listed" not in out
 
 
 def test_text_is_html_escaped():

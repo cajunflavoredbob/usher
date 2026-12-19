@@ -1,9 +1,10 @@
 """What's new after an update, Admin side: at startup the Admin gets one DM
 listing the headlines of every release since the version they last heard
 about. The version the Admin was told about is kept in two marks in the
-store's poller_marks table; the Admin mark is written only after the DM went
-out, so a blocked Admin, a Telegram error or a missing CHANGELOG.md leaves it
-as it was and the next start tries again. Nothing here may stop startup."""
+store's poller_marks table. When a DM is due, the Admin mark is written only
+after the DM went out, so a blocked Admin, a Telegram error or a missing
+CHANGELOG.md leaves it as it was and the next start tries again. A new install
+and a downgrade set it without a DM. Nothing here may stop startup."""
 from __future__ import annotations
 
 import logging
@@ -19,6 +20,13 @@ ADMIN_MARK = "whats_new_admin"
 # The version Users were last sent up to (or skipped up to). Set here only on
 # a new install and on a downgrade.
 USERS_MARK = "whats_new_users"
+
+
+async def _set_both_marks(store, current: str) -> None:
+    """USERS_MARK first: if the second write fails, the Admin mark is still
+    missing or old, so the next start takes the same branch and redoes both."""
+    await store.set_poller_mark(USERS_MARK, current)
+    await store.set_poller_mark(ADMIN_MARK, current)
 
 
 async def announce_whats_new(app, current: str,
@@ -46,16 +54,14 @@ async def _announce(app, current: str, path: Path) -> None:
     if prev is None:
         if not await store.list_linked_ids():
             # A new install: nothing to announce.
-            await store.set_poller_mark(ADMIN_MARK, current)
-            await store.set_poller_mark(USERS_MARK, current)
+            await _set_both_marks(store, current)
             return
         after = None  # an upgrade from before this feature: current only
     elif prev == cur:
         return
     elif prev > cur:
         # A downgrade announces nothing.
-        await store.set_poller_mark(ADMIN_MARK, current)
-        await store.set_poller_mark(USERS_MARK, current)
+        await _set_both_marks(store, current)
         return
     else:
         after = mark

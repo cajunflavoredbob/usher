@@ -24,6 +24,9 @@ CHANGELOG_PATH = Path(__file__).resolve().parent.parent / "CHANGELOG.md"
 
 # Telegram's message limit, in UTF-16 units after entities are parsed. The
 # text is measured as the escaped HTML string, which is never shorter.
+# htmlcap.cap_html is not used: it cuts lines from the end and its tail reads
+# "(+N more lines)"; here the oldest releases go first and the closing line
+# says older notes were left out.
 TELEGRAM_LIMIT = 4096
 _HEADLINE_MAX = 300
 LEFT_OUT = "Older notes were left out."
@@ -59,14 +62,15 @@ def _headline(bullet: str) -> Optional[str]:
 
 
 def parse_changelog(text: str) -> list[Release]:
-    """Every x.y.z release in the file, in file order (newest first)."""
+    """Every x.y.z release in the file, in file order."""
     releases: list[Release] = []
     cur: Optional[dict] = None
     section: Optional[str] = None
     bullet: Optional[list[str]] = None
+    nested = False  # a nested bullet ends the collecting of the parent's text
 
     def end_bullet() -> None:
-        nonlocal bullet
+        nonlocal bullet, nested
         if cur is not None and section is not None and bullet is not None:
             joined = " ".join(bullet)
             if section == "for users":
@@ -76,6 +80,7 @@ def parse_changelog(text: str) -> list[Release]:
                 if h:
                     cur[section].append(h)
         bullet = None
+        nested = False
 
     def end_release() -> None:
         end_bullet()
@@ -110,8 +115,11 @@ def parse_changelog(text: str) -> list[Release]:
             end_bullet()
             bullet = [line[2:].strip()]
         elif bullet is not None and line.startswith((" ", "\t")) \
-                and line.strip() and not line.lstrip().startswith("- "):
-            bullet.append(line.strip())
+                and line.strip():
+            if line.lstrip().startswith("- "):
+                nested = True
+            elif not nested:
+                bullet.append(line.strip())
         elif not line.strip():
             end_bullet()
     end_release()
@@ -133,15 +141,17 @@ def _units(text: str) -> int:
 
 
 def _release_lines(rel: Release, label: bool) -> list[str]:
+    """The release's headline lines, with its version label first when asked;
+    empty when the release has no headlines."""
     lines: list[str] = []
-    if label:
-        lines.append(f"<b>{html.escape(rel.version)}</b>")
     for title, items in (("Added", rel.added), ("Changed", rel.changed),
                          ("Fixed", rel.fixed)):
         if not items:
             continue
         lines.append(f"<b>{title}</b>")
         lines.extend(f"• {html.escape(clip(i, _HEADLINE_MAX))}" for i in items)
+    if lines and label:
+        lines.insert(0, f"<b>{html.escape(rel.version)}</b>")
     return lines
 
 
@@ -163,9 +173,10 @@ def admin_text(releases: list[Release], after: Optional[str],
     if len(picked) > 1 and after is not None:
         heading += f" (from {html.escape(after)})"
 
-    blocks = [_release_lines(r, label=len(picked) > 1) for r in picked]
-    if not any(blocks):
-        return f"{heading}\n\nNo listed changes."
+    blocks = [b for b in (_release_lines(r, label=len(picked) > 1)
+                          for r in picked) if b]
+    if not blocks:
+        return f"{heading}\n\nNo headlines listed for this update."
 
     omitted = False
 
