@@ -232,6 +232,7 @@ BROADCAST_CANCEL: Final = "bcsc"      # preview card's Cancel
 # What's new DM (the Admin's, after an update)
 WHATS_NEW_SEND: Final = "wnsd"        # wnsd:<version> Send to users
 WHATS_NEW_SKIP: Final = "wnsk"        # wnsk:<version> Don't send
+WHATS_NEW_VIEW: Final = "wnvw"        # wnvw What's new button on /help
 
 # Access asks (a stranger asks the Admin for an Invite)
 ACCESS_ASK: Final = "acsk"            # "Ask for access" on the rejected-sign-in

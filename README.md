@@ -41,7 +41,7 @@ The bot's command menu lists the Hubs plus `/help`. A Hub is a command that open
 | `/request` | everyone | **Requests Hub**: New request, My requests, Trending, Coming this week, and for the Admin Request for someone (pick a Linked user, then request as them: Seerr applies their permissions and quota, and they get the Requester DMs). `/request <title>` skips the Hub and starts a Request for that title. |
 | `/tickets` | everyone | **Tickets Hub**: Report a problem, and My tickets (Open tickets for the Admin). |
 | `/account` | everyone | **Account Hub**: Link, or Unlink once linked, Notifications, a menu of Subscriptions, Digest and Coming soon that shows only what the server has on, and Subtitles, the languages to fetch subtitles in, shown only when subtitles are set up on the server. |
-| `/help` | everyone | A short guide to the Requests, Tickets and Account Hubs, leaving out what this server has off or not connected. For the Admin it adds the Admin Hub and, in a DM, the connection status. |
+| `/help` | everyone | A short guide to the Requests, Tickets and Account Hubs, leaving out what this server has off or not connected. For the Admin it adds the Admin Hub and, in a DM, the connection status. It ends with a What's new button that shows the latest update notes for Users, when there are any. |
 
 Every command that is not in the menu still works when typed, including the ones that take an argument:
 

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from bot.release_notes import (CHANGELOG_PATH, LEFT_OUT, TELEGRAM_LIMIT,
                                USER_TEXT_LIMIT, admin_dm, admin_text,
-                               parse_changelog, parse_version,
+                               latest_user_notes, parse_changelog, parse_version,
                                previous_release, user_text)
 
 SAMPLE = """# Changelog
@@ -442,3 +442,50 @@ def test_the_dm_for_a_user_bullet_too_long_to_fit_says_nothing_for_users():
     assert users == ""
     assert dm.endswith("\n\nNothing for users this time.")
     assert LEFT_OUT not in dm and "Users will get" not in dm
+
+
+# --- the latest release with notes (the /help What's new button) -------------
+
+def test_latest_notes_are_the_newest_release_with_notes_under_its_version():
+    rels = parse_changelog(_log(_users_release("1.0.0", "Old note."),
+                                _users_release("1.1.0", "New one.", "New two.")))
+    assert latest_user_notes(rels, "1.1.0") == (
+        "<b>🆕 What's new in Usher 1.1.0</b>\n\n• New one.\n• New two.")
+
+
+def test_latest_notes_skip_a_newer_release_without_notes():
+    rels = parse_changelog(_log(_release("1.2.0"),
+                                _users_release("1.1.0", "Note.")))
+    assert "Usher 1.1.0" in latest_user_notes(rels, "1.2.0")
+
+
+def test_latest_notes_ignore_a_release_above_the_running_version():
+    rels = parse_changelog(_log(_users_release("1.3.0", "Future."),
+                                _users_release("1.1.0", "Now.")))
+    out = latest_user_notes(rels, "1.2.0")
+    assert "Now." in out and "Future." not in out
+
+
+def test_latest_notes_never_use_the_unreleased_section():
+    text = ("# Changelog\n\n## [Unreleased]\n\n### For users\n\n- Soon.\n\n"
+            + _users_release("1.0.0", "Done."))
+    out = latest_user_notes(parse_changelog(text), "1.0.0")
+    assert "Done." in out and "Soon." not in out
+
+
+def test_latest_notes_are_empty_when_no_release_has_notes():
+    rels = parse_changelog(_log(_release("1.0.0")))
+    assert latest_user_notes(rels, "1.0.0") == ""
+
+
+def test_latest_notes_are_html_escaped():
+    rels = parse_changelog(_log(_users_release("1.0.0", "Use <b> & more")))
+    assert "• Use &lt;b&gt; &amp; more" in latest_user_notes(rels, "1.0.0")
+
+
+def test_a_release_whose_notes_cannot_fit_counts_as_having_none():
+    rels = parse_changelog(_log(_users_release("1.1.0", "w" * 4000),
+                                _users_release("1.0.0", "Small.")))
+    out = latest_user_notes(rels, "1.1.0")
+    assert "Usher 1.0.0" in out and "Small." in out
+    assert latest_user_notes(rels[:1], "1.1.0") == ""

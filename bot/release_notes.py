@@ -248,6 +248,24 @@ def user_text(releases: list[Release], after: Optional[str], current: str,
     return "" if out == LEFT_OUT else out
 
 
+def latest_user_notes(releases: list[Release], current: str) -> str:
+    """The latest release's `### For users` notes (HTML) under a bold heading
+    with its version: the newest release at or below `current` whose notes
+    fit USER_TEXT_LIMIT. Empty when there is none. Unreleased never counts."""
+    cur = parse_version(current)
+    if cur is None:
+        return ""
+    ranked = sorted((r for r in releases
+                     if r.for_users and parse_version(r.version) <= cur),
+                    key=lambda r: parse_version(r.version), reverse=True)
+    for rel in ranked:
+        text = user_text([rel], None, rel.version)
+        if text:
+            return (f"<b>🆕 What's new in Usher {html.escape(rel.version)}"
+                    f"</b>\n\n{text}")
+    return ""
+
+
 def admin_dm(releases: list[Release], admin_after: Optional[str],
              users_after: Optional[str], current: str) -> tuple[str, str]:
     """(the Admin's What's new DM text, the User text it shows). The DM is the

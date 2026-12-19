@@ -34,6 +34,7 @@ from bot.callback_prefixes import (
     STUCK_REMOVE,
     ACCESS_IGNORE,
     WHATS_NEW_SEND,
+    WHATS_NEW_VIEW,
     WHATS_NEW_SKIP,
     FOLLOWUP_ANSWER,
     DIGEST_INFO,
@@ -822,6 +823,7 @@ _GATE_EXEMPT_PREFIXES: Final = frozenset({
     SUBSCRIPTION_UNDO, FOLLOW_ADD, FOLLOW_DEL, DIGEST_INFO,
     RQ_REMAINING, RQ_ADMIN_APPROVE, RQ_ADMIN_DECLINE, RQ_ADMIN_RETRY,
     ACCESS_APPROVE, ACCESS_IGNORE, WHATS_NEW_SEND, WHATS_NEW_SKIP,
+    WHATS_NEW_VIEW,
     ASK_ADMIN, FOLLOWUP_ANSWER, STUCK_PING,
     STUCK_IMPORT,
     STUCK_REMOVE,
@@ -927,6 +929,9 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     #    DM-only; each carries the version, and a tap whose version the Users
     #    mark already covers, or that is not the running version, changes
     #    nothing.
+    #  - What's new on a /help message: read-only, it only sends a new
+    #    message, and a /help message is not recorded. In a group the owner
+    #    check above still applies.
     #  - Approve/Ignore on an Access ask DM: Admin-only, and each ask is acted
     #    on once (the ask's status is re-read before anything happens).
     #  - More like this sits on detail cards, which are not in the history. It

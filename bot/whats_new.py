@@ -28,10 +28,11 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from _version import __version__ as USHER_VERSION
 from bot.admin_hub import ADMIN_HUB, refuse_outside_admin_dm
 from bot.broadcast import start_broadcast
-from bot.callback_prefixes import WHATS_NEW_SEND, WHATS_NEW_SKIP
+from bot.callback_prefixes import WHATS_NEW_SEND, WHATS_NEW_SKIP, WHATS_NEW_VIEW
 from bot.hub import end_markup
 from bot.release_notes import (CHANGELOG_PATH, admin_dm, parse_changelog,
-                               parse_version, previous_release, user_text)
+                               latest_user_notes, parse_version,
+                               previous_release, user_text)
 from bot.shared import edit_or_send, record_btn
 
 logger = logging.getLogger("usher")
@@ -123,6 +124,41 @@ async def _announce(app, current: str, path: Path) -> None:
         chat_id=app.bot_data["admin_id"], text=dm, parse_mode="HTML",
         reply_markup=_buttons(current) if users else None)
     await store.set_poller_mark(ADMIN_MARK, current)
+
+
+def latest_notes_text() -> str:
+    """The text the /help What's new button opens, read from CHANGELOG.md now;
+    empty when the file is missing or unreadable or holds no For users notes
+    for the running version or an older one."""
+    try:
+        releases = parse_changelog(CHANGELOG_PATH.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError) as exc:
+        logger.warning("What's new button: CHANGELOG.md is unreadable (%s)",
+                       exc)
+        return ""
+    return latest_user_notes(releases, USHER_VERSION)
+
+
+def help_markup() -> Optional[InlineKeyboardMarkup]:
+    """The one What's new button for the /help message, or None when there
+    are no notes to open."""
+    if not latest_notes_text():
+        return None
+    return InlineKeyboardMarkup([[InlineKeyboardButton(
+        "🆕 What's new", callback_data=WHATS_NEW_VIEW)]])
+
+
+async def whats_new_view(update, ctx) -> None:
+    """The /help What's new button, for anyone: send the latest notes as a new
+    message, or answer with a short line and send nothing when there are
+    none now."""
+    q = update.callback_query
+    text = latest_notes_text()
+    if not text:
+        await q.answer("There are no release notes to show right now.")
+        return
+    await q.answer()
+    await q.message.reply_text(text, parse_mode="HTML")
 
 
 async def _checked_tap(update, ctx) -> Optional[tuple[str, Optional[str]]]:

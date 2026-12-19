@@ -47,6 +47,7 @@ from bot.callback_prefixes import (
     ACCESS_CANCEL,
     ACCESS_IGNORE,
     WHATS_NEW_SEND,
+    WHATS_NEW_VIEW,
     WHATS_NEW_SKIP,
     ACCESS_SEND,
     ACCOUNT_NOTICES,
@@ -157,8 +158,8 @@ from bot.link_flow import (_link_conversation, account_unlink, cmd_account,
                            cmd_link_didnt_work, cmd_unlink)
 from bot.mystats_cmd import cmd_mystats, mystats_button
 from bot.watchlist import watchlist_add
-from bot.whats_new import (announce_whats_new, whats_new_send,
-                           whats_new_skip)
+from bot.whats_new import (announce_whats_new, help_markup,
+                           whats_new_send, whats_new_skip, whats_new_view)
 from bot.discover_cmd import (cmd_trending, dv_category, dv_genre,
                               dv_genre_type, dv_info, dv_page, dv_similar,
                               trending_hub)
@@ -487,7 +488,7 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def _reply_guide(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
-                       greeting: str) -> None:
+                       greeting: str, *, button: bool = False) -> None:
     user_id = update.effective_user.id
     in_group = in_group_chat(update)
     status = None
@@ -496,11 +497,13 @@ async def _reply_guide(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         # the startup DM note in _post_init).
         status = format_status(await _check_connections(ctx.application))
     text = await build_help(ctx, user_id, in_group=in_group, status=status)
-    await update.effective_message.reply_text(greeting + text, parse_mode="HTML")
+    await update.effective_message.reply_text(
+        greeting + text, parse_mode="HTML",
+        reply_markup=help_markup() if button else None)
 
 
 async def cmd_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    await _reply_guide(update, ctx, "")
+    await _reply_guide(update, ctx, "", button=True)
 
 
 async def cmd_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -699,6 +702,8 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(CallbackQueryHandler(cmd_link_didnt_work, pattern=fr"^{LINK_HELP}$"))
     app.add_handler(CallbackQueryHandler(
         whats_new_send, pattern=fr"^{WHATS_NEW_SEND}:\d+\.\d+\.\d+$"))
+    app.add_handler(CallbackQueryHandler(
+        whats_new_view, pattern=fr"^{WHATS_NEW_VIEW}$"))
     app.add_handler(CallbackQueryHandler(
         whats_new_skip, pattern=fr"^{WHATS_NEW_SKIP}:\d+\.\d+\.\d+$"))
     # Hub back button + Account Hub Unlink (Link is a link-conversation entry).
