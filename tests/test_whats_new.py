@@ -91,10 +91,10 @@ async def test_an_upgrade_from_before_the_feature_covers_the_current_release_onl
     assert "Three" in text and "Two" not in text and "One" not in text
     assert text.splitlines()[0] == "🆕 What's new in Usher 0.27.0"
     assert await fresh_store.get_poller_mark(ADMIN_MARK) == "0.27.0"
-    assert await fresh_store.get_poller_mark(USERS_MARK) is None
+    assert await fresh_store.get_poller_mark(USERS_MARK) == "0.26.0"
 
 
-async def test_the_dm_is_html_with_no_buttons_and_nothing_about_users(
+async def test_the_dm_is_html_to_the_admin_and_says_nothing_for_users_with_no_buttons(
         fresh_store, changelog):
     await _link(fresh_store)
     app = _app(fresh_store)
@@ -103,7 +103,7 @@ async def test_the_dm_is_html_with_no_buttons_and_nothing_about_users(
     assert kwargs["chat_id"] == ADMIN
     assert kwargs["parse_mode"] == "HTML"
     assert kwargs.get("reply_markup") is None
-    assert "Users" not in kwargs["text"] and "users" not in kwargs["text"]
+    assert kwargs["text"].endswith("Nothing for users this time.")
 
 
 async def test_the_same_version_sends_nothing(fresh_store, changelog):

@@ -5,9 +5,10 @@ import html
 import re
 from pathlib import Path
 
-from bot.release_notes import (CHANGELOG_PATH, TELEGRAM_LIMIT, admin_text,
+from bot.release_notes import (CHANGELOG_PATH, LEFT_OUT, TELEGRAM_LIMIT,
+                               USER_TEXT_LIMIT, admin_dm, admin_text,
                                parse_changelog, parse_version,
-                               previous_release)
+                               previous_release, user_text)
 
 SAMPLE = """# Changelog
 
@@ -320,3 +321,111 @@ def test_trimming_never_leaves_a_group_title_with_no_bullet_under_it():
         out = admin_text(parse_changelog(text), "1.0.0", "1.1.0")
         assert _utf16(out) <= TELEGRAM_LIMIT
         assert "</b>\n\nOlder notes" not in out, pad
+
+
+# --- the User text and the DM ------------------------------------------------
+
+def _users_release(version: str, *bullets: str) -> str:
+    notes = "\n".join(f"- {b}" for b in bullets)
+    return (f"## [{version}] - 2026-01-01\n\n### Added\n\n- **H{version}**: b\n"
+            f"\n### For users\n\n{notes}\n")
+
+
+def test_user_text_is_the_for_users_bullets_newest_first_with_versions():
+    rels = parse_changelog(_log(_users_release("1.0.0", "Old note."),
+                                _users_release("1.1.0", "New one.", "New two.")))
+    out = user_text(rels, None, "1.1.0")
+    assert out == "<b>1.1.0</b>\n• New one.\n• New two.\n\n<b>1.0.0</b>\n• Old note."
+
+
+def test_one_release_with_notes_has_no_version_label():
+    rels = parse_changelog(_log(_users_release("1.1.0", "Only note.")))
+    assert user_text(rels, None, "1.1.0") == "• Only note."
+
+
+def test_user_text_covers_only_versions_after_the_mark_up_to_current():
+    rels = parse_changelog(_log(_users_release("1.0.0", "A."),
+                                _users_release("1.1.0", "B."),
+                                _users_release("1.2.0", "C.")))
+    out = user_text(rels, "1.0.0", "1.1.0")
+    assert "B." in out and "A." not in out and "C." not in out
+
+
+def test_user_text_is_empty_when_no_release_in_range_has_notes():
+    rels = parse_changelog(_log(_release("1.0.0"), _users_release("0.9.0", "x")))
+    assert user_text(rels, "0.9.0", "1.0.0") == ""
+
+
+def test_user_text_is_html_escaped():
+    rels = parse_changelog(_log(_users_release("1.0.0", "Use <b> & more")))
+    assert user_text(rels, None, "1.0.0") == "• Use &lt;b&gt; &amp; more"
+
+
+def test_user_text_drops_the_oldest_releases_first_and_closes_with_the_left_out_line():
+    secs = [_users_release(f"1.{i}.0", "n" * 900) for i in range(1, 7)]
+    out = user_text(parse_changelog(_log(*secs)), None, "1.6.0")
+    assert _utf16(out) <= USER_TEXT_LIMIT
+    assert out.endswith("\n\n" + LEFT_OUT)
+    assert "1.6.0" in out and "1.1.0" not in out
+    _assert_well_formed(out)
+
+
+def test_one_release_too_long_alone_loses_its_last_bullets():
+    rels = parse_changelog(_log(_users_release(
+        "1.0.0", *[f"note {i} " + "w" * 500 for i in range(12)])))
+    out = user_text(rels, None, "1.0.0")
+    assert _utf16(out) <= USER_TEXT_LIMIT
+    assert out.startswith("• note 0") and out.endswith(LEFT_OUT)
+
+
+def test_the_dm_shows_users_will_get_and_the_exact_user_text():
+    rels = parse_changelog(_log(_users_release("1.0.0", "Try /account.")))
+    dm, users = admin_dm(rels, None, None, "1.0.0")
+    assert users == "• Try /account."
+    assert dm.endswith("\n\nUsers will get:\n" + users)
+    assert dm.startswith("🆕 What's new in Usher 1.0.0")
+
+
+def test_the_dm_with_no_user_notes_says_so():
+    rels = parse_changelog(_log(_release("1.0.0")))
+    dm, users = admin_dm(rels, None, None, "1.0.0")
+    assert users == ""
+    assert dm.endswith("\n\nNothing for users this time.")
+    assert "Users will get" not in dm
+
+
+def test_the_dm_stays_one_message_with_the_longest_user_text_and_long_headlines():
+    rels = parse_changelog(_log(*[
+        f"## [9999.{i}.0] - 2026-01-01\n\n### Added\n\n"
+        + "\n".join(f"- **{'h' * 280}**: b" for _ in range(6))
+        + "\n\n### For users\n\n" + "\n".join(f"- {'u' * 400}" for _ in range(4))
+        + "\n" for i in range(1, 8)]))
+    dm, users = admin_dm(rels, None, None, "9999.7.0")
+    assert users and _utf16(users) <= USER_TEXT_LIMIT
+    assert _utf16(dm) <= TELEGRAM_LIMIT
+    assert dm.endswith(users)
+    assert _utf16("🆕 What's new\n\n" + users) <= TELEGRAM_LIMIT
+    _assert_well_formed(dm)
+
+
+def test_every_real_release_and_unreleased_user_text_fits_the_user_limit():
+    from bot.release_notes import Release
+    from tests.test_no_service_names import for_users_bullets
+    text = Path(CHANGELOG_PATH).read_text(encoding="utf-8")
+    by_release: dict[str, list[str]] = {}
+    for rel, bullet in for_users_bullets(text):
+        by_release.setdefault(rel, []).append(bullet)
+    for rel, bullets in by_release.items():
+        one = Release("999.0.0", "", for_users=tuple(bullets))
+        out = user_text([one], None, "999.0.0", limit=10 ** 9)
+        assert _utf16(out) <= USER_TEXT_LIMIT, rel
+
+
+def test_the_length_check_catches_a_too_long_release_under_unreleased():
+    from bot.release_notes import Release
+    from tests.test_no_service_names import for_users_bullets
+    log = "## [Unreleased]\n\n### For users\n\n" + "- " + "x" * 4000 + "\n"
+    (rel, bullet), = for_users_bullets(log)
+    one = Release("999.0.0", "", for_users=(bullet,))
+    assert _utf16(user_text([one], None, "999.0.0", limit=10 ** 9)) \
+        > USER_TEXT_LIMIT

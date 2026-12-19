@@ -1,4 +1,5 @@
-"""Release notes: reads CHANGELOG.md and builds the Admin's What's new text.
+"""Release notes: reads CHANGELOG.md and builds the Admin's What's new DM and
+the text Users get.
 
 Pure: text in, text out. A release is a `## [x.y.z] - date` section; its
 `### Added`, `### Changed` and `### Fixed` bullets give the Admin's headlines
@@ -30,6 +31,11 @@ CHANGELOG_PATH = Path(__file__).resolve().parent.parent / "CHANGELOG.md"
 TELEGRAM_LIMIT = 4096
 _HEADLINE_MAX = 300
 LEFT_OUT = "Older notes were left out."
+# The User text's own limit. The Admin's DM holds it under a heading, the
+# USERS_LABEL line and possibly LEFT_OUT, so it must leave room for them.
+USER_TEXT_LIMIT = 3800
+USERS_LABEL = "Users will get:"
+NO_USER_NOTES = "Nothing for users this time."
 
 _VERSION = re.compile(r"\d+\.\d+\.\d+")
 _RELEASE = re.compile(r"^## \[([^\]]+)\](?:\s*-\s*(\S+))?\s*$")
@@ -155,38 +161,23 @@ def _release_lines(rel: Release, label: bool) -> list[str]:
     return lines
 
 
-def admin_text(releases: list[Release], after: Optional[str],
-               current: str) -> str:
-    """The Admin's What's new text (HTML) for the releases after `after` up to
-    and including `current`, newest first. `after` None means no lower bound.
-    Never longer than TELEGRAM_LIMIT: the oldest releases go first, then the
-    newest release's last lines, and a closing line says notes were left out.
+def _fit(heading: Optional[str], blocks: list[list[str]], limit: int,
+         reserve: int = 0) -> str:
+    """Join `heading` and the blocks (each a list of whole lines, newest
+    first) with blank lines, so that the result plus `reserve` units the
+    caller adds after it fits `limit`: the oldest blocks go first, then the
+    newest block's last lines, and a closing line says notes were left out.
     Whole lines only are dropped, so no entity or tag is ever cut."""
-    hi = parse_version(current)
-    lo = parse_version(after) if after is not None else None
-    picked = [r for r in releases
-              if hi is not None and parse_version(r.version) <= hi
-              and (lo is None or parse_version(r.version) > lo)]
-    picked.sort(key=lambda r: parse_version(r.version), reverse=True)
-
-    heading = f"🆕 What's new in Usher {html.escape(current)}"
-    if len(picked) > 1 and after is not None:
-        heading += f" (from {html.escape(after)})"
-
-    blocks = [b for b in (_release_lines(r, label=len(picked) > 1)
-                          for r in picked) if b]
-    if not blocks:
-        return f"{heading}\n\nNo headlines listed for this update."
-
     omitted = False
 
     def build() -> str:
-        parts = [heading] + ["\n".join(b) for b in blocks if b]
+        parts = [heading] if heading else []
+        parts += ["\n".join(b) for b in blocks if b]
         if omitted:
             parts.append(LEFT_OUT)
         return "\n\n".join(parts)
 
-    while _units(build()) > TELEGRAM_LIMIT:
+    while _units(build()) + reserve > limit:
         omitted = True
         if len(blocks) > 1:
             blocks.pop()
@@ -198,3 +189,71 @@ def admin_text(releases: list[Release], after: Optional[str],
         else:
             break
     return build()
+
+
+def _picked(releases: list[Release], after: Optional[str],
+            current: str) -> list[Release]:
+    """The releases after `after` up to and including `current`, newest
+    first. `after` None means no lower bound."""
+    hi = parse_version(current)
+    lo = parse_version(after) if after is not None else None
+    picked = [r for r in releases
+              if hi is not None and parse_version(r.version) <= hi
+              and (lo is None or parse_version(r.version) > lo)]
+    picked.sort(key=lambda r: parse_version(r.version), reverse=True)
+    return picked
+
+
+def admin_text(releases: list[Release], after: Optional[str],
+               current: str, limit: int = TELEGRAM_LIMIT,
+               reserve: int = 0) -> str:
+    """The Admin's What's new text (HTML) for the releases after `after` up to
+    and including `current`, newest first. `after` None means no lower bound.
+    With the `reserve` units the caller appends it is never longer than
+    `limit`: the oldest releases go first, then the newest release's last
+    lines, and a closing line says notes were left out."""
+    picked = _picked(releases, after, current)
+
+    heading = f"🆕 What's new in Usher {html.escape(current)}"
+    if len(picked) > 1 and after is not None:
+        heading += f" (from {html.escape(after)})"
+
+    blocks = [b for b in (_release_lines(r, label=len(picked) > 1)
+                          for r in picked) if b]
+    if not blocks:
+        return f"{heading}\n\nNo headlines listed for this update."
+    return _fit(heading, blocks, limit, reserve)
+
+
+def user_text(releases: list[Release], after: Optional[str], current: str,
+              limit: int = USER_TEXT_LIMIT) -> str:
+    """The text Users get (HTML) for the releases after `after` up to and
+    including `current`, newest first: each release's `### For users`
+    bullets, with the version over them when more than one release has some.
+    Empty when no release in the range has any. Never longer than `limit`:
+    the oldest releases go first, with a closing line saying so."""
+    with_notes = [r for r in _picked(releases, after, current) if r.for_users]
+    label = len(with_notes) > 1
+    blocks = []
+    for r in with_notes:
+        lines = [f"• {html.escape(b)}" for b in r.for_users]
+        if label:
+            lines.insert(0, f"<b>{html.escape(r.version)}</b>")
+        blocks.append(lines)
+    if not blocks:
+        return ""
+    return _fit(None, blocks, limit)
+
+
+def admin_dm(releases: list[Release], admin_after: Optional[str],
+             users_after: Optional[str], current: str) -> tuple[str, str]:
+    """(the Admin's What's new DM text, the User text it shows). The DM is the
+    Admin text, then USERS_LABEL and the User text exactly as Users get it,
+    or NO_USER_NOTES when there is none. Always one message: the User text
+    has its own lower limit, and the headlines are trimmed into the room it
+    leaves."""
+    users = user_text(releases, users_after, current)
+    tail = f"{USERS_LABEL}\n{users}" if users else NO_USER_NOTES
+    head = admin_text(releases, admin_after, current,
+                      reserve=_units("\n\n" + tail))
+    return f"{head}\n\n{tail}", users

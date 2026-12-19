@@ -33,6 +33,8 @@ from bot.callback_prefixes import (
     STUCK_IMPORT,
     STUCK_REMOVE,
     ACCESS_IGNORE,
+    WHATS_NEW_SEND,
+    WHATS_NEW_SKIP,
     FOLLOWUP_ANSWER,
     DIGEST_INFO,
     RELINK,
@@ -819,7 +821,7 @@ _GATE_EXEMPT_PREFIXES: Final = frozenset({
     RQ_INFO_DISMISS, DV_SIMILAR, PLEX_WATCHLIST_ADD, SUBSCRIPTION_ADD,
     SUBSCRIPTION_UNDO, FOLLOW_ADD, FOLLOW_DEL, DIGEST_INFO,
     RQ_REMAINING, RQ_ADMIN_APPROVE, RQ_ADMIN_DECLINE, RQ_ADMIN_RETRY,
-    ACCESS_APPROVE, ACCESS_IGNORE, ASK_ADMIN, FOLLOWUP_ANSWER, STUCK_PING,
+    ACCESS_APPROVE, ACCESS_IGNORE, WHATS_NEW_SEND, WHATS_NEW_SKIP, ASK_ADMIN, FOLLOWUP_ANSWER, STUCK_PING,
     STUCK_IMPORT,
     STUCK_REMOVE,
     SHARE_EXTEND, SHARE_LET_END, SHARE_REMOVE_NOW, SHARE_RETRY,
@@ -919,6 +921,11 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     #  - Approve/Decline/Retry sit on the Admin's Request DMs. They are
     #    Admin-only and re-read the Request's status from Seerr before acting,
     #    and there is no way to bring the DM back in Telegram once it expires.
+    #  - Send to users / Don't send on the What's new DM: the startup DM is
+    #    not recorded and may wait days for an answer. Admin-only and
+    #    DM-only; each carries the version, and a tap whose version the Users
+    #    mark already covers, or that is not the running version, changes
+    #    nothing.
     #  - Approve/Ignore on an Access ask DM: Admin-only, and each ask is acted
     #    on once (the ask's status is re-read before anything happens).
     #  - More like this sits on detail cards, which are not in the history. It

@@ -46,6 +46,8 @@ from bot.callback_prefixes import (
     ACCESS_ASK,
     ACCESS_CANCEL,
     ACCESS_IGNORE,
+    WHATS_NEW_SEND,
+    WHATS_NEW_SKIP,
     ACCESS_SEND,
     ACCOUNT_NOTICES,
     ACCOUNT_SUBTITLES,
@@ -155,7 +157,8 @@ from bot.link_flow import (_link_conversation, account_unlink, cmd_account,
                            cmd_link_didnt_work, cmd_unlink)
 from bot.mystats_cmd import cmd_mystats, mystats_button
 from bot.watchlist import watchlist_add
-from bot.whats_new import announce_whats_new
+from bot.whats_new import (announce_whats_new, whats_new_send,
+                           whats_new_skip)
 from bot.discover_cmd import (cmd_trending, dv_category, dv_genre,
                               dv_genre_type, dv_info, dv_page, dv_similar,
                               trending_hub)
@@ -695,6 +698,10 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(ticket_conv)
     app.add_handler(CallbackQueryHandler(cmd_link_didnt_work, pattern=fr"^{LINK_HELP}$"))
     # Hub back button + Account Hub Unlink (Link is a link-conversation entry).
+    app.add_handler(CallbackQueryHandler(
+        whats_new_send, pattern=fr"^{WHATS_NEW_SEND}:\d+\.\d+\.\d+$"))
+    app.add_handler(CallbackQueryHandler(
+        whats_new_skip, pattern=fr"^{WHATS_NEW_SKIP}:\d+\.\d+\.\d+$"))
     app.add_handler(CallbackQueryHandler(hub_open_callback,
                                          pattern=fr"^{HUB_OPEN}:[a-z]+$"))
     app.add_handler(CallbackQueryHandler(account_notices,

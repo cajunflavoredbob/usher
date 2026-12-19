@@ -3,7 +3,11 @@ and sends it to every Linked user except the Admin. See the Broadcast entry in
 GLOSSARY.md.
 
 The text goes out as plain text under a "From the Admin" header, so markup in
-it arrives literally. Sending is a job (`run_broadcast`): it walks the
+it arrives literally. The What's new message (bot.whats_new) runs the same job
+with the stored kind WHATS_NEW_KIND: its text is HTML-escaped, so it goes out
+as HTML under a "What's new" header, and its report says so. The kind is read
+from the store, so a resume after a restart keeps it.
+Sending is a job (`run_broadcast`): it walks the
 broadcast's recipient rows in the store, one message every
 BROADCAST_SEND_INTERVAL_S, and marks each as sent or failed as it goes, so a
 restart resumes (`resume_broadcasts`) without repeating anyone (a kill between one send and its
@@ -23,7 +27,7 @@ from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
                           ContextTypes, ConversationHandler, MessageHandler,
                           TypeHandler, filters)
 
-from store import UserStore
+from store import WHATS_NEW_KIND, UserStore
 
 from bot.admin_hub import ADMIN_HUB, refuse_outside_admin_dm
 from bot.callback_prefixes import (BROADCAST_CANCEL, BROADCAST_SEND,
@@ -38,6 +42,7 @@ from const import (BROADCAST_FLOW_TIMEOUT_S, BROADCAST_MAX_CHARS,
 logger = logging.getLogger("usher")
 
 HEADER = "📣 From the Admin"
+WHATS_NEW_HEADER = "🆕 What's new"
 _TEXT_KEY = "bc_text"
 _VER_KEY = "bc_ver"
 _SENT_VER_KEY = "bc_sent_ver"  # the preview whose Send was taken
@@ -47,8 +52,9 @@ _RETRY_AFTER_TRIES = 3
 SENDING_NOTE = "The broadcast is sending and can't be cancelled."
 
 
-def broadcast_body(text: str) -> str:
-    return f"{HEADER}\n\n{text}"
+def broadcast_body(text: str, kind: str = "broadcast") -> str:
+    header = WHATS_NEW_HEADER if kind == WHATS_NEW_KIND else HEADER
+    return f"{header}\n\n{text}"
 
 
 def _preview_markup(version: int) -> InlineKeyboardMarkup:
@@ -323,13 +329,15 @@ async def cancel_broadcast_tasks(app: Application) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def _send_one(bot, chat_id: int, body: str) -> bool:
-    """One plain-text DM. True when it was delivered; False for any Telegram
-    refusal (a user who blocked the bot is Forbidden). A flood-control wait is
-    honoured and retried."""
+async def _send_one(bot, chat_id: int, body: str,
+                    parse_mode: Optional[str] = None) -> bool:
+    """One DM, plain text unless `parse_mode` is given. True when it was
+    delivered; False for any Telegram refusal (a user who blocked the bot is
+    Forbidden). A flood-control wait is honoured and retried."""
+    extra = {"parse_mode": parse_mode} if parse_mode else {}
     for _ in range(_RETRY_AFTER_TRIES):
         try:
-            await bot.send_message(chat_id=chat_id, text=body)
+            await bot.send_message(chat_id=chat_id, text=body, **extra)
             return True
         except RetryAfter as exc:
             await asyncio.sleep(exc.retry_after)
@@ -356,13 +364,14 @@ async def run_broadcast(app: Application, broadcast_id: int) -> None:
         broadcast = await store.get_broadcast(broadcast_id)
         if broadcast is None or broadcast.status != "sending":
             return
-        body = broadcast_body(broadcast.text)
+        body = broadcast_body(broadcast.text, broadcast.kind)
+        parse_mode = "HTML" if broadcast.kind == WHATS_NEW_KIND else None
         while True:
             batch = await store.pending_broadcast_recipients(broadcast_id)
             if not batch:
                 break
             for telegram_id in batch:
-                ok = await _send_one(app.bot, telegram_id, body)
+                ok = await _send_one(app.bot, telegram_id, body, parse_mode)
                 await store.mark_broadcast_recipient(
                     broadcast_id, telegram_id, "sent" if ok else "failed")
                 await asyncio.sleep(BROADCAST_SEND_INTERVAL_S)
@@ -375,8 +384,10 @@ async def run_broadcast(app: Application, broadcast_id: int) -> None:
         running.discard(broadcast_id)
 
 
-def report_text(sent: int, failed: int) -> str:
-    lines = ["📣 Broadcast done.", f"Sent: {sent}", f"Couldn't reach: {failed}"]
+def report_text(sent: int, failed: int, kind: str = "broadcast") -> str:
+    first = ("🆕 What's new done." if kind == WHATS_NEW_KIND
+             else "📣 Broadcast done.")
+    lines = [first, f"Sent: {sent}", f"Couldn't reach: {failed}"]
     if failed:
         lines.append("(They may have blocked the bot.)")
     return "\n".join(lines)
@@ -389,7 +400,7 @@ async def _report(app: Application, broadcast) -> None:
     if not await store.finish_broadcast(broadcast.id):
         return
     counts = await store.broadcast_counts(broadcast.id)
-    text = report_text(counts["sent"], counts["failed"])
+    text = report_text(counts["sent"], counts["failed"], broadcast.kind)
     markup = end_markup(ADMIN_HUB)
     sent: Optional[object] = None
     try:

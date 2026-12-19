@@ -229,6 +229,10 @@ BROADCAST_START: Final = "bcst"       # Admin Hub "Broadcast" (conversation entr
 BROADCAST_SEND: Final = "bcss"        # preview card's Send
 BROADCAST_CANCEL: Final = "bcsc"      # preview card's Cancel
 
+# What's new DM (the Admin's, after an update)
+WHATS_NEW_SEND: Final = "wnsd"        # wnsd:<version> Send to users
+WHATS_NEW_SKIP: Final = "wnsk"        # wnsk:<version> Don't send
+
 # Access asks (a stranger asks the Admin for an Invite)
 ACCESS_ASK: Final = "acsk"            # "Ask for access" on the rejected-sign-in
                                       # message -> preview card

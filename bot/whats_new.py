@@ -1,25 +1,52 @@
-"""What's new after an update, Admin side: at startup the Admin gets one DM
-listing the headlines of every release since the version they last heard
-about. The version the Admin was told about is kept in two marks in the
-store's poller_marks table. When a DM is due, the Admin mark is written only
-after the DM went out, so a blocked Admin, a Telegram error or a missing
-CHANGELOG.md leaves it as it was and the next start tries again. A new install
-and a downgrade set it without a DM. Nothing here may stop startup."""
+"""What's new after an update: at startup the Admin gets one DM listing the
+headlines of every release since the version they last heard about, then
+"Users will get:" and the exact text Users would get, with Send to users and
+Don't send buttons (see the What's new entry in GLOSSARY.md).
+
+Two marks live in the store's poller_marks table. The Admin mark is the
+version the Admin was told about. It is written only after the DM went out,
+so a blocked Admin, a Telegram error or a missing CHANGELOG.md leaves it as it
+was and the next start tries again. The Users mark is the version Users were
+last sent up to, or skipped up to. A new install and a downgrade set both
+marks without a DM. A DM that finds no Users mark (an update from before this
+feature, or ticket 01's first run) settles it once as a baseline, and writes
+it before the DM goes out, so that a tap on the buttons can never be undone
+by a later baseline write, and two unanswered updates in a row lose nothing.
+
+Send to users creates the Broadcast job (kind WHATS_NEW_KIND) and sets the
+Users mark in one store transaction, only if the mark is still what the
+handler read; Don't send sets the mark the same way. Nothing in the startup
+rule may stop startup."""
 from __future__ import annotations
 
 import logging
 from pathlib import Path
 from typing import Optional
 
-from bot.release_notes import (CHANGELOG_PATH, admin_text, parse_changelog,
-                               parse_version, previous_release)
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+
+from _version import __version__ as USHER_VERSION
+from bot.admin_hub import ADMIN_HUB, refuse_outside_admin_dm
+from bot.broadcast import start_broadcast
+from bot.callback_prefixes import WHATS_NEW_SEND, WHATS_NEW_SKIP
+from bot.hub import end_markup
+from bot.release_notes import (CHANGELOG_PATH, admin_dm, parse_changelog,
+                               parse_version, previous_release, user_text)
+from bot.shared import edit_or_send, record_btn
 
 logger = logging.getLogger("usher")
 
 ADMIN_MARK = "whats_new_admin"
-# The version Users were last sent up to (or skipped up to). Set here only on
-# a new install and on a downgrade.
 USERS_MARK = "whats_new_users"
+
+
+def _buttons(version: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("📤 Send to users",
+                             callback_data=f"{WHATS_NEW_SEND}:{version}"),
+        InlineKeyboardButton("🙅 Don't send",
+                             callback_data=f"{WHATS_NEW_SKIP}:{version}"),
+    ]])
 
 
 async def _set_both_marks(store, current: str) -> None:
@@ -81,8 +108,102 @@ async def _announce(app, current: str, path: Path) -> None:
     if after is None:
         after = previous_release(releases, current)
 
+    users_after = await store.get_poller_mark(USERS_MARK)
+    if parse_version(users_after) is None:
+        # No Users mark: settle it once, as the release just below the one
+        # the Admin was first told about (the Admin mark when there is one),
+        # and write it before the DM so a tap can never be undone by it.
+        base = previous_release(releases, mark if prev is not None
+                                else current)
+        users_after = base or "0.0.0"
+        await store.set_poller_mark(USERS_MARK, users_after)
+
+    dm, users = admin_dm(releases, after, users_after, current)
     await app.bot.send_message(
-        chat_id=app.bot_data["admin_id"],
-        text=admin_text(releases, after, current),
-        parse_mode="HTML")
+        chat_id=app.bot_data["admin_id"], text=dm, parse_mode="HTML",
+        reply_markup=_buttons(current) if users else None)
     await store.set_poller_mark(ADMIN_MARK, current)
+
+
+async def _checked_tap(update, ctx) -> Optional[tuple[str, Optional[str]]]:
+    """The checks both buttons share. Returns (the tapped version, the Users
+    mark as read), or None after answering a refusal that changed nothing:
+    not the Admin's DM, a button with no version, a version the Users mark
+    already covers ("Already handled."), or one that is not the running
+    version (a later DM replaced it, or a downgrade)."""
+    if await refuse_outside_admin_dm(update, ctx):
+        return None
+    q = update.callback_query
+    version = (q.data or "").partition(":")[2]
+    if parse_version(version) is None:
+        await q.answer("That button is old.", show_alert=True)
+        return None
+    mark = await ctx.bot_data["store"].get_poller_mark(USERS_MARK)
+    covered = parse_version(mark)
+    if covered is not None and covered >= parse_version(version):
+        await q.answer("Already handled.", show_alert=True)
+        return None
+    if version != USHER_VERSION:
+        await q.answer("That message is old. Use the newest What's new.",
+                       show_alert=True)
+        return None
+    return version, mark
+
+
+async def whats_new_send(update, ctx) -> None:
+    """Send to users: rebuild the User text for (Users mark, version], then
+    create the job and set the Users mark in one transaction."""
+    tapped = await _checked_tap(update, ctx)
+    if tapped is None:
+        return
+    version, mark = tapped
+    q = update.callback_query
+    try:
+        releases = parse_changelog(CHANGELOG_PATH.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError) as exc:
+        logger.warning("What's new send: CHANGELOG.md is unreadable (%s)", exc)
+        await q.answer("I can't read the release notes. Nothing was sent.",
+                       show_alert=True)
+        return
+    after = mark if parse_version(mark) else previous_release(releases,
+                                                              version)
+    text = user_text(releases, after, version)
+    if not text:
+        await q.answer("There is nothing for users to send.", show_alert=True)
+        return
+    store = ctx.bot_data["store"]
+    admin_id = ctx.bot_data.get("admin_id")
+    recipients = [t for t in await store.list_linked_ids() if t != admin_id]
+    if not recipients:
+        await q.answer("No Linked users to send to.", show_alert=True)
+        return
+    job = await store.create_whats_new_broadcast(
+        USERS_MARK, mark, version, text, q.message.chat_id,
+        q.message.message_id, recipients)
+    if job is None:
+        await q.answer("Already handled.", show_alert=True)
+        return
+    await q.answer()
+    await edit_or_send(
+        q, f"🆕 Sending to {len(recipients)} Linked user"
+           f"{'' if len(recipients) == 1 else 's'}…")
+    start_broadcast(ctx.application, job)
+
+
+async def whats_new_skip(update, ctx) -> None:
+    """Don't send: set the Users mark to the version, only if it is still
+    what the handler read, and say the notes were not sent."""
+    tapped = await _checked_tap(update, ctx)
+    if tapped is None:
+        return
+    version, mark = tapped
+    q = update.callback_query
+    if not await ctx.bot_data["store"].compare_and_set_poller_mark(
+            USERS_MARK, mark, version):
+        await q.answer("Already handled.", show_alert=True)
+        return
+    await q.answer()
+    sent = await edit_or_send(
+        q, f"🙅 Not sent. Users won't get the notes up to {version}.",
+        reply_markup=end_markup(ADMIN_HUB))
+    record_btn(ctx.application, update.effective_user.id, sent)

@@ -236,3 +236,62 @@ def test_plex_keeps_its_name_for_users():
 ])
 def test_neutral_service_names(raw, neutral):
     assert neutral_service_names(raw) == neutral
+
+
+# --- the User notes in CHANGELOG.md -----------------------------------------
+
+def for_users_bullets(changelog: str) -> list[tuple[str, str]]:
+    """(section heading, bullet text) for every bullet under a `### For
+    users` heading in the file, `## [Unreleased]` included (the parser skips
+    it, but that is where new bullets are written). Read line by line, not
+    through the parser."""
+    found: list[tuple[str, str]] = []
+    release, in_users, bullet = "", False, None
+
+    def end() -> None:
+        nonlocal bullet
+        if bullet is not None:
+            found.append((release, " ".join(bullet)))
+        bullet = None
+
+    for line in changelog.splitlines():
+        if line.startswith("## "):
+            end()
+            release, in_users = line[3:].strip(), False
+        elif line.startswith("### "):
+            end()
+            in_users = line[4:].strip().lower() == "for users"
+        elif in_users and line.startswith("- "):
+            end()
+            bullet = [line[2:].strip()]
+        elif (in_users and bullet is not None and line.startswith((" ", "\t"))
+                and line.strip() and not line.lstrip().startswith("- ")):
+            bullet.append(line.strip())
+        elif not line.strip():
+            end()
+    end()
+    return found
+
+
+def service_names_in_user_notes(changelog: str) -> list[str]:
+    return [f"{rel}: {text}" for rel, text in for_users_bullets(changelog)
+            if SERVICE_NAME.search(text)]
+
+
+def test_no_for_users_bullet_in_the_real_changelog_names_a_backend_service():
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert for_users_bullets(text), "the scan found no For users bullets"
+    assert not service_names_in_user_notes(text)
+
+
+def test_the_user_notes_scan_reads_the_unreleased_section_too():
+    log = ("## [Unreleased]\n\n### For users\n\n- Now asks Sonarr for it.\n\n"
+           "## [1.0.0] - 2026-01-01\n\n### For users\n\n- Fine note.\n")
+    assert service_names_in_user_notes(log) == [
+        "[Unreleased]: Now asks Sonarr for it."]
+
+
+def test_the_user_notes_scan_reads_a_continuation_line():
+    log = ("## [1.0.0] - 2026-01-01\n\n### For users\n\n- Fine start,\n"
+           "  then Radarr.\n")
+    assert len(service_names_in_user_notes(log)) == 1

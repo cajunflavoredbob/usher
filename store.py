@@ -196,6 +196,12 @@ class AccessAsk:
     admin_message_id: Optional[int]
 
 
+# What a broadcasts row is: a typed Broadcast (plain text) or the What's new
+# message (HTML). Rows made before the kind column read as BROADCAST_KIND.
+BROADCAST_KIND = "broadcast"
+WHATS_NEW_KIND = "whats_new"
+
+
 @dataclass(frozen=True)
 class Broadcast:
     """An Admin Broadcast (see GLOSSARY: Broadcast)."""
@@ -204,6 +210,7 @@ class Broadcast:
     chat_id: int
     message_id: Optional[int]
     status: str                       # sending or done
+    kind: str = "broadcast"           # BROADCAST_KIND or WHATS_NEW_KIND
 
 
 @dataclass(frozen=True)
@@ -646,7 +653,8 @@ class UserStore:
             # Linked user it goes to, so a restart resumes without repeats.
             # status: sending or done (a broadcast); pending, sent or failed
             # (a recipient). chat_id and message_id name the preview message
-            # the final report edits.
+            # the final report edits. kind: broadcast (typed, plain text) or
+            # whats_new (HTML), which sets the header and the report.
             c.execute(
                 """
                 CREATE TABLE IF NOT EXISTS broadcasts (
@@ -655,6 +663,7 @@ class UserStore:
                     chat_id INTEGER NOT NULL,
                     message_id INTEGER,
                     status TEXT NOT NULL DEFAULT 'sending',
+                    kind TEXT NOT NULL DEFAULT 'broadcast',
                     created_at TEXT NOT NULL DEFAULT (datetime('now'))
                 )
                 """
@@ -930,7 +939,7 @@ class UserStore:
     # schema; 0 = any pre-stamp database (CREATE TABLE IF NOT
     # EXISTS never reconciles an existing old-shape table, and a missing
     # column is a permanent poller kill).
-    SCHEMA_VERSION = 6
+    SCHEMA_VERSION = 7
 
     # Full expected column sets, table -> (column, ADD COLUMN ddl). ALTER
     # TABLE ADD COLUMN needs a default for NOT NULL adds, so nullable/
@@ -1019,6 +1028,11 @@ class UserStore:
             # check).
             ("issue_type",           "ALTER TABLE pending_autofixes ADD COLUMN issue_type INTEGER NOT NULL DEFAULT 0"),
             ("reporter_telegram_id", "ALTER TABLE pending_autofixes ADD COLUMN reporter_telegram_id INTEGER"),
+        ],
+        "broadcasts": [
+            # A row made before this column is a typed Broadcast, so one that
+            # was mid-send at the upgrade resumes unchanged.
+            ("kind", "ALTER TABLE broadcasts ADD COLUMN kind TEXT NOT NULL DEFAULT 'broadcast'"),
         ],
     }
 
@@ -3210,26 +3224,80 @@ class UserStore:
 
     async def create_broadcast(self, text: str, chat_id: int,
                                message_id: Optional[int],
-                               recipient_ids: list[int]) -> int:
+                               recipient_ids: list[int],
+                               kind: str = BROADCAST_KIND) -> int:
         """Store a broadcast and its recipients (all pending) in one
         transaction. Returns its id."""
         def _do() -> int:
             with self._conn() as c:
-                bid = c.execute(
-                    "INSERT INTO broadcasts (text, chat_id, message_id) "
-                    "VALUES (?, ?, ?)", (text, chat_id, message_id)).lastrowid
-                c.executemany(
-                    "INSERT OR IGNORE INTO broadcast_recipients "
-                    "(broadcast_id, telegram_id) VALUES (?, ?)",
-                    [(bid, tid) for tid in recipient_ids])
+                return self._insert_broadcast(
+                    c, text, chat_id, message_id, recipient_ids, kind)
+        return await self._run(_do)
+
+    @staticmethod
+    def _insert_broadcast(c, text, chat_id, message_id, recipient_ids,
+                          kind) -> int:
+        bid = c.execute(
+            "INSERT INTO broadcasts (text, chat_id, message_id, kind) "
+            "VALUES (?, ?, ?, ?)",
+            (text, chat_id, message_id, kind)).lastrowid
+        c.executemany(
+            "INSERT OR IGNORE INTO broadcast_recipients "
+            "(broadcast_id, telegram_id) VALUES (?, ?)",
+            [(bid, tid) for tid in recipient_ids])
+        return bid
+
+    async def create_whats_new_broadcast(
+            self, mark_key: str, expected: Optional[str], version: str,
+            text: str, chat_id: int, message_id: Optional[int],
+            recipient_ids: list[int]) -> Optional[int]:
+        """Create a What's new broadcast and set poller mark `mark_key` to
+        `version` in one write transaction, only if the mark still holds
+        `expected` (None = no row). Returns the broadcast id, or None with
+        nothing written when the mark changed since it was read: the loser
+        of two concurrent taps. A kill leaves both or neither."""
+        def _do() -> Optional[int]:
+            with self._conn() as c:
+                c.execute("BEGIN IMMEDIATE")
+                if self._read_mark(c, mark_key) != expected:
+                    return None
+                bid = self._insert_broadcast(
+                    c, text, chat_id, message_id, recipient_ids,
+                    WHATS_NEW_KIND)
+                self._write_mark(c, mark_key, version)
                 return bid
         return await self._run(_do)
+
+    async def compare_and_set_poller_mark(
+            self, key: str, expected: Optional[str], value: str) -> bool:
+        """Set poller mark `key` to `value` only if it still holds `expected`
+        (None = no row). False when it changed."""
+        def _do() -> bool:
+            with self._conn() as c:
+                c.execute("BEGIN IMMEDIATE")
+                if self._read_mark(c, key) != expected:
+                    return False
+                self._write_mark(c, key, value)
+                return True
+        return await self._run(_do)
+
+    @staticmethod
+    def _read_mark(c, key: str) -> Optional[str]:
+        row = c.execute("SELECT value FROM poller_marks WHERE key = ?",
+                        (key,)).fetchone()
+        return row[0] if row else None
+
+    @staticmethod
+    def _write_mark(c, key: str, value: str) -> None:
+        c.execute("INSERT INTO poller_marks (key, value) VALUES (?, ?) "
+                  "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                  (key, value))
 
     async def get_broadcast(self, broadcast_id: int) -> Optional["Broadcast"]:
         def _do():
             with self._conn() as c:
                 return c.execute(
-                    "SELECT id, text, chat_id, message_id, status "
+                    "SELECT id, text, chat_id, message_id, status, kind "
                     "FROM broadcasts WHERE id = ?", (broadcast_id,)).fetchone()
         row = await self._run(_do)
         return None if row is None else Broadcast(*row)

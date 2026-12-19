@@ -65,3 +65,18 @@ def test_the_guard_catches_the_old_wording():
     for text in ("Subscribe", "Unsubscribe", "Automatic subscriptions",
                  "ticket follow-up", "Follow-up delay"):
         assert not FOLLOW_WORD.search(text), text
+
+
+def test_no_for_users_bullet_in_the_real_changelog_says_follow():
+    from tests.test_no_service_names import for_users_bullets
+    text = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    bad = [f"{rel}: {b}" for rel, b in for_users_bullets(text)
+           if FOLLOW_WORD.search(b)]
+    assert not bad, bad
+
+
+def test_the_user_notes_follow_scan_reads_the_unreleased_section_too():
+    from tests.test_no_service_names import for_users_bullets
+    log = ("## [Unreleased]\n\n### For users\n\n- Unfollow a show.\n")
+    assert [b for _, b in for_users_bullets(log)
+            if FOLLOW_WORD.search(b)] == ["Unfollow a show."]
