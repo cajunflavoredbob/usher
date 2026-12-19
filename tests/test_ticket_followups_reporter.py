@@ -153,7 +153,7 @@ async def test_a_ticket_filed_in_a_group_closes_with_the_notice_in_private(
 
 @pytest.mark.parametrize("day", [3, 7])
 async def test_a_failed_private_send_is_not_retried_and_never_goes_to_the_group(
-        fresh_store, day):
+        fresh_store, day, caplog):
     app, _ = await _setup(fresh_store, autofix=True, chat_id=GROUP)
     if day == 7:
         await run_ticket_followups(app, _day(3))
@@ -162,6 +162,7 @@ async def test_a_failed_private_send_is_not_retried_and_never_goes_to_the_group(
     await run_ticket_followups(app, _day(day))
     await run_ticket_followups(app, _day(day, hours=2))
     assert [c["chat_id"] for c in _sent(app)] == [REPORTER]
+    assert "(not retried)" in caplog.text
 
 
 async def test_yes_from_the_private_chat_closes_a_ticket_filed_in_a_group(
@@ -296,7 +297,8 @@ def _tap(data, user_id=REPORTER, markup=True):
 
 async def _ctx(store, user_id=REPORTER, chat_id=None):
     await store.add_ticket_followup(
-        ticket_id=7, user_id=user_id, chat_id=chat_id or user_id, label="Movie (2026)",
+        ticket_id=7, user_id=user_id, chat_id=chat_id or user_id,
+        label="Movie (2026)",
         filed_at="2030-06-01 12:00:00", autofix_ran=True, pending_id=3)
     ctx = make_ctx(admin_id=ADMIN, link=make_link(telegram_id=user_id))
     ctx.bot_data["store"].mark_ticket_followup_answered = (
