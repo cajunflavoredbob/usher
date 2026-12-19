@@ -329,7 +329,7 @@ async def test_post_init_sends_it_after_the_online_dm_and_before_resuming_broadc
     assert order == ["online", "whats_new", "resume"]
 
 
-def test_the_dockerfile_copies_the_changelog_next_to_the_code():
+def test_the_dockerfile_copies_the_changelog_to_dot_slash_changelog():
     from bot.release_notes import CHANGELOG_PATH
     lines = Path(CHANGELOG_PATH.parent / "Dockerfile").read_text(
         encoding="utf-8").splitlines()

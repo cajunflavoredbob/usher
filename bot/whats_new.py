@@ -24,7 +24,8 @@ USERS_MARK = "whats_new_users"
 
 async def _set_both_marks(store, current: str) -> None:
     """USERS_MARK first: if the second write fails, the Admin mark is still
-    missing or old, so the next start takes the same branch and redoes both."""
+    missing or old, so the next start sets both again (a new install: if still
+    no linked user)."""
     await store.set_poller_mark(USERS_MARK, current)
     await store.set_poller_mark(ADMIN_MARK, current)
 
