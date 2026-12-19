@@ -230,8 +230,9 @@ def user_text(releases: list[Release], after: Optional[str], current: str,
     """The text Users get (HTML) for the releases after `after` up to and
     including `current`, newest first: each release's `### For users`
     bullets, with the version over them when more than one release has some.
-    Empty when no release in the range has any. Never longer than `limit`:
-    the oldest releases go first, with a closing line saying so."""
+    Empty when no release in the range has any, or when not even one bullet
+    fits `limit`. Never longer than `limit`: the oldest releases go first,
+    with a closing line saying so."""
     with_notes = [r for r in _picked(releases, after, current) if r.for_users]
     label = len(with_notes) > 1
     blocks = []
@@ -242,7 +243,9 @@ def user_text(releases: list[Release], after: Optional[str], current: str,
         blocks.append(lines)
     if not blocks:
         return ""
-    return _fit(None, blocks, limit)
+    out = _fit(None, blocks, limit)
+    # A bullet too long to fit leaves only the closing line: no notes.
+    return "" if out == LEFT_OUT else out
 
 
 def admin_dm(releases: list[Release], admin_after: Optional[str],

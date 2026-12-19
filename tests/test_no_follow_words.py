@@ -6,7 +6,9 @@ service-name guard: every string literal in bot/*.py, radarr.py, sonarr.py
 and fix_result.py (text only the Admin sees included), docstrings and logger
 arguments skipped. The web admin panel is not scanned. A string that uses the
 word in another sense ("follow the prompt") is listed in OTHER_SENSE with the
-reason.
+reason. A second scan covers the real CHANGELOG.md `### For users` bullets
+(the `## [Unreleased]` section included), which the What's new message sends
+to Users.
 """
 import re
 

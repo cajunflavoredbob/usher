@@ -394,7 +394,7 @@ def test_the_dm_with_no_user_notes_says_so():
     assert "Users will get" not in dm
 
 
-def test_the_dm_stays_one_message_with_the_longest_user_text_and_long_headlines():
+def test_the_dm_stays_one_message_with_a_long_user_text_and_long_headlines():
     rels = parse_changelog(_log(*[
         f"## [9999.{i}.0] - 2026-01-01\n\n### Added\n\n"
         + "\n".join(f"- **{'h' * 280}**: b" for _ in range(6))
@@ -429,3 +429,16 @@ def test_the_length_check_catches_a_too_long_release_under_unreleased():
     one = Release("999.0.0", "", for_users=(bullet,))
     assert _utf16(user_text([one], None, "999.0.0", limit=10 ** 9)) \
         > USER_TEXT_LIMIT
+
+
+def test_one_user_bullet_too_long_to_fit_gives_no_user_text():
+    rels = parse_changelog(_log(_users_release("1.0.0", "w" * 4000)))
+    assert user_text(rels, None, "1.0.0") == ""
+
+
+def test_the_dm_for_a_user_bullet_too_long_to_fit_says_nothing_for_users():
+    rels = parse_changelog(_log(_users_release("1.0.0", "w" * 4000)))
+    dm, users = admin_dm(rels, None, None, "1.0.0")
+    assert users == ""
+    assert dm.endswith("\n\nNothing for users this time.")
+    assert LEFT_OUT not in dm and "Users will get" not in dm

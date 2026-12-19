@@ -697,11 +697,11 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(CallbackQueryHandler(tk_back, pattern=fr"^({TK_BACK}|{TK_BACK_LIST}|{TK_BACK_DM}):\d+$"))
     app.add_handler(ticket_conv)
     app.add_handler(CallbackQueryHandler(cmd_link_didnt_work, pattern=fr"^{LINK_HELP}$"))
-    # Hub back button + Account Hub Unlink (Link is a link-conversation entry).
     app.add_handler(CallbackQueryHandler(
         whats_new_send, pattern=fr"^{WHATS_NEW_SEND}:\d+\.\d+\.\d+$"))
     app.add_handler(CallbackQueryHandler(
         whats_new_skip, pattern=fr"^{WHATS_NEW_SKIP}:\d+\.\d+\.\d+$"))
+    # Hub back button + Account Hub Unlink (Link is a link-conversation entry).
     app.add_handler(CallbackQueryHandler(hub_open_callback,
                                          pattern=fr"^{HUB_OPEN}:[a-z]+$"))
     app.add_handler(CallbackQueryHandler(account_notices,

@@ -94,7 +94,7 @@ async def test_an_upgrade_from_before_the_feature_covers_the_current_release_onl
     assert await fresh_store.get_poller_mark(USERS_MARK) == "0.26.0"
 
 
-async def test_the_dm_is_html_to_the_admin_and_says_nothing_for_users_with_no_buttons(
+async def test_the_dm_is_html_to_the_admin_ends_with_nothing_for_users_and_has_no_buttons(
         fresh_store, changelog):
     await _link(fresh_store)
     app = _app(fresh_store)

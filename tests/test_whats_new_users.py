@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram.error import Forbidden
+from telegram.error import BadRequest, Forbidden
 
 import bot.broadcast as bc
 import bot.shared as shared
@@ -81,7 +81,7 @@ def _db(store):
     return sqlite3.connect(store.path)
 
 
-def _ctx(store, version="0.27.0", monkeypatch=None):
+def _ctx(store):
     ctx = make_ctx(admin_id=ADMIN)
     ctx.bot_data["store"] = store
     ctx.bot.send_message = AsyncMock(
@@ -197,7 +197,7 @@ async def test_the_users_mark_is_written_before_the_dm_goes_out(
     assert seen == ["0.25.0"]
 
 
-async def test_a_failed_dm_still_leaves_the_baseline_and_the_admin_mark_as_they_were(
+async def test_a_failed_dm_leaves_the_admin_mark_and_keeps_the_baseline_it_wrote(
         fresh_store, changelog):
     await fresh_store.set_poller_mark(ADMIN_MARK, "0.26.0")
     app = _app(fresh_store, AsyncMock(side_effect=Forbidden("blocked")))
@@ -215,7 +215,7 @@ async def test_an_existing_users_mark_is_left_alone(fresh_store, changelog):
 
 # --- Send to users --------------------------------------------------------------
 
-async def _due(store, changelog):
+async def _due(store):
     """A store where the DM for 0.27.0 is out and unanswered."""
     await store.set_poller_mark(ADMIN_MARK, "0.27.0")
     await store.set_poller_mark(USERS_MARK, "0.26.0")
@@ -224,7 +224,7 @@ async def _due(store, changelog):
 async def test_send_reaches_every_linked_user_but_the_admin_as_html_under_the_header(
         fresh_store, changelog):
     await _link(fresh_store, ADMIN, 1, 2)
-    await _due(fresh_store, changelog)
+    await _due(fresh_store)
     ctx = _ctx(fresh_store)
     upd = _tap(WHATS_NEW_SEND)
     await whats_new_send(upd, ctx)
@@ -253,7 +253,7 @@ async def test_the_text_sent_is_the_text_the_dm_showed(fresh_store, changelog):
 async def test_send_edits_the_dm_into_a_sending_note_then_the_whats_new_report(
         fresh_store, changelog):
     await _link(fresh_store, 1, 2, 3)
-    await _due(fresh_store, changelog)
+    await _due(fresh_store)
     ctx = _ctx(fresh_store)
 
     async def send(chat_id, text, **kw):
@@ -274,9 +274,9 @@ async def test_send_edits_the_dm_into_a_sending_note_then_the_whats_new_report(
             for b in r] == [f"{HUB_OPEN}:admin"]
 
 
-async def test_the_job_and_the_mark_are_made_in_one_step(fresh_store, changelog):
+async def test_send_creates_the_whats_new_job_and_sets_the_users_mark(fresh_store, changelog):
     await _link(fresh_store, 1)
-    await _due(fresh_store, changelog)
+    await _due(fresh_store)
     ctx = _ctx(fresh_store)
     await whats_new_send(_tap(WHATS_NEW_SEND), ctx)
     rows = _db(fresh_store).execute(
@@ -289,7 +289,7 @@ async def test_the_job_and_the_mark_are_made_in_one_step(fresh_store, changelog)
 async def test_two_taps_at_once_create_one_job_and_the_loser_is_told(
         fresh_store, changelog):
     await _link(fresh_store, 1)
-    await _due(fresh_store, changelog)
+    await _due(fresh_store)
     ctx = _ctx(fresh_store)
     a, b = _tap(WHATS_NEW_SEND), _tap(WHATS_NEW_SEND)
     await asyncio.gather(whats_new_send(a, ctx), whats_new_send(b, ctx))
@@ -304,7 +304,7 @@ async def test_two_taps_at_once_create_one_job_and_the_loser_is_told(
 async def test_a_tap_after_send_changes_nothing_and_says_it_was_handled(
         fresh_store, changelog):
     await _link(fresh_store, 1)
-    await _due(fresh_store, changelog)
+    await _due(fresh_store)
     ctx = _ctx(fresh_store)
     await whats_new_send(_tap(WHATS_NEW_SEND), ctx)
     await _drain(ctx)
@@ -322,7 +322,7 @@ async def test_a_tap_after_send_changes_nothing_and_says_it_was_handled(
 async def test_a_tap_for_a_version_that_is_not_running_changes_nothing(
         fresh_store, changelog, monkeypatch):
     await _link(fresh_store, 1)
-    await _due(fresh_store, changelog)
+    await _due(fresh_store)
     monkeypatch.setattr(wn, "USHER_VERSION", "0.28.0")
     ctx = _ctx(fresh_store)
     for fn, prefix in ((whats_new_send, WHATS_NEW_SEND),
@@ -339,7 +339,7 @@ async def test_a_tap_for_a_version_that_is_not_running_changes_nothing(
 async def test_a_tap_with_no_readable_version_changes_nothing(
         fresh_store, changelog):
     await _link(fresh_store, 1)
-    await _due(fresh_store, changelog)
+    await _due(fresh_store)
     ctx = _ctx(fresh_store)
     upd = make_update(callback_data=WHATS_NEW_SEND, user_id=ADMIN)
     await whats_new_send(upd, ctx)
@@ -352,7 +352,7 @@ async def test_a_tap_with_no_readable_version_changes_nothing(
 async def test_a_non_admin_or_a_group_tap_is_refused_as_broadcast_refuses(
         fresh_store, changelog, fn, prefix):
     await _link(fresh_store, 1)
-    await _due(fresh_store, changelog)
+    await _due(fresh_store)
     ctx = _ctx(fresh_store)
     other = _tap(prefix, user_id=42)
     await fn(other, ctx)
@@ -369,7 +369,7 @@ async def test_a_non_admin_or_a_group_tap_is_refused_as_broadcast_refuses(
 async def test_send_with_no_other_linked_user_says_so_and_leaves_the_mark(
         fresh_store, changelog):
     await _link(fresh_store, ADMIN)
-    await _due(fresh_store, changelog)
+    await _due(fresh_store)
     ctx = _ctx(fresh_store)
     upd = _tap(WHATS_NEW_SEND)
     await whats_new_send(upd, ctx)
@@ -382,7 +382,7 @@ async def test_send_with_no_other_linked_user_says_so_and_leaves_the_mark(
 async def test_send_with_an_unreadable_changelog_says_so_and_changes_nothing(
         fresh_store, changelog):
     await _link(fresh_store, 1)
-    await _due(fresh_store, changelog)
+    await _due(fresh_store)
     changelog.write_bytes(b"\xff\xfe\x00bad")
     ctx = _ctx(fresh_store)
     upd = _tap(WHATS_NEW_SEND)
@@ -396,7 +396,7 @@ async def test_send_with_an_unreadable_changelog_says_so_and_changes_nothing(
 async def test_send_with_no_user_notes_left_says_so_and_changes_nothing(
         fresh_store, changelog):
     await _link(fresh_store, 1)
-    await _due(fresh_store, changelog)
+    await _due(fresh_store)
     changelog.write_text(_log(("0.27.0", ""), ("0.26.0", "Old.")),
                          encoding="utf-8")
     ctx = _ctx(fresh_store)
@@ -424,7 +424,7 @@ async def test_send_uses_the_users_mark_as_the_start_of_the_range(
 async def test_dont_send_sets_the_mark_edits_the_dm_and_a_later_dm_leaves_the_notes_out(
         fresh_store, changelog):
     await _link(fresh_store, 1)
-    await _due(fresh_store, changelog)
+    await _due(fresh_store)
     ctx = _ctx(fresh_store)
     upd = _tap(WHATS_NEW_SKIP)
     await whats_new_skip(upd, ctx)
@@ -443,7 +443,7 @@ async def test_dont_send_sets_the_mark_edits_the_dm_and_a_later_dm_leaves_the_no
 
 async def test_two_skip_taps_at_once_set_the_mark_once_and_tell_the_loser(
         fresh_store, changelog):
-    await _due(fresh_store, changelog)
+    await _due(fresh_store)
     ctx = _ctx(fresh_store)
     a, b = _tap(WHATS_NEW_SKIP), _tap(WHATS_NEW_SKIP)
     await asyncio.gather(whats_new_skip(a, ctx), whats_new_skip(b, ctx))
@@ -454,7 +454,7 @@ async def test_two_skip_taps_at_once_set_the_mark_once_and_tell_the_loser(
 
 # --- the store -----------------------------------------------------------------
 
-async def test_a_failed_job_creation_leaves_the_mark_unset(fresh_store):
+async def test_a_failed_job_creation_leaves_the_mark_as_it_was(fresh_store):
     await fresh_store.set_poller_mark(USERS_MARK, "0.26.0")
     with pytest.raises(Exception):
         await fresh_store.create_whats_new_broadcast(
@@ -531,7 +531,7 @@ async def test_a_typed_broadcast_still_goes_out_as_plain_text_under_its_header(
 
 # --- wiring --------------------------------------------------------------------
 
-def test_both_buttons_work_on_an_old_dm_through_the_button_gate():
+def test_both_whats_new_prefixes_are_exempt_from_the_button_gate():
     assert {WHATS_NEW_SEND, WHATS_NEW_SKIP} <= shared._GATE_EXEMPT_PREFIXES
 
 
@@ -554,3 +554,95 @@ def test_the_app_routes_both_taps_to_their_handlers(monkeypatch):
     assert routes[whats_new_send] == fr"^{WHATS_NEW_SEND}:\d+\.\d+\.\d+$"
     assert routes[whats_new_skip] == fr"^{WHATS_NEW_SKIP}:\d+\.\d+\.\d+$"
     assert app_mod.USHER_VERSION.count(".") == 2  # the tapped version shape
+
+
+# --- a failure after the claim ------------------------------------------------
+
+async def test_send_still_sends_when_the_answer_raises_after_the_job_is_made(
+        fresh_store, changelog):
+    await _link(fresh_store, 1, 2)
+    await _due(fresh_store)
+    ctx = _ctx(fresh_store)
+    upd = _tap(WHATS_NEW_SEND)
+
+    async def too_old(text="", show_alert=False):
+        raise BadRequest("Query is too old")
+    upd.callback_query.answer = too_old
+    await whats_new_send(upd, ctx)
+    await _drain(ctx)
+    assert sorted(c.kwargs["chat_id"]
+                  for c in ctx.bot.send_message.await_args_list) == [1, 2]
+
+
+async def test_send_still_sends_when_the_sending_edit_raises(
+        fresh_store, changelog):
+    await _link(fresh_store, 1)
+    await _due(fresh_store)
+    ctx = _ctx(fresh_store)
+    upd = _tap(WHATS_NEW_SEND)
+
+    async def broken(text, **kwargs):
+        raise BadRequest("message can't be edited")
+    upd.callback_query.edit_message_text = broken
+    upd.callback_query.message.reply_text = broken
+    await whats_new_send(upd, ctx)
+    await _drain(ctx)
+    assert [c.kwargs["chat_id"]
+            for c in ctx.bot.send_message.await_args_list] == [1]
+
+
+async def test_send_answers_before_the_sending_edit_and_that_before_the_start(
+        fresh_store, changelog):
+    await _link(fresh_store, 1)
+    await _due(fresh_store)
+    ctx = _ctx(fresh_store)
+    upd = _tap(WHATS_NEW_SEND)
+    order: list[str] = []
+    real_answer = upd.callback_query.answer
+    real_edit = upd.callback_query.edit_message_text
+
+    async def answer(*a, **k):
+        order.append("answer")
+        return await real_answer(*a, **k)
+
+    async def edit(text, **k):
+        order.append("edit")
+        return await real_edit(text, **k)
+    upd.callback_query.answer = answer
+    upd.callback_query.edit_message_text = edit
+    real_start = wn.start_broadcast
+    wn.start_broadcast = lambda *a: (order.append("start"),
+                                     real_start(*a))[1]
+    try:
+        await whats_new_send(upd, ctx)
+    finally:
+        wn.start_broadcast = real_start
+    await _drain(ctx)
+    assert order == ["answer", "edit", "start"]
+
+
+async def test_skip_still_edits_the_dm_when_the_answer_raises_after_the_mark(
+        fresh_store, changelog):
+    await _due(fresh_store)
+    ctx = _ctx(fresh_store)
+    upd = _tap(WHATS_NEW_SKIP)
+
+    async def too_old(text="", show_alert=False):
+        raise BadRequest("Query is too old")
+    upd.callback_query.answer = too_old
+    await whats_new_skip(upd, ctx)
+    assert await fresh_store.get_poller_mark(USERS_MARK) == "0.27.0"
+    assert "Not sent" in upd.callback_query.edits[0]["text"]
+
+
+async def test_a_dm_for_a_user_bullet_too_long_to_fit_has_no_buttons(
+        fresh_store, tmp_path):
+    p = tmp_path / "CHANGELOG.md"
+    p.write_text(_log(("0.27.0", "w" * 4000), ("0.26.0", "Old.")),
+                 encoding="utf-8")
+    await fresh_store.set_poller_mark(ADMIN_MARK, "0.26.0")
+    await fresh_store.set_poller_mark(USERS_MARK, "0.26.0")
+    app = _app(fresh_store)
+    await announce_whats_new(app, "0.27.0", p)
+    assert _kw(app)["text"].endswith("Nothing for users this time.")
+    assert _buttons(_kw(app)) == []

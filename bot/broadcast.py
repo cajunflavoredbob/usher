@@ -5,19 +5,21 @@ GLOSSARY.md.
 The text goes out as plain text under a "From the Admin" header, so markup in
 it arrives literally. The What's new message (bot.whats_new) runs the same job
 with the stored kind WHATS_NEW_KIND: its text is HTML-escaped, so it goes out
-as HTML under a "What's new" header, and its report says so. The kind is read
-from the store, so a resume after a restart keeps it.
-Sending is a job (`run_broadcast`): it walks the
-broadcast's recipient rows in the store, one message every
-BROADCAST_SEND_INTERVAL_S, and marks each as sent or failed as it goes, so a
-restart resumes (`resume_broadcasts`) without repeating anyone (a kill between one send and its
-mark can repeat that one DM). A user who
-blocked the bot counts as failed. The preview message is edited into the
-report, with the Admin Hub's back button."""
+as HTML under a "What's new" header, and its report says so (`_KINDS` holds
+the three differences). The kind is read from the store, so a resume after a
+restart keeps it.
+
+Sending is a job (`run_broadcast`): it walks the broadcast's recipient rows
+in the store, one message every BROADCAST_SEND_INTERVAL_S, and marks each as
+sent or failed as it goes, so a restart resumes (`resume_broadcasts`) without
+repeating anyone (a kill between one send and its mark can repeat that one
+DM). A user who blocked the bot counts as failed. The preview message is
+edited into the report, with the Admin Hub's back button."""
 from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from typing import Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -27,7 +29,7 @@ from telegram.ext import (Application, CallbackQueryHandler, CommandHandler,
                           ContextTypes, ConversationHandler, MessageHandler,
                           TypeHandler, filters)
 
-from store import WHATS_NEW_KIND, UserStore
+from store import BROADCAST_KIND, WHATS_NEW_KIND, UserStore
 
 from bot.admin_hub import ADMIN_HUB, refuse_outside_admin_dm
 from bot.callback_prefixes import (BROADCAST_CANCEL, BROADCAST_SEND,
@@ -52,9 +54,26 @@ _RETRY_AFTER_TRIES = 3
 SENDING_NOTE = "The broadcast is sending and can't be cancelled."
 
 
-def broadcast_body(text: str, kind: str = "broadcast") -> str:
-    header = WHATS_NEW_HEADER if kind == WHATS_NEW_KIND else HEADER
-    return f"{header}\n\n{text}"
+@dataclass(frozen=True)
+class _KindStyle:
+    header: str                  # over the text each User gets
+    parse_mode: Optional[str]    # None = plain text
+    report_line: str             # the first line of the Admin's report
+
+
+_KINDS = {
+    BROADCAST_KIND: _KindStyle(HEADER, None, "📣 Broadcast done."),
+    WHATS_NEW_KIND: _KindStyle(WHATS_NEW_HEADER, "HTML",
+                               "🆕 What's new done."),
+}
+
+
+def _style(kind: str) -> _KindStyle:
+    return _KINDS.get(kind) or _KINDS[BROADCAST_KIND]
+
+
+def broadcast_body(text: str, kind: str = BROADCAST_KIND) -> str:
+    return f"{_style(kind).header}\n\n{text}"
 
 
 def _preview_markup(version: int) -> InlineKeyboardMarkup:
@@ -365,7 +384,7 @@ async def run_broadcast(app: Application, broadcast_id: int) -> None:
         if broadcast is None or broadcast.status != "sending":
             return
         body = broadcast_body(broadcast.text, broadcast.kind)
-        parse_mode = "HTML" if broadcast.kind == WHATS_NEW_KIND else None
+        parse_mode = _style(broadcast.kind).parse_mode
         while True:
             batch = await store.pending_broadcast_recipients(broadcast_id)
             if not batch:
@@ -384,10 +403,8 @@ async def run_broadcast(app: Application, broadcast_id: int) -> None:
         running.discard(broadcast_id)
 
 
-def report_text(sent: int, failed: int, kind: str = "broadcast") -> str:
-    first = ("🆕 What's new done." if kind == WHATS_NEW_KIND
-             else "📣 Broadcast done.")
-    lines = [first, f"Sent: {sent}", f"Couldn't reach: {failed}"]
+def report_text(sent: int, failed: int, kind: str = BROADCAST_KIND) -> str:
+    lines = [_style(kind).report_line, f"Sent: {sent}", f"Couldn't reach: {failed}"]
     if failed:
         lines.append("(They may have blocked the bot.)")
     return "\n".join(lines)

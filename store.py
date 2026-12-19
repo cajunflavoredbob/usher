@@ -210,7 +210,7 @@ class Broadcast:
     chat_id: int
     message_id: Optional[int]
     status: str                       # sending or done
-    kind: str = "broadcast"           # BROADCAST_KIND or WHATS_NEW_KIND
+    kind: str = BROADCAST_KIND        # BROADCAST_KIND or WHATS_NEW_KIND
 
 
 @dataclass(frozen=True)
@@ -1867,18 +1867,13 @@ class UserStore:
     async def get_poller_mark(self, key: str) -> Optional[str]:
         def _do() -> Optional[str]:
             with self._conn() as c:
-                row = c.execute("SELECT value FROM poller_marks WHERE key = ?",
-                                (key,)).fetchone()
-                return row[0] if row else None
+                return self._read_mark(c, key)
         return await self._run(_do)
 
     async def set_poller_mark(self, key: str, value: str) -> None:
         def _do() -> None:
             with self._conn() as c:
-                c.execute(
-                    "INSERT INTO poller_marks (key, value) VALUES (?, ?) "
-                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                    (key, value))
+                self._write_mark(c, key, value)
         await self._run(_do)
 
     async def add_new_content(self, source_key: str, media_type: str,

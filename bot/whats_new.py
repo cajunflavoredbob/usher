@@ -183,10 +183,15 @@ async def whats_new_send(update, ctx) -> None:
     if job is None:
         await q.answer("Already handled.", show_alert=True)
         return
-    await q.answer()
-    await edit_or_send(
-        q, f"🆕 Sending to {len(recipients)} Linked user"
-           f"{'' if len(recipients) == 1 else 's'}…")
+    # The job and the mark are committed: whatever fails below, it must start.
+    try:
+        await q.answer()
+        await edit_or_send(
+            q, f"🆕 Sending to {len(recipients)} Linked user"
+               f"{'' if len(recipients) == 1 else 's'}…")
+    except Exception as exc:
+        logger.warning("What's new send: the tap's reply failed; sending "
+                       "anyway: %s", exc, exc_info=exc)
     start_broadcast(ctx.application, job)
 
 
@@ -202,7 +207,11 @@ async def whats_new_skip(update, ctx) -> None:
             USERS_MARK, mark, version):
         await q.answer("Already handled.", show_alert=True)
         return
-    await q.answer()
+    try:
+        await q.answer()
+    except Exception as exc:
+        logger.warning("What's new skip: the tap's answer failed: %s", exc,
+                       exc_info=exc)
     sent = await edit_or_send(
         q, f"🙅 Not sent. Users won't get the notes up to {version}.",
         reply_markup=end_markup(ADMIN_HUB))

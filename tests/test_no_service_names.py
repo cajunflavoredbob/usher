@@ -6,7 +6,7 @@ download system", "watch history") instead of naming Seerr, Sonarr, Radarr,
 Tautulli, SABnzbd or "the arrs". Plex stays: Users link their Plex account
 and watch there.
 
-Two guards:
+Three guards:
 - A source scan of every string literal in the bot package and the modules
   whose text reaches Users directly (the Fix results and previews). A string
   that names a service fails unless ADMIN_ONLY lists it with the reason only
@@ -14,6 +14,9 @@ Two guards:
   are skipped. The web panel (webui.py) is all /admin and is not scanned.
 - user_friendly_message, the one formatter for upstream errors, renders a
   neutral name unless the caller passes admin=True.
+- A scan of the real CHANGELOG.md `### For users` bullets, the
+  `## [Unreleased]` section included: the What's new message sends them to
+  Users, so they name no service either.
 """
 import ast
 import pathlib
