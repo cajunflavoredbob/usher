@@ -53,6 +53,20 @@ def issue_party_ids(issue) -> tuple[Optional[int], Optional[int]]:
             commenter if isinstance(commenter, int) else None)
 
 
+async def _fetch_issue(app: Application, ticket_id: int):
+    """The issue fetched with the admin key, or None when there is no client
+    or the fetch fails."""
+    seerr: Optional[SeerrClient] = app.bot_data.get("seerr")
+    if seerr is None:
+        return None
+    try:
+        return await seerr.get_issue(ticket_id)
+    except Exception:
+        logger.debug("Ticket #%d party lookup failed; falling back to "
+                     "username match", ticket_id, exc_info=True)
+        return None
+
+
 async def _issue_party_ids(
     app: Application, ticket_id: int,
 ) -> tuple[Optional[int], Optional[int]]:
@@ -63,16 +77,30 @@ async def _issue_party_ids(
     The ids come from fetching the issue with the admin key. Either is None
     when the fetch fails or Seerr omits it; callers then fall back to the
     historical username match."""
-    seerr: Optional[SeerrClient] = app.bot_data.get("seerr")
-    if seerr is None:
-        return None, None
-    try:
-        issue = await seerr.get_issue(ticket_id)
-    except Exception:
-        logger.debug("Ticket #%d party lookup failed; falling back to "
-                     "username match", ticket_id, exc_info=True)
+    issue = await _fetch_issue(app, ticket_id)
+    if issue is None:
         return None, None
     return issue_party_ids(issue)
+
+
+def comment_writer(issue, text: str) -> tuple[bool, Optional[int]]:
+    """(told, seerr_id) for the writer of the comment with this text.
+
+    The webhook carries no comment id, so the writer is found by matching the
+    text against the fetched comments (trimmed, line endings alike). told is
+    False when the fetched comments carry no user ids at all: the caller then
+    falls back to the username match. Otherwise seerr_id is the one user whose
+    comments match, or None when no comment matches, a match has no id, or
+    different users wrote the same text."""
+    writers = getattr(issue, "comment_writers", None)
+    if not isinstance(writers, list) or not any(
+            w[0] is not None for w in writers):
+        return False, None
+    want = reminder_marks.same_text(text)
+    ids = {uid for uid, msg in writers if reminder_marks.same_text(msg) == want}
+    if len(ids) == 1 and None not in ids:
+        return True, next(iter(ids))
+    return True, None
 
 
 async def admin_seerr_ids(app: Application, admin_link) -> set[int]:
@@ -98,7 +126,9 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
     """Process an ISSUE_COMMENT webhook and notify the other party in the
     conversation: the reporter when someone else comments, and the admin when
     the reporter (or a third party) comments. Whoever wrote the comment is
-    never notified about their own comment. The follow-up job's reminder
+    never notified about their own comment. The writer is found by matching
+    the comment's text against the Ticket's comments; when that can't tell,
+    the reporter and the admin are both notified. The follow-up job's reminder
     comment (see bot.reminder_marks) and its no-reply note are not announced:
     the job sends its own message for each."""
     if not app.bot_data["settings_store"].settings.tg_notify_issues:
@@ -134,13 +164,20 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
     if reminder_marks.use_up_live_mark(app.bot_data, ticket_id, comment_text):
         return
 
-    reporter_sid, commenter_sid = await _issue_party_ids(app, ticket_id)
+    issue = await _fetch_issue(app, ticket_id)
+    reporter_sid = issue_party_ids(issue)[0] if issue is not None else None
     if not reporter_username and reporter_sid is None:
         logger.info("Webhook comment on ticket #%d: no reporter username; dropping", ticket_id)
         return
     if not comment_text:
         logger.info("Webhook comment on ticket #%d: empty comment; dropping", ticket_id)
         return
+    # The writer is the one whose comment has this text, not the newest
+    # commenter. An unknown writer (told, but no id) is neither Admin nor
+    # Reporter, so both are notified.
+    writer_told, commenter_sid = (
+        comment_writer(issue, comment_text) if issue is not None
+        else (False, None))
 
     store: UserStore = app.bot_data["store"]
     admin_id = app.bot_data.get("admin_id")
@@ -149,14 +186,18 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
     # this comment (and must therefore not be notified about it).
     admin_link = await store.get(admin_id) if admin_id else None
     admin_plex = (admin_link.plex_username if admin_link else "") or ""
-    if commenter_sid is not None:
+    if writer_told and commenter_sid is None:
+        commenter_is_admin = False
+    elif commenter_sid is not None:
         commenter_is_admin = commenter_sid in await admin_seerr_ids(app, admin_link)
     else:
         commenter_is_admin = bool(
             commenter_username and admin_plex
             and commenter_username.lower() == admin_plex.lower()
         )
-    if commenter_sid is not None and reporter_sid is not None:
+    if writer_told and commenter_sid is None:
+        commenter_is_reporter = False
+    elif commenter_sid is not None and reporter_sid is not None:
         commenter_is_reporter = commenter_sid == reporter_sid
     else:
         commenter_is_reporter = bool(

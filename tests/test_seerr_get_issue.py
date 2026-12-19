@@ -118,3 +118,14 @@ async def test_ids_are_none_when_seerr_omits_them(monkeypatch):
     ])).get_issue(42)
     assert issue.created_by_id is None
     assert issue.last_comment_user_id is None
+
+
+async def test_every_comment_keeps_its_writer_id_and_text_original_report_first(monkeypatch):
+    issue = await _client(monkeypatch, _payload([
+        {"message": " broken ", "user": {"id": 5}},
+        {"message": "on it", "user": {"id": 1}},
+        {"message": "no user"},
+        {"message": "   ", "user": {"id": 7}},
+    ])).get_issue(42)
+    assert issue.comment_writers == [
+        (5, "broken"), (1, "on it"), (None, "no user"), (7, "")]

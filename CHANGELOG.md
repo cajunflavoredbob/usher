@@ -9,11 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Quick comments on a Ticket notify the right person**: when two people commented on a Ticket close together, the "New comment" notice could go to the person who wrote the comment and not to the other one. Usher now finds the writer by matching the comment's text against the Ticket's comments, not by taking the newest commenter. When the writer can't be told (the same text from different people, or no match), the Reporter and the Admin are both notified, once each. The username match still applies when the Ticket can't be fetched or Seerr omits the user ids. The Reminder job still goes by the newest commenter.
 - **Auto-fix follow-up messages go to the Reporter's private chat**: for a Ticket filed with /issue in a group, the "Is it working now?" question and the "I closed ticket" notice were posted in the group, where everyone saw a message meant for one person. Both now go to the Reporter's private chat, also for Tickets already waiting. A failed send is logged and not retried, and never falls back to the group. The question's buttons work from the private chat. A Ticket filed in a private chat behaves as before. The completion and timeout messages still go to the chat where the Fix was started.
 
 ### For users
 
 - If you report a problem in a group chat and the bot checks back later, you now get that message in your private chat with the bot instead of in the group.
+- If you and the admin comment on a Ticket close together, the notice about each comment now goes to the other person, not back to the one who wrote it.
 
 ## [0.29.0] - 2026-12-19
 

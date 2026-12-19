@@ -21,7 +21,7 @@ MARK_SECONDS = 300
 _KEY = "reminder_comment_marks"
 
 
-def _same(text: str) -> str:
+def same_text(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n").strip()
 
 
@@ -29,7 +29,7 @@ def mark(bot_data: dict, ticket_id: int, text: str) -> None:
     """Say a reminder comment with this text is about to be posted on this
     Ticket."""
     bot_data.setdefault(_KEY, {})[ticket_id] = (
-        time.monotonic() + MARK_SECONDS, _same(text))
+        time.monotonic() + MARK_SECONDS, same_text(text))
 
 
 def use_up_live_mark(bot_data: dict, ticket_id: int, text: str) -> bool:
@@ -44,7 +44,7 @@ def use_up_live_mark(bot_data: dict, ticket_id: int, text: str) -> bool:
     if time.monotonic() > expires:
         del marks[ticket_id]
         return False
-    if _same(text) != marked:
+    if same_text(text) != marked:
         return False
     del marks[ticket_id]
     return True
