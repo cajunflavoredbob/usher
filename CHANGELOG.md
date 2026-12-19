@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.28.0] - 2026-12-18
+
+### Added
+
+- **The Reporter is asked after an Admin Fix**: when the Admin's Redownload or Mark failed on someone else's Ticket completes, Usher comments on the Ticket as the Admin, names what was replaced and asks the Reporter whether it is working now. A whole-season or whole-show Fix gives the number of episodes replaced. There is no comment on the Admin's own Ticket, on a Ticket already resolved, after a timeout or a failure, or when Usher cannot tell whose Ticket it is. If Seerr refuses the comment, the Admin's completion message still goes out.
+
+### Changed
+
+- **Plex scan after a whole-season or whole-show Fix**: with the Plex server connected, Usher now asks Plex for one scan once Sonarr has every file, and the Fix completes only once Plex lists every new file, as a one-episode Fix already did. A season scans its own folder and a show scans the show's folder. When no folder can be read, the whole Library is scanned.
+- **Admin wording on someone else's Ticket**: after a Fix on a Ticket the Admin did not file, the completion message asks the Admin to close it or add a note for the Reporter, by name when Seerr gives one. The note prompt asks what the Reporter should see, and the confirmations no longer thank the Admin or say the problem is still broken. The same goes for the Admin's subtitle fixes. The wording on the Admin's own Ticket, and for every other Reporter, is unchanged.
+
+### Fixed
+
+- **Progress percent on a Fix over several episodes**: the percent covered only the downloads still in the queue, so a season could sit at 55% and then jump to 98%. It now covers every episode in the Fix and shows a count such as "14 of 24 episodes". It does not drop while Usher runs, and it stays under 100% until every file is back.
+
 ## [0.27.1] - 2026-12-13
 
 ### Changed
