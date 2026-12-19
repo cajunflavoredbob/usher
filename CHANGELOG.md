@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **What's new DM for the Admin after an update**: when Usher starts on a newer version than the one the Admin was last told about, the Admin gets one "What's new" DM after the "Bot is online" DM. It lists the bold headline of every Added, Changed and Fixed entry in CHANGELOG.md for each release since, newest first, and names the version the Admin came from when it covers more than one release. A long list drops the oldest releases and ends with a line saying older notes were left out. The Admin hears about each version once: a restart on the same version sends nothing, a new install sends nothing, a downgrade sends nothing, and an upgrade from a version before this feature covers the current release only. The version is remembered only after the DM went out, so a blocked Admin or a Telegram error means the next start tries again. A missing or unreadable CHANGELOG.md, or no section for the running version, logs a warning and sends nothing. The Docker image now carries CHANGELOG.md.
+
 ## [0.28.0] - 2026-12-18
 
 ### Added

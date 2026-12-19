@@ -22,6 +22,8 @@ RUN pip install --no-cache-dir -r requirements.txt \
 # an app module, so copy them all.
 COPY *.py ./
 COPY bot/ ./bot/
+# Read at startup for the Admin's What's new DM (bot/release_notes.py).
+COPY CHANGELOG.md ./CHANGELOG.md
 # The bot's profile photo, uploaded at startup when it changes.
 COPY assets/avatar.png ./assets/avatar.png
 

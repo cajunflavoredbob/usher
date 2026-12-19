@@ -155,6 +155,7 @@ from bot.link_flow import (_link_conversation, account_unlink, cmd_account,
                            cmd_link_didnt_work, cmd_unlink)
 from bot.mystats_cmd import cmd_mystats, mystats_button
 from bot.watchlist import watchlist_add
+from bot.whats_new import announce_whats_new
 from bot.discover_cmd import (cmd_trending, dv_category, dv_genre,
                               dv_genre_type, dv_info, dv_page, dv_similar,
                               trending_hub)
@@ -1105,6 +1106,9 @@ async def _post_init(app: Application) -> None:
             logger.warning("Couldn't DM admin %d on startup: %s", admin_id, exc)
     except Exception as exc:
         logger.exception("Couldn't DM admin %d on startup (unexpected)", admin_id, exc_info=exc)
+
+    # After an update: the Admin's What's new DM (own message, never fatal).
+    await announce_whats_new(app, USHER_VERSION)
 
     # A restart mid-Broadcast: carry on with the recipients not yet marked.
     await resume_broadcasts(app)

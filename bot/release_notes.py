@@ -1,0 +1,189 @@
+"""Release notes: reads CHANGELOG.md and builds the Admin's What's new text.
+
+Pure: text in, text out. A release is a `## [x.y.z] - date` section; its
+`### Added`, `### Changed` and `### Fixed` bullets give the Admin's headlines
+(the text between a bullet's first `**` pair), and a `### For users`
+subsection gives plain-word bullets for Users. Any other subsection, a bullet
+with no bold headline, and a heading that is not a plain x.y.z version (such
+as Unreleased) are skipped, never fatal.
+
+Versions compare as numbers, so 0.9.0 is before 0.10.0."""
+from __future__ import annotations
+
+import html
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+from bot.htmlcap import clip
+
+# Found by this module's own path so it works from any working directory; the
+# Dockerfile copies CHANGELOG.md next to bot/.
+CHANGELOG_PATH = Path(__file__).resolve().parent.parent / "CHANGELOG.md"
+
+# Telegram's message limit, in UTF-16 units after entities are parsed. The
+# text is measured as the escaped HTML string, which is never shorter.
+TELEGRAM_LIMIT = 4096
+_HEADLINE_MAX = 300
+LEFT_OUT = "Older notes were left out."
+
+_VERSION = re.compile(r"\d+\.\d+\.\d+")
+_RELEASE = re.compile(r"^## \[([^\]]+)\](?:\s*-\s*(\S+))?\s*$")
+_SECTION = re.compile(r"^### (.+?)\s*$")
+_BOLD = re.compile(r"\*\*(.+?)\*\*")
+
+
+@dataclass(frozen=True)
+class Release:
+    version: str
+    date: str
+    added: tuple[str, ...] = ()
+    changed: tuple[str, ...] = ()
+    fixed: tuple[str, ...] = ()
+    for_users: tuple[str, ...] = ()
+
+
+def parse_version(text: Optional[str]) -> Optional[tuple[int, ...]]:
+    """(major, minor, patch) for a plain x.y.z string, else None."""
+    if not isinstance(text, str) or not _VERSION.fullmatch(text):
+        return None
+    return tuple(int(p) for p in text.split("."))
+
+
+def _headline(bullet: str) -> Optional[str]:
+    m = _BOLD.search(bullet)
+    if not m:
+        return None
+    return m.group(1).strip().rstrip(":").strip() or None
+
+
+def parse_changelog(text: str) -> list[Release]:
+    """Every x.y.z release in the file, in file order (newest first)."""
+    releases: list[Release] = []
+    cur: Optional[dict] = None
+    section: Optional[str] = None
+    bullet: Optional[list[str]] = None
+
+    def end_bullet() -> None:
+        nonlocal bullet
+        if cur is not None and section is not None and bullet is not None:
+            joined = " ".join(bullet)
+            if section == "for users":
+                cur["for_users"].append(joined)
+            elif section in ("added", "changed", "fixed"):
+                h = _headline(joined)
+                if h:
+                    cur[section].append(h)
+        bullet = None
+
+    def end_release() -> None:
+        end_bullet()
+        if cur is not None:
+            releases.append(Release(
+                cur["version"], cur["date"], tuple(cur["added"]),
+                tuple(cur["changed"]), tuple(cur["fixed"]),
+                tuple(cur["for_users"])))
+
+    for line in text.splitlines():
+        m = _RELEASE.match(line)
+        if m:
+            end_release()
+            if parse_version(m.group(1)):
+                cur = {"version": m.group(1), "date": m.group(2) or "",
+                       "added": [], "changed": [], "fixed": [],
+                       "for_users": []}
+            else:
+                cur = None
+            section = None
+            continue
+        if line.startswith("## "):
+            end_release()
+            cur, section = None, None
+            continue
+        m = _SECTION.match(line)
+        if m:
+            end_bullet()
+            section = m.group(1).strip().lower()
+            continue
+        if line.startswith("- "):
+            end_bullet()
+            bullet = [line[2:].strip()]
+        elif bullet is not None and line.startswith((" ", "\t")) \
+                and line.strip() and not line.lstrip().startswith("- "):
+            bullet.append(line.strip())
+        elif not line.strip():
+            end_bullet()
+    end_release()
+    return releases
+
+
+def previous_release(releases: list[Release], current: str) -> Optional[str]:
+    """The newest release below `current`, or None."""
+    cur = parse_version(current)
+    if cur is None:
+        return None
+    below = [(parse_version(r.version), r.version) for r in releases
+             if parse_version(r.version) < cur]
+    return max(below)[1] if below else None
+
+
+def _units(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _release_lines(rel: Release, label: bool) -> list[str]:
+    lines: list[str] = []
+    if label:
+        lines.append(f"<b>{html.escape(rel.version)}</b>")
+    for title, items in (("Added", rel.added), ("Changed", rel.changed),
+                         ("Fixed", rel.fixed)):
+        if not items:
+            continue
+        lines.append(f"<b>{title}</b>")
+        lines.extend(f"• {html.escape(clip(i, _HEADLINE_MAX))}" for i in items)
+    return lines
+
+
+def admin_text(releases: list[Release], after: Optional[str],
+               current: str) -> str:
+    """The Admin's What's new text (HTML) for the releases after `after` up to
+    and including `current`, newest first. `after` None means no lower bound.
+    Never longer than TELEGRAM_LIMIT: the oldest releases go first, then the
+    newest release's last lines, and a closing line says notes were left out.
+    Whole lines only are dropped, so no entity or tag is ever cut."""
+    hi = parse_version(current)
+    lo = parse_version(after) if after is not None else None
+    picked = [r for r in releases
+              if hi is not None and parse_version(r.version) <= hi
+              and (lo is None or parse_version(r.version) > lo)]
+    picked.sort(key=lambda r: parse_version(r.version), reverse=True)
+
+    heading = f"🆕 What's new in Usher {html.escape(current)}"
+    if len(picked) > 1 and after is not None:
+        heading += f" (from {html.escape(after)})"
+
+    blocks = [_release_lines(r, label=len(picked) > 1) for r in picked]
+    if not any(blocks):
+        return f"{heading}\n\nNo listed changes."
+
+    omitted = False
+
+    def build() -> str:
+        parts = [heading] + ["\n".join(b) for b in blocks if b]
+        if omitted:
+            parts.append(LEFT_OUT)
+        return "\n\n".join(parts)
+
+    while _units(build()) > TELEGRAM_LIMIT:
+        omitted = True
+        if len(blocks) > 1:
+            blocks.pop()
+        elif blocks[0]:
+            blocks[0].pop()
+            # no group title left hanging without a bullet under it
+            while blocks[0] and blocks[0][-1].startswith("<b>"):
+                blocks[0].pop()
+        else:
+            break
+    return build()
