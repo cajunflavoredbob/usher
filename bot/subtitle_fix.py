@@ -72,7 +72,9 @@ Finishing (`poll_subtitle_searches`, every minute from the job queue):
   above the baseline. Then the Progress card is edited, a
   comment is added to the Seerr Ticket and the Reporter is DMed "Did this
   resolve the problem?" with Ask the Admin (the Admin, as Reporter, gets no
-  Ask button).
+  Ask button). The Admin's Fix on someone else's Ticket, or one whose
+  Reporter can't be read, asks the Admin to close it or add a note for the
+  Reporter instead.
 - A tick that finds the title gone from the subtitle service, or its file
   gone or replaced (the row keeps the file's name and size from the start),
   ends the fix with a neutral message: the file changed, so the search (or
@@ -114,7 +116,7 @@ from http_util import APIError, user_friendly_message
 
 from bot.ask_admin import SUBTITLE_ASK_LABEL, ask_admin_button
 from bot.callback_prefixes import RESOLVE, SUBTITLE_CODE_PATTERN
-from bot.ticket_owner import read_ticket_owner
+from bot.ticket_reporter import completion_words, read_ticket_reporter
 from bot.shared import record_btn
 # The Subtitle fetch's time-limited call helpers and the "service did not
 # answer" signal are reused so both jobs treat an outage the same way.
@@ -1038,25 +1040,23 @@ async def _finish_found(ctx, search) -> None:
                 f"</b> now has {name} subtitles.")
     await _paint_card(ctx, search, card)
     await _comment(ctx, search, note)
-    # The Admin's fix on a Ticket the Admin did not file is worded as the
-    # fixer, like an Admin's Auto-fix completion DM.
-    owner = (await read_ticket_owner(ctx, search.ticket_id)
-             if search.user_id == ctx.bot_data.get("admin_id") else None)
-    as_fixer = owner is not None and owner.as_fixer
+    # The Admin's Fix on a Ticket the Admin did not file is worded as the
+    # fixer, like the completion DM of an Admin's Redownload.
+    reporter = (await read_ticket_reporter(ctx, search.ticket_id)
+                if search.user_id == ctx.bot_data.get("admin_id") else None)
+    words = completion_words(reporter)
     keyboard = [[
         InlineKeyboardButton(
-            "✅ Close it" if as_fixer else "✅ Yes, close it",
+            words.yes_label,
             callback_data=f"{RESOLVE}:{search.ticket_id}:yes"),
         InlineKeyboardButton(
-            "💬 Add a note" if as_fixer else "💬 No, add a comment",
+            words.no_label,
             callback_data=f"{RESOLVE}:{search.ticket_id}:no")]]
     if search.user_id != ctx.bot_data.get("admin_id"):
         keyboard.append([ask_admin_button(search.ticket_id, ASK_LABEL)])
     await _send(ctx, search, [
         head, *_ticket_line(search), "",
-        (f"Close the Ticket, or add a note for "
-         f"<b>{html.escape(owner.name)}</b>?" if as_fixer
-         else "Did this resolve the problem?")], keyboard)
+        words.question], keyboard)
 
 
 async def _finish_unfound(ctx, search, outcome: str, card: str, head: str,

@@ -119,7 +119,7 @@ async def test_admin_comment_prompt_omits_admin_reference():
         created_by_id=7, created_by="Admin Name")
     state = await resolve_start(upd, ctx)
     assert state == AWAIT_COMMENT
-    text = upd.callback_query.edits[0]["text"]
+    text = upd.callback_query.edits[-1]["text"]
     assert "admin" not in text.lower()
     assert "I'll add it to the ticket" in text
 
