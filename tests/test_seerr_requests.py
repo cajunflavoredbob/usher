@@ -516,3 +516,35 @@ async def test_list_requests_sends_skip_only_when_given(monkeypatch):
     assert seen[0]["skip"] == "100"
     assert "skip" not in seen[1]
     await client.close()
+
+
+# --- get_requester_ids ---------------------------------------------------------
+
+async def test_requester_ids_are_the_seerr_users_with_a_request_not_declined(
+        monkeypatch):
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["path"] = request.url.path
+        return httpx.Response(200, json={"mediaInfo": {"requests": [
+            {"status": REQUEST_STATUS_PENDING, "requestedBy": {"id": 7}},
+            {"status": REQUEST_STATUS_APPROVED, "is4k": True,
+             "requestedBy": {"id": 8}},
+            {"status": REQUEST_STATUS_DECLINED, "requestedBy": {"id": 9}},
+            {"status": REQUEST_STATUS_PENDING, "requestedBy": None},
+        ]}})
+
+    client = _client(monkeypatch, handler)
+    assert await client.get_requester_ids("movie", 550) == {7, 8}
+    assert seen["path"].endswith("/movie/550")
+    await client.close()
+
+
+async def test_requester_ids_are_empty_for_a_title_seerr_has_no_record_of(
+        monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"mediaInfo": None})
+
+    client = _client(monkeypatch, handler)
+    assert await client.get_requester_ids("movie", 550) == set()
+    await client.close()

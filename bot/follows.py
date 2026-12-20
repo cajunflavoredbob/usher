@@ -87,9 +87,9 @@ async def subscribe_state(bot_data: dict, telegram_id: int, media_type: str,
                           tmdb_id: int) -> Optional[bool]:
     """Whether `telegram_id` is subscribed to the title: None when they may
     not subscribe (not Linked and not the Admin) or the lookup failed.
-    notice_markup shows no button for None; card_keyboard still offers
-    Subscribe on a title whose availability can change (the tap asks them to
-    /link). A show counts as subscribed with a Follow or an availability
+    notice_markup shows no button for None; a title page still offers
+    Subscribe when its state calls for one (the tap asks them to /link). A
+    show counts as subscribed with a Follow or an availability
     row, so a show Followed before Subscribe existed reads as subscribed."""
     try:
         if not await _may_subscribe(bot_data, telegram_id):

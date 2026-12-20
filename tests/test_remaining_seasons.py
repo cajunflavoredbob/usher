@@ -4,6 +4,7 @@ names those seasons, and the send that asks Seerr for "all" as the user."""
 from __future__ import annotations
 
 from seerr import (
+    MEDIA_STATUS_PARTIALLY_AVAILABLE,
     REQUEST_STATUS_APPROVED,
     REQUEST_STATUS_PENDING,
     CreatedRequest,
@@ -13,6 +14,7 @@ from seerr import (
     NothingToRequestError,
 )
 from bot.media_card import card_keyboard, send_detail_card
+from bot.title_page import Viewer
 from bot.request_flow import remaining_seasons_ask, remaining_seasons_send
 from bot.subscriptions import fan_out_availability
 
@@ -42,15 +44,19 @@ def _linked_ctx(seasons=None):
 # --- The button -----------------------------------------------------------------
 
 def test_card_keyboard_remaining_button_only_for_shows_when_asked():
-    show = MediaResult("tv", SHOW, "T", "2008", None)
-    movie = MediaResult("movie", 5, "T", "2008", None)
-    assert f"rqrem:{SHOW}" in _cbs(card_keyboard(show, False, True))
-    assert f"rqrem:{SHOW}" not in _cbs(card_keyboard(show, False, False))
-    assert not any(c.startswith("rqrem") for c in _cbs(card_keyboard(movie, None, True)))
+    show = MediaResult("tv", SHOW, "T", "2008", None,
+                       status=MEDIA_STATUS_PARTIALLY_AVAILABLE)
+    movie = MediaResult("movie", 5, "T", "2008", None,
+                        status=MEDIA_STATUS_PARTIALLY_AVAILABLE)
+    assert f"rqrem:{SHOW}" in _cbs(card_keyboard(show, Viewer(seasons_left=True)))
+    assert f"rqrem:{SHOW}" not in _cbs(card_keyboard(show, Viewer()))
+    assert not any(c.startswith("rqrem") for c in _cbs(
+        card_keyboard(movie, Viewer(seasons_left=True))))
 
 
 async def test_detail_card_shows_button_when_a_season_is_requestable():
-    show = MediaResult("tv", SHOW, "T", "2008", None)
+    show = MediaResult("tv", SHOW, "T", "2008", None,
+                       status=MEDIA_STATUS_PARTIALLY_AVAILABLE)
     ctx = _linked_ctx()
     await send_detail_card(ctx, USER_ID, show)
     kb = ctx.bot.send_message.call_args.kwargs["reply_markup"]
@@ -58,7 +64,8 @@ async def test_detail_card_shows_button_when_a_season_is_requestable():
 
 
 async def test_detail_card_has_no_button_when_every_season_is_covered():
-    show = MediaResult("tv", SHOW, "T", "2008", None)
+    show = MediaResult("tv", SHOW, "T", "2008", None,
+                       status=MEDIA_STATUS_PARTIALLY_AVAILABLE)
     ctx = _linked_ctx(_seasons((1, False), (2, False)))
     await send_detail_card(ctx, USER_ID, show)
     kb = ctx.bot.send_message.call_args.kwargs["reply_markup"]
@@ -66,7 +73,8 @@ async def test_detail_card_has_no_button_when_every_season_is_covered():
 
 
 async def test_detail_card_has_no_button_when_the_lookup_fails():
-    show = MediaResult("tv", SHOW, "T", "2008", None)
+    show = MediaResult("tv", SHOW, "T", "2008", None,
+                       status=MEDIA_STATUS_PARTIALLY_AVAILABLE)
     ctx = _linked_ctx()
     ctx.bot_data["seerr"].get_tv_season_availability.side_effect = RuntimeError("down")
     await send_detail_card(ctx, USER_ID, show)
@@ -75,7 +83,8 @@ async def test_detail_card_has_no_button_when_the_lookup_fails():
 
 
 async def test_detail_card_has_no_button_for_an_unlinked_viewer():
-    show = MediaResult("tv", SHOW, "T", "2008", None)
+    show = MediaResult("tv", SHOW, "T", "2008", None,
+                       status=MEDIA_STATUS_PARTIALLY_AVAILABLE)
     ctx = make_ctx(admin_id=ADMIN_ID, link=None)
     ctx.bot_data["seerr"].get_tv_season_availability.return_value = _seasons((1, True))
     await send_detail_card(ctx, USER_ID, show)

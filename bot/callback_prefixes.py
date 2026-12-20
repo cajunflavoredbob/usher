@@ -77,6 +77,8 @@ RQ_REMAINING: Final = "rqrem"         # rqrem:<tmdb_id> "Request remaining seaso
                                       # (detail card, availability notice)
 RQ_REMAINING_GO: Final = "rqrgo"      # rqrgo:<tmdb_id> its confirm's Send
 RQ_LIST_CANCEL: Final = "rqlc"        # rqlc:<request_id> cancel from /requests
+TITLE_REQUEST: Final = "tpr"          # tpr:<media_type>:<tmdb_id> a title page's
+                                      # Request and Request in 4K
 
 # Admin Request DM buttons (webhook DMs; see bot.request_admin)
 RQ_ADMIN_APPROVE: Final = "rqap"      # rqap:<request_id> Approve (pending DM)

@@ -139,6 +139,10 @@ A Linked user's ask for a movie or show, made in Seerr as that user.
 A Linked user's or the Admin's ask to be told about a title. For a movie, once when it arrives. For a show, when it arrives and about each new episode after, until they Unsubscribe. The button is Subscribe, and Users see no other word for it. Episodes that land together arrive as one ping with a Watch now button.
 _Avoid_: Follow and Unfollow in anything a User sees, watch, availability watch, track
 
+**Title page**:
+The message a tap on a title opens: its poster, its details and the button that fits the title's state. A title nobody has asked for offers Request. A title on its way offers Subscribe, except a movie the User Requested themselves while Request updates to requesters is on: its page says they will be told when it arrives. A show that is here offers Subscribe, plus Request remaining seasons when a season is left. A movie that is here offers Watch now, plus Request in 4K for a User allowed 4K while the 4K copy is not requested or available. A title that can't be requested offers neither Request nor Subscribe. Unsubscribe shows whenever the User is subscribed. More like this, Plex watchlist and Dismiss sit under these buttons. Every way into a title opens this same page.
+_Avoid_: detail card, info card, in anything a User sees
+
 **Notifications**:
 The menu under Account's Notifications button. It lists Subscriptions, Digest and Coming soon, hides whatever the server has off, and says there is nothing to set when it has everything off. The Subscriptions page is one list of a User's Subscriptions with a remove button each, and holds the Automatic subscriptions switch when the server has a watch stats connection. The Digest page has a tick for each frequency the Admin has on, each with its schedule in plain words, and a choice of 5, 10 or 20 titles per message, which Coming soon shares, and every User starts with Weekly ticked and 10 titles. The Coming soon page is the same with its own ticks, apart from the Digest's.
 _Avoid_: Notices

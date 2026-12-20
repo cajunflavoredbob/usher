@@ -7,9 +7,11 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from seerr import MediaResult
+from seerr import (MEDIA_STATUS_BLOCKLISTED, MEDIA_STATUS_PENDING,
+                   MediaResult)
 from bot.follows import follow_add, follow_del, follow_remove
 from bot.media_card import card_keyboard, send_detail_card
+from bot.title_page import Viewer
 from bot.new_content import poll_new_content, send_follow_pings
 from bot.requests_hub import render_requests_hub
 from bot.subscriptions import _render_subscriptions, fan_out_availability
@@ -109,36 +111,35 @@ async def test_store_follow_is_unique_per_user_and_show(fresh_store):
 # --- Detail card and notices --------------------------------------------------
 
 def test_card_keyboard_show_button_follows_the_viewers_state():
-    show = MediaResult("tv", SHOW, "T", "2008", None)
-    movie = MediaResult("movie", 5, "T", "2008", None)
-    assert f"folad:{SHOW}" in _cbs(card_keyboard(show, False))
-    assert f"foldl:{SHOW}" in _cbs(card_keyboard(show, True))
-    # A viewer who may not subscribe still sees Subscribe while availability
-    # can change (the tap asks them to /link), and nothing once it cannot.
-    assert f"folad:{SHOW}" in _cbs(card_keyboard(show, None))
-    here = MediaResult("tv", SHOW, "T", "2008", None, status=5)
-    assert not any(c.startswith("fol") for c in _cbs(card_keyboard(here, None)))
+    show = MediaResult("tv", SHOW, "T", "2008", None,
+                       status=MEDIA_STATUS_PENDING)
+    movie = MediaResult("movie", 5, "T", "2008", None,
+                        status=MEDIA_STATUS_PENDING)
+    assert f"folad:{SHOW}" in _cbs(card_keyboard(show, Viewer()))
+    assert f"foldl:{SHOW}" in _cbs(card_keyboard(show, Viewer(subscribed=True)))
     # A movie card uses the availability callbacks, never the show's.
-    assert "subadd:movie:5" in _cbs(card_keyboard(movie, False))
-    assert "subun:movie:5" in _cbs(card_keyboard(movie, True))
+    assert "subadd:movie:5" in _cbs(card_keyboard(movie, Viewer()))
+    assert "subun:movie:5" in _cbs(card_keyboard(movie, Viewer(subscribed=True)))
 
 
 async def test_detail_card_subscribe_depends_on_the_link_and_the_status():
-    show = MediaResult("tv", SHOW, "T", "2008", None)
+    show = MediaResult("tv", SHOW, "T", "2008", None,
+                       status=MEDIA_STATUS_PENDING)
     linked = make_ctx(admin_id=ADMIN_ID, link=make_link(telegram_id=USER_ID))
     await send_detail_card(linked, USER_ID, show)
     kb = linked.bot.send_message.call_args.kwargs["reply_markup"]
     assert f"folad:{SHOW}" in _cbs(kb)
-    # An unlinked viewer of a requestable show still sees Subscribe (the tap
+    # An unlinked viewer of a show on its way still sees Subscribe (the tap
     # asks them to /link) but no Request remaining seasons button.
     stranger = make_ctx(admin_id=ADMIN_ID, link=None)
     await send_detail_card(stranger, USER_ID, show)
     kb = stranger.bot.send_message.call_args.kwargs["reply_markup"]
     assert f"folad:{SHOW}" in _cbs(kb)
     assert not any(c.startswith("rqrem") for c in _cbs(kb))
-    # An available show offers nothing to subscribe to.
-    here = MediaResult("tv", SHOW, "T", "2008", None, status=5)
-    await send_detail_card(stranger, USER_ID, here)
+    # A show that can't be requested offers nothing to subscribe to.
+    blocked = MediaResult("tv", SHOW, "T", "2008", None,
+                          status=MEDIA_STATUS_BLOCKLISTED)
+    await send_detail_card(stranger, USER_ID, blocked)
     kb = stranger.bot.send_message.call_args.kwargs["reply_markup"]
     assert not any(c.startswith("fol") for c in _cbs(kb))
     assert not any(c.startswith("rqrem") for c in _cbs(kb))
@@ -148,7 +149,8 @@ async def test_group_detail_card_offers_subscribe_and_remaining_to_the_owner():
     """In a group the chat id is not the user id: the Link is looked up by
     the card's owner, so a Linked owner still gets both buttons."""
     from seerr import SeasonAvailability
-    show = MediaResult("tv", SHOW, "T", "2008", None)
+    show = MediaResult("tv", SHOW, "T", "2008", None,
+                       status=MEDIA_STATUS_PENDING)
     ctx = make_ctx(admin_id=ADMIN_ID)
     link = make_link(telegram_id=USER_ID)
     ctx.bot_data["store"].get = AsyncMock(

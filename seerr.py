@@ -776,6 +776,23 @@ class SeerrClient:
         url = (d.get("mediaInfo") or {}).get("mediaUrl")
         return url if isinstance(url, str) and url.startswith(("http://", "https://")) else None
 
+    async def get_requester_ids(self, media_type: str,
+                                tmdb_id: int) -> set[int]:
+        """Seerr user ids of the title's Requests that were not declined,
+        either tier. Empty for a title Seerr has no record of. Admin key."""
+        endpoint = "movie" if media_type == "movie" else "tv"
+        r = await execute(self._client, "GET", f"/{endpoint}/{tmdb_id}", service=_SERVICE)
+        d = _json_or_raise(r, what="media requests")
+        out: set[int] = set()
+        for req in (d.get("mediaInfo") or {}).get("requests") or []:
+            req = req or {}
+            if req.get("status") == REQUEST_STATUS_DECLINED:
+                continue
+            uid = (req.get("requestedBy") or {}).get("id")
+            if isinstance(uid, int):
+                out.add(uid)
+        return out
+
     async def add_issue_comment(
         self,
         issue_id: int,

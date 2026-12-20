@@ -251,7 +251,7 @@ async def test_a_naive_message_date_is_read_as_utc():
     await global_btn_gate(upd, _Ctx(app))  # no raise
 
 
-@pytest.mark.parametrize("prefix", ["tkopen", "shext", "rqap"])
+@pytest.mark.parametrize("prefix", ["tkopen", "shext", "rqap", "tpr"])
 async def test_exempt_buttons_on_an_old_message_pass_with_no_history(prefix):
     app = _make_app()
     upd = _make_update(42, 1002, data=f"{prefix}:9", age=timedelta(days=3))

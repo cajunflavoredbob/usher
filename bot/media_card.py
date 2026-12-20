@@ -1,9 +1,11 @@
-"""Detail-card rendering for a MediaResult: caption + poster + keyboard.
+"""The title page for a MediaResult: caption + poster + keyboard, with the
+buttons bot.title_page picks for the title's state and the viewer's.
 
-Shared by the /request search flow and the /trending browse so the card
-looks identical everywhere. Cards are info-first messages sent alongside a
-pick list (never edits of it) and are deliberately NOT recorded in the
-button-gate history; their Dismiss callback is gate-exempt."""
+Shared by the /request search flow, the /trending browse and the Digest and
+Coming soon details buttons, so the page looks identical everywhere. Cards
+are info-first messages sent alongside a pick list (never edits of it) and
+are deliberately NOT recorded in the button-gate history; their Dismiss
+callback is gate-exempt."""
 from __future__ import annotations
 
 import html
@@ -20,9 +22,20 @@ from seerr import (
     MediaResult,
 )
 
-from bot.callback_prefixes import DV_SIMILAR, RQ_INFO_DISMISS
-from bot.follows import subscribe_button, subscribe_state
-from bot.remaining import remaining_button, requestable_seasons
+from bot.callback_prefixes import DV_SIMILAR, RQ_INFO_DISMISS, TITLE_REQUEST
+from bot.follows import subscribe_button
+from bot.remaining import remaining_button
+from bot.title_page import (
+    ARRIVAL_PROMISE,
+    REQUEST,
+    REQUEST_4K,
+    REQUEST_REMAINING,
+    UNSUBSCRIBE,
+    WATCH_NOW,
+    Viewer,
+    read_viewer,
+    title_buttons,
+)
 from bot.shared import record_card_owner, subscription_dms_off
 from bot.watchlist import watchlist_allowed, watchlist_button
 from const import DETAIL_OVERVIEW_MAX_CHARS
@@ -41,8 +54,9 @@ STATUS_NOTES = {
 }
 
 
-def build_card_caption(r: MediaResult) -> str:
-    """HTML caption: title (year), facts line, truncated synopsis."""
+def build_card_caption(r: MediaResult, note: str = "") -> str:
+    """HTML caption: title (year), facts line, truncated synopsis, then
+    `note` (plain text) on its own line when given."""
     type_label = "Movie" if r.media_type == "movie" else "Series"
     header = f"<b>{html.escape(r.title)}</b>"
     if r.year:
@@ -50,9 +64,9 @@ def build_card_caption(r: MediaResult) -> str:
     facts = [type_label]
     if r.vote_average:
         facts.insert(0, f"★ {r.vote_average:.1f}")
-    note = STATUS_NOTES.get(r.status or 0)
-    if note:
-        facts.append(note)
+    status_note = STATUS_NOTES.get(r.status or 0)
+    if status_note:
+        facts.append(status_note)
     lines = [header, " · ".join(facts)]
     overview = (r.overview or "").strip()
     if overview:
@@ -60,36 +74,36 @@ def build_card_caption(r: MediaResult) -> str:
             cut = overview.rfind(" ", 0, DETAIL_OVERVIEW_MAX_CHARS)
             overview = overview[:cut if cut > 0 else DETAIL_OVERVIEW_MAX_CHARS] + "…"
         lines.append(f"<i>{html.escape(overview)}</i>")
+    if note:
+        lines.append(html.escape(note, quote=False))
     return "\n".join(lines)
 
 
-def card_keyboard(r: MediaResult,
-                  following: "bool | None" = None,
-                  remaining: bool = False,
+def _main_button(action: str, r: MediaResult, viewer: Viewer,
+                 dms_off: bool) -> InlineKeyboardButton:
+    if action == WATCH_NOW:
+        return InlineKeyboardButton("▶️ Watch now", url=viewer.watch_url)
+    if action in (REQUEST, REQUEST_4K):
+        return InlineKeyboardButton(
+            "📨 Request" if action == REQUEST else "✨ Request in 4K",
+            callback_data=f"{TITLE_REQUEST}:{r.media_type}:{r.tmdb_id}")
+    if action == REQUEST_REMAINING:
+        return remaining_button(r.tmdb_id)
+    note = (" (DMs off on this server)"
+            if dms_off and r.media_type == "movie" else "")
+    return subscribe_button(r.media_type, r.tmdb_id, action == UNSUBSCRIBE,
+                            label_note=note)
+
+
+def card_keyboard(r: MediaResult, viewer: Viewer = Viewer(), *,
                   watchlist: bool = False,
                   dms_off: bool = False) -> InlineKeyboardMarkup:
-    """Dismiss always; one Subscribe or Unsubscribe button. `following` is
-    the viewer's state: True = subscribed, False = not, None = the viewer may
-    not subscribe. A show offers it to a Linked viewer, and to anyone while
-    availability could still change (their tap asks them to /link). A movie
-    offers it only while availability could still change (an
-    already-available or blocklisted title would never fire). Request
-    remaining seasons for a show when `remaining` says a season is left to
-    request; Plex watchlist when `watchlist` says the viewer has a Link; More
-    like this always. With `dms_off` (the Admin turned Subscription DMs off)
-    the movie's Subscribe says so."""
-    rows = []
-    can_change = (r.status or 0) not in (MEDIA_STATUS_AVAILABLE,
-                                         MEDIA_STATUS_BLOCKLISTED)
-    if r.media_type == "tv":
-        if following is not None or can_change:
-            rows.append([subscribe_button("tv", r.tmdb_id, bool(following))])
-    elif can_change or following:
-        rows.append([subscribe_button(
-            "movie", r.tmdb_id, bool(following),
-            label_note=" (DMs off on this server)" if dms_off else "")])
-    if r.media_type == "tv" and remaining:
-        rows.append([remaining_button(r.tmdb_id)])
+    """The title page's buttons: the main ones `title_buttons` picks, one per
+    row, then Plex watchlist when `watchlist` says the viewer has a Link, More
+    like this and Dismiss. With `dms_off` (the Admin turned Subscription DMs
+    off) a movie's Subscribe says so."""
+    rows = [[_main_button(a, r, viewer, dms_off)]
+            for a in title_buttons(r, viewer)]
     if watchlist:
         rows.append([watchlist_button(r.media_type, r.tmdb_id)])
     rows.append([InlineKeyboardButton(
@@ -105,19 +119,13 @@ async def send_detail_card(ctx, chat_id: int, r: MediaResult,
     poster URL degrades to the text card, never a dead tap). `owner_id` is
     the user the card is for: in a group the button gate only lets that user
     tap it (cards are not in the button history)."""
-    caption = build_card_caption(r)
     viewer_id = owner_id if owner_id is not None else chat_id
-    remaining = False
-    following = await subscribe_state(ctx.bot_data, viewer_id, r.media_type,
-                                      r.tmdb_id)
-    if r.media_type == "tv":
-        # Only a Linked user (or the Admin) may request, so only they get it.
-        if following is not None:
-            left = await requestable_seasons(ctx.bot_data["seerr"], r.tmdb_id)
-            remaining = bool(left)
+    viewer = await read_viewer(ctx, viewer_id, r)
+    caption = build_card_caption(
+        r, ARRIVAL_PROMISE if viewer.told_on_arrival else "")
     watchlist = await watchlist_allowed(ctx.bot_data, viewer_id)
-    kb = card_keyboard(r, following, remaining, watchlist,
-                       subscription_dms_off(ctx.bot_data))
+    kb = card_keyboard(r, viewer, watchlist=watchlist,
+                       dms_off=subscription_dms_off(ctx.bot_data))
     if r.poster_path:
         try:
             sent = await ctx.bot.send_photo(

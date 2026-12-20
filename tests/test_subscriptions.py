@@ -5,7 +5,8 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock
 
-from seerr import MEDIA_STATUS_AVAILABLE, MEDIA_STATUS_BLOCKLISTED, MediaResult
+from seerr import (MEDIA_STATUS_AVAILABLE, MEDIA_STATUS_BLOCKLISTED,
+                   MEDIA_STATUS_PENDING, MediaResult)
 from bot.media_card import card_keyboard
 from bot.shared import FOLLOW_PINGS_OFF, SUBSCRIPTION_DMS_OFF
 from bot.subscriptions import (
@@ -25,13 +26,16 @@ def _callbacks(markup):
     return [b.callback_data for row in markup.inline_keyboard for b in row]
 
 
-def test_card_offers_subscribe_only_when_availability_can_change():
-    requestable = MediaResult("movie", 1, "T", "2026", None, status=None)
+def test_card_offers_a_movie_subscribe_only_while_it_is_on_its_way():
+    not_requested = MediaResult("movie", 4, "T", "2026", None, status=None)
+    on_its_way = MediaResult("movie", 1, "T", "2026", None,
+                             status=MEDIA_STATUS_PENDING)
     available = MediaResult("movie", 2, "T", "2026", 5,
                             status=MEDIA_STATUS_AVAILABLE)
     blocked = MediaResult("movie", 3, "T", "2026", None,
                           status=MEDIA_STATUS_BLOCKLISTED)
-    assert any(cb.startswith("subadd:") for cb in _callbacks(card_keyboard(requestable)))
+    assert any(cb.startswith("subadd:") for cb in _callbacks(card_keyboard(on_its_way)))
+    assert not any(cb.startswith("subadd:") for cb in _callbacks(card_keyboard(not_requested)))
     assert not any(cb.startswith("subadd:") for cb in _callbacks(card_keyboard(available)))
     assert not any(cb.startswith("subadd:") for cb in _callbacks(card_keyboard(blocked)))
 
@@ -342,7 +346,7 @@ async def test_empty_list_does_not_promise_a_dm_when_dms_are_off():
 
 
 def test_the_bell_says_dms_are_off_only_when_they_are():
-    r = MediaResult("movie", 1, "T", "2026", None, status=None)
+    r = MediaResult("movie", 1, "T", "2026", None, status=MEDIA_STATUS_PENDING)
 
     def label(**kw):
         return [b.text for row in card_keyboard(r, **kw).inline_keyboard
@@ -359,7 +363,7 @@ def test_the_off_sentences_are_one_shared_pair():
 async def test_a_sent_detail_card_carries_the_dms_off_bell():
     from bot.media_card import send_detail_card
     ctx = make_ctx(admin_id=ADMIN_ID, link=make_link(telegram_id=USER_ID))
-    r = MediaResult("movie", 7, "T", "2026", None, status=None)
+    r = MediaResult("movie", 7, "T", "2026", None, status=MEDIA_STATUS_PENDING)
     for on, off_text in ((False, True), (True, False)):
         _dms(ctx, on)
         await send_detail_card(ctx, USER_ID, r)

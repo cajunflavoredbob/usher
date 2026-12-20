@@ -11,6 +11,7 @@ from seerr import (MEDIA_STATUS_AVAILABLE, MEDIA_STATUS_BLOCKLISTED,
                    MediaResult)
 from bot.follows import follow_add, follow_del
 from bot.media_card import card_keyboard, send_detail_card
+from bot.title_page import Viewer
 from bot.subscriptions import (_render_subscriptions, subscription_add,
                                subscription_del, subscription_undo)
 
@@ -164,7 +165,8 @@ async def test_a_show_followed_before_this_change_reads_as_subscribed(
 
 
 async def test_a_movie_card_shows_unsubscribe_once_subscribed(fresh_store):
-    movie = MediaResult("movie", MOVIE, "T", "1999", None)
+    movie = MediaResult("movie", MOVIE, "T", "1999", None,
+                        status=MEDIA_STATUS_PENDING)
     ctx = _store_ctx(fresh_store)
     await send_detail_card(ctx, USER_ID, movie)
     kb = ctx.bot.send_message.call_args.kwargs["reply_markup"]
@@ -177,8 +179,9 @@ async def test_a_movie_card_shows_unsubscribe_once_subscribed(fresh_store):
 
 def test_a_card_has_one_subscribe_button_whatever_the_title():
     for media_type in ("movie", "tv"):
-        r = MediaResult(media_type, 5, "T", "2008", None)
-        words = [t for t in _texts(card_keyboard(r, False))
+        r = MediaResult(media_type, 5, "T", "2008", None,
+                        status=MEDIA_STATUS_PENDING)
+        words = [t for t in _texts(card_keyboard(r, Viewer()))
                  if "ubscribe" in t]
         assert words == ["🔔 Subscribe"]
 
@@ -186,13 +189,13 @@ def test_a_card_has_one_subscribe_button_whatever_the_title():
 def test_an_available_movie_offers_no_subscribe():
     r = MediaResult("movie", 5, "T", "2008", None,
                     status=MEDIA_STATUS_AVAILABLE)
-    assert not any("ubscribe" in t for t in _texts(card_keyboard(r, False)))
+    assert not any("ubscribe" in t for t in _texts(card_keyboard(r, Viewer())))
 
 
 def test_the_movie_button_says_when_subscription_dms_are_off():
-    r = MediaResult("movie", 5, "T", "2008", None)
+    r = MediaResult("movie", 5, "T", "2008", None, status=MEDIA_STATUS_PENDING)
     assert "🔔 Subscribe (DMs off on this server)" in _texts(
-        card_keyboard(r, False, dms_off=True))
+        card_keyboard(r, Viewer(), dms_off=True))
 
 
 async def test_the_list_shows_a_subscribed_show_once_and_unsubscribing_it_removes_both_rows(

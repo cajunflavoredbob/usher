@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **The detail card is now the title page, with the button that fits the title**: wherever a detail card opened (the 🖼 buttons in `/request` and Trending, and the Digest and Coming soon details buttons) the page now shows one main button chosen from the title's state. A title nobody has asked for (no status, unknown or deleted) offers Request, which opens the season picker for a show or the confirm step for a movie as a new message under the page, and no longer offers Subscribe. A title on its way (pending or processing) offers Subscribe. A movie on its way that the viewer Requested themselves says they will get a DM when it is available and offers no Subscribe, unless the lookup of their Requests fails or the Admin has Request updates to requesters off. A show that is here, wholly or partly, offers Subscribe, plus Request remaining seasons when a season is left. A movie that is here offers Watch now when Seerr has its link, and Request in 4K to a viewer allowed 4K while the 4K copy is not pending, processing or available. A blocklisted title offers neither Request nor Subscribe. Unsubscribe shows whenever the viewer is subscribed, whatever the state. More like this, Plex watchlist and Dismiss stay. The Request button re-reads the title first, so a title requested since the page was sent gets the same answer as a search pick. A User without a Link who taps Request or Subscribe is told to link first. The lists keep their number and 🖼 buttons. The glossary gains Title page, and decision record 0011 says why there is one title page with two ways in.
+
+### For users
+
+- A title's page (the 🖼 button in search results and Trending, or the details button in a Digest or Coming soon) now shows the button that fits it: Request for something nobody has asked for, Subscribe for something on its way or a show that is here, and Watch now for a movie that is here. If you requested a movie yourself, its page tells you that you'll get a message when it arrives.
+
 ## [0.30.0] - 2026-12-20
 
 ### Added
