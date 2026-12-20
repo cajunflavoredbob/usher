@@ -867,12 +867,10 @@ def watch_line(choice: str) -> str:
             + f" (or after {timeout_minutes_text(choice)}).")
 
 
-NOT_FOLLOWED_LINE = (
-    "⚠️ This fix can't be followed. No completion message will come, so "
-    "check the subtitles later and ask the Admin if they don't turn up.")
-ADMIN_NOT_FOLLOWED_LINE = (
-    "⚠️ This fix can't be followed. No completion message will come, so "
-    "check the subtitles later.")
+_NOT_FOLLOWED = ("⚠️ This fix can't be followed. No completion message will "
+                 "come, so check the subtitles later")
+NOT_FOLLOWED_LINE = _NOT_FOLLOWED + " and ask the Admin if they don't turn up."
+ADMIN_NOT_FOLLOWED_LINE = _NOT_FOLLOWED + "."
 
 
 @dataclass(frozen=True)

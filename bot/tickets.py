@@ -741,7 +741,6 @@ async def tk_fix_subtitles(update: Update,
     # Read before the first edit below strips the keyboard.
     from_list = _opened_from_list(q.message)
     from_dm = _opened_from_dm(q.message)
-    back = (TK_BACK_LIST if from_list else TK_BACK_DM if from_dm else TK_BACK)
     action_name = _SUBTITLE_ACTION_NAME[choice]
     await edit_or_send(q, f"⏳ Starting {action_name} for #{ticket_id}...")
     fix, why, retryable = await _subtitle_fix_context(ctx, ticket_id,

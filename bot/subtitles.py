@@ -140,13 +140,17 @@ async def _card(store, bazarr, telegram_id: int, page: int,
 
 
 def _fetching(bot_data) -> bool:
-    """Whether the Admin's fetch switch is on (on when the settings are out
-    of reach)."""
+    """Whether the Admin's fetch switch is on; False when the settings can't
+    be read, so the card promises no fetches."""
+    store = bot_data.get("settings_store")
+    if store is None:
+        return False
     try:
-        return bool(bot_data["settings_store"].settings
-                    .bazarr_fetch_subtitles)
-    except Exception:
-        return True
+        return bool(store.settings.bazarr_fetch_subtitles)
+    except Exception as exc:
+        logger.info("Subtitle fetch switch: could not read the settings (%s)",
+                    type(exc).__name__)
+        return False
 
 
 async def _show(update: Update, ctx: ContextTypes.DEFAULT_TYPE,

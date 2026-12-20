@@ -1198,7 +1198,8 @@ TOPICS = (
            "searches for a replacement; an Audio Ticket also blocklists the "
            "release it can identify. With Bazarr set up, a Subtitles Ticket "
            "for one episode or a movie gets a subtitle fix that leaves the "
-           "video alone. The Radarr and Sonarr connections have their own "
+           "video alone. A Subtitles Ticket without Bazarr still gets the "
+           "delete-and-search. The Radarr and Sonarr connections have their own "
            "pages."),
     _Topic("tickets", "Tickets", "features",
            "Follow-ups and auto-close",

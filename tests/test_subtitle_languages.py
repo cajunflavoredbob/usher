@@ -44,6 +44,7 @@ async def _link(store, telegram_id):
 def _ctx(store, languages=None, *, unreadable=False, configured=True):
     ctx = make_ctx(admin_id=999)
     ctx.bot_data["store"] = store
+    ctx.bot_data["settings_store"].settings.bazarr_fetch_subtitles = True
     if configured:
         bazarr = SimpleNamespace(get_languages=AsyncMock())
         if unreadable:
@@ -209,6 +210,15 @@ async def test_card_promises_no_fetch_while_the_fetch_switch_is_off(fresh_store)
     assert "look for" not in text and "fetch" not in text.lower()
     ctx.bot_data["settings_store"].settings.bazarr_fetch_subtitles = True
     assert "I'll look for subtitles" in _text(await _open(ctx))
+
+
+async def test_card_promises_no_fetch_when_the_settings_cannot_be_read(fresh_store):
+    await _link(fresh_store, 1)
+    ctx = _ctx(fresh_store, [EN])
+    ctx.bot_data["settings_store"] = SimpleNamespace()
+    assert "look for" not in _text(await _open(ctx))
+    del ctx.bot_data["settings_store"]
+    assert "look for" not in _text(await _open(ctx))
 
 
 async def test_tapping_a_language_adds_it_and_tapping_again_removes_it(fresh_store):

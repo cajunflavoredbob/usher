@@ -650,9 +650,7 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
         # subtitle language (the auto path refuses that too); a Reporter asks
         # the Admin (not while the bot is already trying a different release).
         is_admin = fix.user_id == ctx.bot_data.get("admin_id")
-        if is_admin and _is_subtitles_language_only(fix, repeat):
-            pass
-        else:
+        if not (is_admin and _is_subtitles_language_only(fix, repeat)):
             if is_admin:
                 lines.append("")
                 lines.append("⚠️ 🚫 Mark Failed deletes the current file from "

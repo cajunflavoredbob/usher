@@ -293,3 +293,4 @@ async def test_the_auto_fix_page_lede_matches_what_each_ticket_type_gets(client)
     assert "On a Video or Audio Ticket, Radarr or Sonarr deletes the file" in body
     assert "an Audio Ticket also blocklists the release it can identify" in body
     assert "a Subtitles Ticket for one episode or a movie gets a subtitle fix that leaves the video alone" in body
+    assert "A Subtitles Ticket without Bazarr still gets the delete-and-search" in body
