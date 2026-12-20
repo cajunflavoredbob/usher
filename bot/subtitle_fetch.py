@@ -35,6 +35,8 @@ a new file id starts the count again. A row names
 what was asked of Bazarr for a file, not who wanted it, so an Unlink leaves no
 user data in it.
 
+A search Bazarr refuses with a 4xx other than 401 or 403 is recorded like
+any other attempt, so it backs off and counts toward the cap.
 Every call in a pass has a time limit, and the whole pass has one. Bazarr not
 answering (a timeout, a connection or server error, a rejected key) ends the
 pass with one warning; the next pass starts normally. A failure reading one
@@ -235,6 +237,13 @@ class _Pass:
                         kind, item_id, lang, file_id, int(self.now))
                     self.result.searches += 1
                 raise
+            except APIError as exc:
+                # A 4xx (401 and 403 became _BazarrDown above) is a refusal
+                # of this search: record it like any other attempt.
+                if exc.status_code is None or not 400 <= exc.status_code < 500:
+                    raise
+                logger.warning("Subtitle fetch: Bazarr refused a search "
+                               "(HTTP %d)", exc.status_code)
             await self.store.record_subtitle_attempt(
                 kind, item_id, lang, file_id, int(self.now))
             self.result.searches += 1

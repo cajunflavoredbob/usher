@@ -582,7 +582,6 @@ async def test_the_job_is_scheduled_only_while_bazarr_is_set_up(
 
 
 async def test_a_failed_episode_search_skips_that_episode_only(rig):
-    from http_util import PermanentAPIError
     await rig.user(ALICE, 1, "fr")
     await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
     rig.bazarr.episodes = {101: [], 102: [], 103: []}
@@ -590,7 +589,7 @@ async def test_a_failed_episode_search_skips_that_episode_only(rig):
 
     async def start(series_id, episode_id, language, profile_id=None):
         if episode_id == 103:
-            raise PermanentAPIError("gone", status_code=404, service="Bazarr")
+            raise RuntimeError("gone")
         await real(series_id, episode_id, language, profile_id)
     rig.bazarr.start_episode_search = start
     result = await rig.run()
@@ -598,6 +597,25 @@ async def test_a_failed_episode_search_skips_that_episode_only(rig):
                                    ("episode", 101, "fr")]
     assert result.failed_titles == 1
     assert result.bazarr_down is False
+
+
+@pytest.mark.parametrize("status", [400, 404, 409, 422])
+async def test_a_4xx_refusal_of_a_search_counts_as_tried_and_backs_off(
+        rig, status):
+    from http_util import PermanentAPIError
+    await rig.user(ALICE, 1, "fr")
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+    rig.file_ids = {101: 1}
+
+    async def refuse(series_id, episode_id, language, profile_id=None):
+        raise PermanentAPIError("no", service="Bazarr", status_code=status)
+    rig.bazarr.start_episode_search = refuse
+    result = await rig.run()
+    assert result.bazarr_down is False
+    assert result.failed_titles == 0
+    assert result.searches == 1
+    attempts = await rig.store.get_subtitle_attempts("episode", [101])
+    assert attempts[(101, "fr")][1] == 1
 
 
 @pytest.mark.parametrize("status", [503, 408])

@@ -409,6 +409,22 @@ async def test_an_episode_is_found_by_its_season_and_number():
     assert target == EPISODE_TARGET
 
 
+async def test_an_episode_of_another_season_is_not_matched_on_its_number():
+    bd = _bd(FakeBazarr())
+    bd["sonarr"].get_episodes.return_value = [
+        SonarrEpisode(71, 2, 2, "e", True, 9)]
+    with pytest.raises(sfx.SubtitleFixError):
+        await sfx.resolve_target(bd, SHOW, 1, 2)
+
+
+async def test_season_0_with_an_episode_number_finds_the_specials_episode():
+    bd = _bd(FakeBazarr())
+    bd["sonarr"].get_episodes.return_value = [
+        SonarrEpisode(72, 0, 2, "sp", True, 9)]
+    target = await sfx.resolve_target(bd, SHOW, 0, 2)
+    assert target == sfx.SubtitleTarget("episode", 72, 7)
+
+
 async def test_a_sonarr_failure_while_targeting_becomes_a_message_not_a_crash():
     bd = _bd(FakeBazarr())
     bd["sonarr"].get_series_by_tvdb.side_effect = TransientAPIError(

@@ -221,7 +221,8 @@ async def resolve_target(bot_data: dict, media: dict, season: Optional[int],
         if series is None:
             raise SubtitleFixError("This show isn't in the library.")
         episodes = await _other(sonarr.get_episodes(series.id, season))
-        match = next((e for e in episodes if e.episode == episode), None)
+        match = next((e for e in episodes
+                       if e.season == season and e.episode == episode), None)
         if match is None or not match.has_file:
             raise SubtitleFixError(
                 "There's no file for this episode to add subtitles to.")

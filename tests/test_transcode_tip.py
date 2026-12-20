@@ -160,6 +160,28 @@ async def test_an_episode_ticket_uses_that_episodes_play():
     assert tau.get_stream_data.call_args.args[0] == 2
 
 
+_SPECIALS_ROWS = [
+    {"row_id": 1, "parent_media_index": 2, "media_index": 3},
+    {"row_id": 2, "parent_media_index": 0, "media_index": 3}]
+
+
+async def test_a_specials_episode_ticket_uses_only_a_play_of_season_0():
+    tau = _tau(rows=_SPECIALS_ROWS)
+    ctx = _ctx(tau=tau, media=SHOW)
+    await transcode_tip(ctx.bot_data, plex_username="user1plex", media=SHOW,
+                        season=0, episode=3)
+    assert tau.get_stream_data.call_args.args[0] == 2
+
+
+async def test_a_specials_episode_with_no_special_play_gives_no_row():
+    rows = [{"row_id": 1, "parent_media_index": 2, "media_index": 3}]
+    assert playback._pick_row(rows, "tv", 0, 3) is None
+
+
+async def test_season_0_with_no_episode_still_means_the_whole_show():
+    assert playback._pick_row(_SPECIALS_ROWS, "tv", 0, None)["row_id"] == 1
+
+
 @pytest.mark.parametrize("case", [
     "no tautulli", "no username", "no rating key", "unmapped reporter",
     "no play found", "tautulli error", "rating key lookup error"])
