@@ -1742,30 +1742,6 @@ async def test_the_replace_and_sync_messages_never_name_a_service(
             assert name not in text
 
 
-async def test_a_row_made_before_the_fix_kind_column_reads_as_a_search(
-        tmp_db_path, fresh_token_crypto):
-    with sqlite3.connect(tmp_db_path) as c:
-        c.execute("""CREATE TABLE pending_subtitle_searches (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL,
-            user_id INTEGER NOT NULL, item_kind TEXT NOT NULL,
-            item_id INTEGER NOT NULL, language TEXT NOT NULL,
-            language_name TEXT NOT NULL DEFAULT '',
-            baseline INTEGER NOT NULL DEFAULT 0,
-            label TEXT NOT NULL DEFAULT '', ticket_id INTEGER NOT NULL,
-            ticket_url TEXT NOT NULL DEFAULT '',
-            started_at TEXT NOT NULL DEFAULT (datetime('now')),
-            timeout_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
-            event_id INTEGER, message_id INTEGER,
-            reply_markup TEXT NOT NULL DEFAULT '',
-            file_marker TEXT NOT NULL DEFAULT '')""")
-        c.execute("INSERT INTO pending_subtitle_searches (chat_id, user_id, "
-                  "item_kind, item_id, language, ticket_id, timeout_at) "
-                  "VALUES (1, 2, 'movie', 60, 'en', 88, datetime('now'))")
-    store = UserStore(tmp_db_path, crypto=fresh_token_crypto)
-    (row,) = await store.list_pending_subtitle_searches()
-    assert (row.fix_kind, row.baseline_marker) == ("subtitle search", "")
-
-
 # the report flow: wrong subtitles and out of sync
 
 async def _choose(ctx, choice, user=USER):
@@ -2483,3 +2459,8 @@ async def test_the_timeout_message_offers_no_leave_it_beside_add_a_comment(
            for b in dm.kwargs["reply_markup"].inline_keyboard[0]]
     assert row == [("💬 Add a comment", "resolve:88:no"),
                    ("🙅 No, leave it", "resolve:88:skip")]
+
+
+def test_the_choice_values_in_sent_buttons_keep_their_text():
+    assert (sfx.CHOICE_NONE, sfx.CHOICE_WRONG, sfx.CHOICE_SYNC) == (
+        "none", "wrong", "sync")

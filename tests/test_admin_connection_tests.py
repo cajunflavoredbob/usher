@@ -445,6 +445,23 @@ async def test_the_whole_warnings_step_has_a_backstop_past_the_per_read_wait(cli
     assert "Could not read all of Bazarr's details in time." in body["detail"]
 
 
+async def test_a_slow_user_store_read_costs_only_the_warnings_not_the_test(client, monkeypatch):
+    import asyncio
+    monkeypatch.setattr(webui, "PING_DEADLINE_S", 0.2)
+    monkeypatch.setattr(webui, "BAZARR_WARNINGS_DEADLINE_S", 0.1)
+    monkeypatch.setattr(webui, "BAZARR_WARNINGS_BACKSTOP_S", 0.1)
+
+    async def slow_store():
+        await asyncio.sleep(5)
+        return []
+
+    monkeypatch.setattr(webui, "_chosen_languages", slow_store)
+    monkeypatch.setattr(webui, "BazarrClient", lambda *a, **k: _FakeBazarr())
+    body = await _body(await _post(client, "bazarr", BAZARR_FIELDS))
+    assert body["ok"] is True
+    assert "Could not read all of Bazarr's details in time." in body["detail"]
+
+
 @pytest.mark.parametrize("which,cls", [
     ("radarr", "RadarrClient"), ("sonarr", "SonarrClient"),
     ("bazarr", "BazarrClient")])

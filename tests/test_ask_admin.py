@@ -10,7 +10,7 @@ import pytest
 
 from bot import autofix_poll
 from bot.ask_admin import ALREADY_SENT, ask_admin
-from bot.autofix_poll import _notify_complete
+from bot.autofix_poll import Repeat, _notify_complete
 from bot.resolve_flow import _resume_resolve_comment, resolve_comment
 from bot.tickets import apply_fix
 from fix_result import FixResult, ReleaseFingerprint as FP
@@ -87,7 +87,7 @@ async def test_a_tap_from_a_message_without_the_button_does_nothing(ctx):
 async def test_repeat_dm_to_a_reporter_carries_ask_the_admin():
     ctx = make_ctx(admin_id=ADMIN)
     ctx.bot.send_message = AsyncMock(return_value=make_message(message_id=1))
-    await _notify_complete(ctx, _fix(), repeat=FP(release_name="A"))
+    await _notify_complete(ctx, _fix(), repeat=Repeat(release=FP(release_name="A")))
     markup = ctx.bot.send_message.call_args.kwargs["reply_markup"]
     assert _callbacks(markup)[-1] == "askadm:7"
     assert "tkfm:7" not in _callbacks(markup)
@@ -96,7 +96,7 @@ async def test_repeat_dm_to_a_reporter_carries_ask_the_admin():
 async def test_the_admins_own_repeat_dm_carries_mark_failed_instead():
     ctx = make_ctx(admin_id=ADMIN)
     ctx.bot.send_message = AsyncMock(return_value=make_message(message_id=1))
-    await _notify_complete(ctx, _fix(user_id=ADMIN), repeat=FP(release_name="A"))
+    await _notify_complete(ctx, _fix(user_id=ADMIN), repeat=Repeat(release=FP(release_name="A")))
     callbacks = _callbacks(ctx.bot.send_message.call_args.kwargs["reply_markup"])
     assert callbacks[-1] == "tkfm:7"
     assert "askadm:7" not in callbacks
@@ -229,10 +229,10 @@ async def test_relink_resume_comment_confirmation_carries_the_button():
 async def test_the_admins_repeat_dm_says_mark_failed_deletes_the_file():
     ctx = make_ctx(admin_id=ADMIN)
     ctx.bot.send_message = AsyncMock(return_value=make_message(message_id=1))
-    await _notify_complete(ctx, _fix(user_id=ADMIN), repeat=FP(release_name="A"))
+    await _notify_complete(ctx, _fix(user_id=ADMIN), repeat=Repeat(release=FP(release_name="A")))
     assert "Mark Failed deletes the current file" in ctx.bot.send_message.call_args.kwargs["text"]
     ctx.bot.send_message = AsyncMock(return_value=make_message(message_id=1))
-    await _notify_complete(ctx, _fix(), repeat=FP(release_name="A"))
+    await _notify_complete(ctx, _fix(), repeat=Repeat(release=FP(release_name="A")))
     assert "deletes the current file" not in ctx.bot.send_message.call_args.kwargs["text"]
 
 

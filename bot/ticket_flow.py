@@ -1159,8 +1159,9 @@ async def _offer_subtitle_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         return InlineKeyboardButton(
             text, callback_data=f"{TICKET_SUBFIX_OFFER}:{version}:{choice}")
 
-    rows = [[btn("🔎 No subtitles", "none")],
-            [btn("Wrong subtitles", "wrong"), btn("Out of sync", "sync")],
+    rows = [[btn("🔎 No subtitles", CHOICE_NONE)],
+            [btn("Wrong subtitles", CHOICE_WRONG),
+             btn("Out of sync", CHOICE_SYNC)],
             [btn("📨 Report to Admin", "no")]]
     warning = f"{_retry_warning(recent)}\n\n" if recent else ""
     sent = await update.effective_message.reply_text(

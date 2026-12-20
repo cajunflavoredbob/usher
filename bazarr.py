@@ -5,7 +5,7 @@ title's subtitles (a one-language search, a blacklist, a delete and a sync).
 Bazarr takes its key in the `X-API-KEY` header and answers under `/api`. Its
 list endpoints wrap rows as `{"data": [...]}`; the languages and language
 profiles lists are bare arrays. Every shape here was read from Bazarr's source
-(commit bfe4593), not from a live Bazarr; see docs/agents/DECISIONS.md.
+(commit bfe4593), not from a live Bazarr.
 
 The calls here that change anything in Bazarr: the search start
 (`start_episode_search`, `start_movie_search`), which queues a search inside
@@ -147,13 +147,11 @@ HISTORY_ACTION_SYNCED = 5
 @dataclass
 class TitleSubtitles:
     """What Bazarr holds for one episode or movie: `item_id` is the Sonarr
-    episode id or the Radarr movie id, `subtitles` are the subtitles it lists,
-    `missing` the subtitles it says the title's profile still lacks, and
-    `profile_id` the title's language profile (None for none; only movies
+    episode id or the Radarr movie id, `subtitles` are the subtitles it
+    lists, and `profile_id` the title's language profile (None for none; only movies
     carry it, episodes are None)."""
     item_id: int
     subtitles: list[SubtitleInfo] = field(default_factory=list)
-    missing: list[SubtitleInfo] = field(default_factory=list)
     profile_id: Optional[int] = None
 
 
@@ -621,7 +619,6 @@ def _subtitle_list(rows) -> list[SubtitleInfo]:
 def _title_subtitles(row: dict, item_id: int) -> TitleSubtitles:
     return TitleSubtitles(item_id=item_id,
                           subtitles=_subtitle_list(row.get("subtitles")),
-                          missing=_subtitle_list(row.get("missing_subtitles")),
                           profile_id=_profile_id(row))
 
 

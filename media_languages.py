@@ -6,7 +6,7 @@ Both apps send the media info as strings joined with a slash: `audioLanguages`
 three-letter code or a language name, so every token goes through `normalise`,
 which gives the two-letter code for a language it knows and the lowercase
 token itself for one it does not. The shapes are from the apps' API
-documentation, not from a live response (see the decision log).
+documentation, not from a live response.
 
 Pure code: no network, no bot imports."""
 from __future__ import annotations

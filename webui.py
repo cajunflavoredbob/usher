@@ -4101,10 +4101,14 @@ async def _ping_once(key: str, url: str, secret: str) -> tuple[bool, str]:
         if key == "bazarr":
             # Reached and the key works: what Bazarr is missing is a warning,
             # never a FAIL.
+            async def read_warnings():
+                return await bazarr_warnings(
+                    client, await _chosen_languages(),
+                    BAZARR_WARNINGS_DEADLINE_S)
+
             try:
                 warnings = await asyncio.wait_for(
-                    bazarr_warnings(client, await _chosen_languages(),
-                                    BAZARR_WARNINGS_DEADLINE_S),
+                    read_warnings(),
                     BAZARR_WARNINGS_DEADLINE_S + BAZARR_WARNINGS_BACKSTOP_S)
             except asyncio.TimeoutError:
                 warnings = ["Could not read all of Bazarr's details in time."]

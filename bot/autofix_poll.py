@@ -264,12 +264,6 @@ class Repeat:
     language: str = ""
 
 
-def _repeat_of(repeat) -> Repeat:
-    """A Repeat for either a Repeat or a bare ReleaseFingerprint (a
-    same-release repeat)."""
-    return repeat if isinstance(repeat, Repeat) else Repeat(release=repeat)
-
-
 def _combine(release: Optional[ReleaseFingerprint],
              language: str) -> Optional[Repeat]:
     """The Repeat for a same-release finding and a language finding; None
@@ -315,11 +309,11 @@ async def _record_repeat(store: UserStore, fix, *, refund: bool) -> bool:
     return refund
 
 
-def _is_subtitles_language_only(fix, repeat) -> bool:
+def _is_subtitles_language_only(fix, repeat: Repeat) -> bool:
     """True for a Repeat that is only a missing Subtitles language (no
     same-release finding): that one never blocklists."""
     return (fix.issue_type == ISSUE_TYPE_SUBTITLES
-            and _repeat_of(repeat).release is None)
+            and repeat.release is None)
 
 
 async def _blocklist_on_repeat(ctx, store: UserStore, fix,
@@ -447,33 +441,30 @@ def _limit_enforced(ctx) -> bool:
     return not getattr(cfg, "daily_autofix_unlimited", False)
 
 
-def _repeat_sentence(repeat) -> str:
-    """The repeat line for a Repeat (or a bare fingerprint), already escaped
-    for HTML, worded as a hint:
+def _repeat_sentence(repeat: Repeat) -> str:
+    """The repeat line for a Repeat, already escaped for HTML, worded as a hint:
     for a same-release repeat it names the group and quality when known; for a
     language repeat it names what the new file looks like it still lacks."""
-    r = _repeat_of(repeat)
-    if r.release is None:
-        return (f"Replacement looks like it still has {html.escape(r.language)}, "
+    if repeat.release is None:
+        return (f"Replacement looks like it still has {html.escape(repeat.language)}, "
                 "so it may not have fixed the problem.")
-    known = [x for x in (r.release.group, r.release.quality) if x]
+    known = [x for x in (repeat.release.group, repeat.release.quality) if x]
     named = f" ({html.escape(', '.join(known))})" if known else ""
     sentence = (f"Replacement looks like the same release{named} "
                 "and probably didn't fix the problem.")
-    if r.language:
-        sentence += f" It also looks like it still has {html.escape(r.language)}."
+    if repeat.language:
+        sentence += f" It also looks like it still has {html.escape(repeat.language)}."
     return sentence
 
 
-def _admin_what(repeat) -> str:
+def _admin_what(repeat: Repeat) -> str:
     """What a Reporter's repeat brought back, for the Admin's DMs, already
     escaped for HTML (like `_repeat_sentence`)."""
-    r = _repeat_of(repeat)
-    if r.release is None:
-        return html.escape(f"a file that looks like it still has {r.language}")
-    what = f"the same release: {release_description(r.release)}"
-    if r.language:
-        what += f", and it looks like it still has {r.language}"
+    if repeat.release is None:
+        return html.escape(f"a file that looks like it still has {repeat.language}")
+    what = f"the same release: {release_description(repeat.release)}"
+    if repeat.language:
+        what += f", and it looks like it still has {repeat.language}"
     return html.escape(what)
 
 

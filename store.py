@@ -836,9 +836,9 @@ class UserStore:
             )
             # A subtitle search started for a Ticket (a Subtitle fix): one
             # row each, polled until the language appears or timeout_at.
-            # status is 'pending', then 'complete' or 'timeout'. event_id is
-            # the autofix_events row it logged (its outcome and refund are
-            # written there). Rows are Fix history like pending_autofixes:
+            # status is 'pending', then 'complete', 'timeout' or 'failed'.
+            # event_id is the autofix_events row it logged (its outcome and
+            # refund are written there). Rows are Fix history like pending_autofixes:
             # an Unlink leaves them, the prune deletes finished ones.
             c.execute(
                 """
@@ -950,13 +950,6 @@ class UserStore:
             # The Request Progress card a Stuck download belongs to (0 when
             # it belongs to a Fix row, or in a table made before this column).
             ("card_id", "ALTER TABLE stuck_downloads ADD COLUMN card_id INTEGER NOT NULL DEFAULT 0"),
-        ],
-        "pending_subtitle_searches": [
-            # "name|size" of the video's file when the search started.
-            ("file_marker", "ALTER TABLE pending_subtitle_searches ADD COLUMN file_marker TEXT NOT NULL DEFAULT ''"),
-            # Which Subtitle fix the row is, and what a replace compares.
-            ("fix_kind", "ALTER TABLE pending_subtitle_searches ADD COLUMN fix_kind TEXT NOT NULL DEFAULT 'subtitle search'"),
-            ("baseline_marker", "ALTER TABLE pending_subtitle_searches ADD COLUMN baseline_marker TEXT NOT NULL DEFAULT ''"),
         ],
         "request_watches": [
             # JSON list of the requested season numbers (TV cards); NULL
@@ -2326,11 +2319,10 @@ class UserStore:
 
     async def record_subtitle_attempt(self, kind: str, item_id: int,
                                       language: str, file_id: int,
-                                      now: int) -> int:
-        """Count one search started for this file and language, and return
-        the tries so far. A different file id than the row holds starts the
-        count again at 1."""
-        def _do() -> int:
+                                      now: int) -> None:
+        """Count one search started for this file and language. A different
+        file id than the row holds starts the count again at 1."""
+        def _do() -> None:
             with self._conn() as c:
                 c.execute(
                     "INSERT INTO subtitle_attempts "
@@ -2342,11 +2334,7 @@ class UserStore:
                     "file_id = excluded.file_id, "
                     "last_tried = excluded.last_tried",
                     (kind, item_id, language, file_id, now))
-                return c.execute(
-                    "SELECT tries FROM subtitle_attempts WHERE kind = ? "
-                    "AND item_id = ? AND language = ?",
-                    (kind, item_id, language)).fetchone()[0]
-        return await self._run(_do)
+        await self._run(_do)
 
     async def clear_subtitle_attempts(self, kind: str, item_id: int,
                                       languages: list[str]) -> None:
@@ -2359,6 +2347,21 @@ class UserStore:
                     "AND item_id = ? AND language = ?",
                     [(kind, item_id, lang) for lang in languages])
         await self._run(_do)
+
+    async def prune_subtitle_attempts(self, keep: dict[str, set[int]]) -> int:
+        """Delete every attempt row whose (kind, item_id) is not in `keep`
+        ({kind: item ids}); returns how many rows went."""
+        def _do() -> int:
+            with self._conn() as c:
+                gone = [(k, i) for k, i in c.execute(
+                    "SELECT DISTINCT kind, item_id FROM subtitle_attempts"
+                ).fetchall() if i not in keep.get(k, ())]
+                if not gone:
+                    return 0
+                return c.executemany(
+                    "DELETE FROM subtitle_attempts WHERE kind = ? "
+                    "AND item_id = ?", gone).rowcount
+        return await self._run(_do)
 
     async def list_recent_new_content(self, limit: int) -> list[tuple]:
         """The newest new-content rows, newest first:

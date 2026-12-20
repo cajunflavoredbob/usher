@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Bazarr Test no longer fails on a slow user store read**: the read of the languages Users chose, used for the Test's warnings, ran before the warnings' time limit started, so a slow read could fail the whole Test. It now counts against the warnings alone: the Test passes with a note that not all of Bazarr's details were read in time.
+- **Subtitle fetch forgets titles nobody tracks any more**: its record of searches (including "gave up on this file") was never pruned. After a pass that read every tracked title in full, the records of files no tracked title has any more are deleted. A pass that could not read a User's titles or a title's files, failed on a title, or ended early prunes nothing, so a title still tracked never starts its searches over.
 - **Subtitle fetch backs off when Bazarr refuses a search**: a search answered with a 4xx other than 401, 403, 408 or 429 was never recorded, so a title Bazarr always refused was searched again in full every 6 hours. It is now recorded like any other attempt: it waits 1, 3 and 7 days and counts toward "Searches per pass". A rejected key still ends the pass.
 - **Specials Tickets use the Specials play for the transcode tip**: a Ticket on a Specials episode (season 0 with an episode number) read the newest play of that episode number in any season. Only a play of season 0 counts now. Season 0 with no episode still means the whole show.
 - **Subtitle fix checks the season of the episode it matches**: the episode was matched on its number alone; it now also needs the Ticket's season, as the Sonarr Fixes do.

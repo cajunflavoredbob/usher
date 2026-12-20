@@ -1,5 +1,5 @@
 """The Account Hub's "Subtitles" card: a Linked user chooses the languages
-Usher is to fetch subtitles in (the fetch itself lands in ticket #98).
+Usher is to fetch subtitles in (the fetch itself is bot/subtitle_fetch.py).
 
 The languages offered are the ones enabled in the subtitle service (read on
 each tap, never cached). When that read fails the card says so and lists only
@@ -32,6 +32,8 @@ SUBTITLE_PAGE_SIZE = 8
 # Most languages one User can hold: keeps the first page, which holds every
 # pick, inside Telegram's limit on buttons per message.
 MAX_SUBTITLE_LANGUAGES = 20
+# The longest language name a button shows before it is cut.
+SUBTITLE_LABEL_MAX = 30
 
 _CODE = re.compile(SUBTITLE_CODE_PATTERN)
 
@@ -84,7 +86,8 @@ def _pages(picks: list[str], enabled: Optional[list[tuple[str, str]]]
 
 
 def _label(name: str, chosen: bool, offered: bool) -> str:
-    text = name if len(name) <= 30 else name[:29] + "…"
+    text = (name if len(name) <= SUBTITLE_LABEL_MAX
+            else name[:SUBTITLE_LABEL_MAX - 1] + "…")
     if chosen:
         text = f"✅ {text}" + ("" if offered else " (not offered now)")
     return text

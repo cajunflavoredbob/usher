@@ -751,3 +751,77 @@ async def test_the_job_with_the_fetch_switch_off_starts_no_search(
     rig.bazarr.movies = {MOVIE_ID: (1, [sub("en", path="/m.en.srt")])}
     await sf.subtitle_fetch_job(SimpleNamespace(application=rig.app))
     assert rig.bazarr.searches == []
+
+
+async def test_a_row_of_an_item_no_title_tracks_any_more_is_pruned_after_a_full_pass(rig):
+    await rig.user(ALICE, 1, "fr")
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+    rig.file_ids = {101: 1}
+    rig.bazarr.episodes = {101: []}
+    await rig.store.record_subtitle_attempt("episode", 999, "fr", 5, NOW)
+    await rig.store.record_subtitle_attempt("movie", 998, "fr", 5, NOW)
+    await rig.run()
+    assert await rig.store.get_subtitle_attempts("episode", [999]) == {}
+    assert await rig.store.get_subtitle_attempts("movie", [998]) == {}
+
+
+async def test_a_gave_up_row_of_a_tracked_title_survives_the_prune(rig):
+    await rig.user(ALICE, 1, "fr")
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+    await rig.store.add_subscription(ALICE, "movie", MOVIE_TMDB, "M")
+    rig.bazarr.movies = {MOVIE_ID: (1, [])}
+    rig.file_ids = {101: 1}
+    rig.bazarr.episodes = {101: []}
+    old = NOW - 400 * DAY
+    for _ in range(4):
+        await rig.store.record_subtitle_attempt("episode", 101, "fr", 1, old)
+        await rig.store.record_subtitle_attempt("movie", MOVIE_ID, "fr", 900,
+                                                old)
+    await rig.run()
+    assert rig.bazarr.searches == []
+    assert (await rig.store.get_subtitle_attempts(
+        "episode", [101]))[(101, "fr")] == (1, 4, old)
+    assert (await rig.store.get_subtitle_attempts(
+        "movie", [MOVIE_ID]))[(MOVIE_ID, "fr")] == (900, 4, old)
+
+
+async def test_nothing_is_pruned_when_a_tracked_title_could_not_be_listed(rig):
+    await rig.user(ALICE, 1, "fr")
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+    rig.bazarr.series = {SERIES_ID: None}  # no profile: episodes not listed
+    await rig.store.record_subtitle_attempt("episode", 101, "fr", 1, NOW)
+    await rig.run()
+    assert (101, "fr") in await rig.store.get_subtitle_attempts(
+        "episode", [101])
+
+
+async def test_nothing_is_pruned_when_a_users_titles_could_not_be_read(rig):
+    await rig.user(ALICE, 1, "fr")
+    rig.seerr.list_requests = AsyncMock(side_effect=RuntimeError("down"))
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+    await rig.store.record_subtitle_attempt("episode", 999, "fr", 5, NOW)
+    await rig.run()
+    assert (999, "fr") in await rig.store.get_subtitle_attempts(
+        "episode", [999])
+
+
+async def test_nothing_is_pruned_when_the_pass_ends_early(rig):
+    await rig.user(ALICE, 1, "fr")
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+    rig.settings.bazarr_searches_per_pass = 1
+    await rig.store.record_subtitle_attempt("episode", 999, "fr", 5, NOW)
+    result = await rig.run()
+    assert result.capped
+    assert (999, "fr") in await rig.store.get_subtitle_attempts(
+        "episode", [999])
+
+
+async def test_nothing_is_pruned_when_a_title_failed(rig):
+    await rig.user(ALICE, 1, "fr")
+    await rig.store.add_subscription(ALICE, "movie", MOVIE_TMDB, "M")
+    rig.radarr.get_movie_by_tmdb = AsyncMock(side_effect=RuntimeError("x"))
+    await rig.store.record_subtitle_attempt("movie", MOVIE_ID, "fr", 900, NOW)
+    result = await rig.run()
+    assert result.failed_titles == 1
+    assert (MOVIE_ID, "fr") in await rig.store.get_subtitle_attempts(
+        "movie", [MOVIE_ID])

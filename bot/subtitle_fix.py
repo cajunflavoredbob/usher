@@ -121,7 +121,7 @@ from bot.shared import record_btn
 # The Subtitle fetch's time-limited call helpers and the "service did not
 # answer" signal are reused so both jobs treat an outage the same way.
 from bot.subtitle_fetch import CALL_DEADLINE_S, _BazarrDown, _bz, _other
-from bot.subtitles import _enabled_languages
+from bot.subtitles import SUBTITLE_LABEL_MAX, _enabled_languages
 
 logger = logging.getLogger("usher")
 
@@ -418,14 +418,11 @@ def sync_marker(path: Optional[str]) -> str:
 
 
 def _read_marker(marker: str) -> dict:
-    """The JSON object a marker holds; {} for none or an unreadable one. A
-    marker written before the flag was kept is a bare list of ids."""
+    """The JSON object a marker holds; {} for none or an unreadable one."""
     try:
         data = json.loads(marker) if marker else {}
     except (ValueError, TypeError):
         return {}
-    if isinstance(data, list):
-        return {"hi": False, "ids": data}
     return data if isinstance(data, dict) else {}
 
 
@@ -685,10 +682,9 @@ def _choice_of(search) -> str:
 
 # What the report flow and the Admin's Fix menu share
 
-# The most languages a picker lists (two buttons a row), the longest language
-# name a button shows before it is cut, and the codes a button can carry.
+# The most languages a picker lists (two buttons a row), and the codes a
+# button can carry (the longest name a button shows is SUBTITLE_LABEL_MAX).
 SUBTITLE_PICKER_MAX = 30
-SUBTITLE_LABEL_MAX = 30
 _SUBTITLE_CODE = re.compile(SUBTITLE_CODE_PATTERN)
 # The picker's question, by what was chosen.
 PICKER_QUESTION = {CHOICE_NONE: "Which language is missing?",

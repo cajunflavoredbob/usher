@@ -175,6 +175,10 @@ class _Pass:
         self._bot_data = bd
         self.result = PassResult()
         self._profiles: Optional[dict[int, set[str]]] = None
+        # Item ids this pass found in the library, per kind, and how many
+        # tracked titles it could not list the items of.
+        self.seen: dict[str, set[int]] = {"movie": set(), "episode": set()}
+        self.unlisted = 0
 
     def clients_swapped(self) -> bool:
         """True when bot_data no longer holds the clients this pass holds."""
@@ -271,10 +275,12 @@ class _Pass:
 
     async def movie(self, tmdb_id: int, wanted: set[str]) -> None:
         if self.radarr is None:
+            self.unlisted += 1
             return
         movie = await _other(self.radarr.get_movie_by_tmdb(tmdb_id))
         if movie is None or not movie.has_file:
             return
+        self.seen["movie"].add(movie.id)
         rows = await _bz(self.bazarr.get_movie_subtitles([movie.id]))
         if not rows:
             self.result.unknown_to_bazarr += 1
@@ -297,11 +303,13 @@ class _Pass:
     async def show(self, tmdb_id: int, wanted: set[str], tvdb_hint: int,
                    new_numbers: set) -> None:
         if self.sonarr is None:
+            self.unlisted += 1
             return
         tvdb = tvdb_hint
         if not tvdb and self.seerr is not None:
             tvdb = (await _other(self.seerr.get_tv_seasons(tmdb_id)))[1]
         if not tvdb:
+            self.unlisted += 1
             return
         series = await _other(self.sonarr.get_series_by_tvdb(tvdb))
         if series is None:
@@ -309,16 +317,20 @@ class _Pass:
         known, profile_id = await _bz(self.bazarr.get_series_profile(series.id))
         if not known:
             self.result.unknown_to_bazarr += 1
+            self.unlisted += 1
             return
         if profile_id is None:
             self.result.no_profile += 1
+            self.unlisted += 1
             return
         profile_langs = await self.profile_languages(profile_id)
         if profile_langs is None:
             self.result.no_profile += 1
+            self.unlisted += 1
             return
         episodes = [e for e in await _other(
             self.sonarr.get_series_episodes(series.id)) if e.has_file]
+        self.seen["episode"].update(e.id for e in episodes)
         if not any(w.lower() not in profile_langs for w in wanted):
             # Nothing to search; only stale attempt rows are cleaned up.
             ids = [e.id for e in episodes]
@@ -390,11 +402,13 @@ async def _user_requests(seerr, seerr_id: int) -> list:
 
 
 async def _tracked(store, seerr, by_user: dict[int, list[str]]):
-    """({(media_type, tmdb_id): wanted languages}, {tmdb_id: tvdb_id}) with
-    media_type "movie" or "tv". A source that fails for one user is logged
-    and skipped; the rest still count."""
+    """({(media_type, tmdb_id): wanted languages}, {tmdb_id: tvdb_id},
+    complete) with media_type "movie" or "tv". A source that fails for one
+    user is logged and skipped, and `complete` is then False; the rest still
+    count."""
     tracked: dict[tuple[str, int], set[str]] = {}
     tvdb: dict[int, int] = {}
+    complete = True
     seerr_ids = {t: s for t, s, _ in await store.list_linked_users()}
 
     def add(media_type: str, tmdb_id, langs) -> None:
@@ -412,6 +426,7 @@ async def _tracked(store, seerr, by_user: dict[int, list[str]]):
                     await store.list_subscriptions(telegram_id):
                 add(media_type, tmdb_id, langs)
         except Exception:
+            complete = False
             logger.warning("Subtitle fetch: could not read follows or "
                            "subscriptions (telegram_id=%d)", telegram_id,
                            exc_info=True)
@@ -422,9 +437,22 @@ async def _tracked(store, seerr, by_user: dict[int, list[str]]):
             for req in await _user_requests(seerr, seerr_id):
                 add(req.media_type, req.tmdb_id, langs)
         except Exception:
+            complete = False
             logger.warning("Subtitle fetch: could not read Requests "
                            "(telegram_id=%d)", telegram_id, exc_info=True)
-    return tracked, tvdb
+    return tracked, tvdb, complete
+
+
+async def _prune_attempts(store, seen: dict[str, set[int]]) -> None:
+    """Delete the attempt rows of items this pass did not find under a
+    tracked title. Only called after a pass that listed every tracked title
+    in full, so a row that records giving up on a file is never dropped for a
+    title that is still tracked."""
+    try:
+        await store.prune_subtitle_attempts(seen)
+    except Exception:
+        logger.warning("Subtitle fetch: could not prune old attempts",
+                       exc_info=True)
 
 
 async def run_subtitle_fetch(app, now: Optional[float] = None) -> PassResult:
@@ -447,7 +475,8 @@ async def run_subtitle_fetch(app, now: Optional[float] = None) -> PassResult:
     run.result = result
     try:
         async with asyncio.timeout(PASS_DEADLINE_S):
-            tracked, tvdb = await _tracked(store, run.seerr, by_user)
+            tracked, tvdb, complete = await _tracked(
+                store, run.seerr, by_user)
             recent = await store.list_recent_new_content(NEW_CONTENT_READ)
             rank: dict[tuple[str, int], int] = {}
             new_numbers: dict[int, set] = {}
@@ -488,6 +517,9 @@ async def run_subtitle_fetch(app, now: Optional[float] = None) -> PassResult:
                                        "failed; ending this pass",
                                        consecutive_failures)
                         break
+            if (complete and not run.unlisted
+                    and not result.failed_titles):
+                await _prune_attempts(store, run.seen)
     except _BazarrDown:
         result.bazarr_down = True
         logger.warning("Subtitle fetch: Bazarr did not answer; ending this "

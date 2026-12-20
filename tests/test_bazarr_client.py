@@ -422,7 +422,7 @@ def _episode_row(eid, **over):
     return row
 
 
-async def test_episode_subtitles_are_read_with_language_flags_path_and_missing():
+async def test_episode_subtitles_are_read_with_language_flags_and_path():
     seen = []
     client = _client({"/api/episodes": {"data": [_episode_row(11)]}}, seen)
     rows = await client.get_episode_subtitles([11, 12])
@@ -433,7 +433,6 @@ async def test_episode_subtitles_are_read_with_language_flags_path_and_missing()
         ("en", False, False, "/tv/a.en.srt"),
         ("es", False, True, None),
         ("fr", True, False, "/tv/a.fr.forced.srt")]
-    assert [m.code2 for m in rows[0].missing] == ["de"]
     await client.close()
 
 

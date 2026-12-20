@@ -12,7 +12,7 @@ import pytest
 
 from bot.alarms import check_alarms, status_section
 from bot import stuck_downloads
-from bot.autofix_poll import _blocklist_on_repeat, _paint_progress
+from bot.autofix_poll import Repeat, _blocklist_on_repeat, _paint_progress
 from bot.stuck_downloads import (STUCK_CARD_LINE, check_stuck, detect_stuck,
                                  is_flagged, stuck_ping)
 from bot.tickets import apply_fix
@@ -527,7 +527,8 @@ async def test_a_blocklist_on_repeat_retry_row_is_watched(fresh_store):
     original = await _movie_fix(fresh_store)
     (orig,) = await fresh_store.list_pending_autofixes()
     assert await _blocklist_on_repeat(
-        ctx, fresh_store, orig, ReleaseFingerprint(release_name="A")) is True
+        ctx, fresh_store, orig,
+        Repeat(release=ReleaseFingerprint(release_name="A"))) is True
     (retry,) = [f for f in await fresh_store.list_pending_autofixes()
                 if f.id != original]
     assert retry.auto_blocklisted == 1

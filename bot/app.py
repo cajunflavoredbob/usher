@@ -39,7 +39,8 @@ from webui import attach_webui, set_token_rejected
 from _version import __version__ as USHER_VERSION
 
 from bot.autofix_poll import poll_pending_autofixes
-from bot.subtitle_fix import SUBTITLE_POLL_INTERVAL_S, poll_subtitle_searches
+from bot.subtitle_fix import (CHOICE_NONE, CHOICE_SYNC, CHOICE_WRONG,
+                              SUBTITLE_POLL_INTERVAL_S, poll_subtitle_searches)
 from bot.htmlcap import cap_html
 from bot.progress_card import poll_progress_cards
 from bot.callback_prefixes import (
@@ -688,7 +689,7 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
         pattern=fr"^({TK_FIX_SUB_SEARCH}|{TK_FIX_SUB_REPLACE}|{TK_FIX_SUB_SYNC}):\d+$"))
     app.add_handler(CallbackQueryHandler(
         tk_fix_subtitle_language,
-        pattern=fr"^{TK_FIX_SUB_LANG}:\d+:(none|wrong|sync):{SUBTITLE_CODE_PATTERN}$"))
+        pattern=fr"^{TK_FIX_SUB_LANG}:\d+:({CHOICE_NONE}|{CHOICE_WRONG}|{CHOICE_SYNC}):{SUBTITLE_CODE_PATTERN}$"))
     app.add_handler(CallbackQueryHandler(ask_admin, pattern=fr"^{ASK_ADMIN}:\d+$"))
     app.add_handler(CallbackQueryHandler(
         stuck_ping, pattern=fr"^{STUCK_PING}:[sr]:.+$"))
