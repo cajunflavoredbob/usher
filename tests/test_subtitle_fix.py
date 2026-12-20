@@ -2397,7 +2397,7 @@ async def test_a_failed_answer_does_not_stop_the_fix(fresh_store, path):
     ctx.bot_data["seerr"].create_issue.assert_awaited_once()
 
 
-# --- the Admin reads Admin wording (U12), built-in only languages (U11) ---
+# --- the Admin reads Admin wording, built-in only languages ---
 
 async def _run_fix_as(store, user_id):
     bz = FakeBazarr()

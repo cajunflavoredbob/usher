@@ -1,4 +1,4 @@
-"""The Trusted Proxies setting (#147): seeded from TRUSTED_PROXIES once, then
+"""The Trusted Proxies setting: seeded from TRUSTED_PROXIES once, then
 owned by the panel's Password page, applied at once without a restart."""
 from __future__ import annotations
 
