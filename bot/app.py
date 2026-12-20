@@ -101,6 +101,8 @@ from bot.callback_prefixes import (
     UNINV_GO,
     UNINV_KEEP,
     RQ_INFO_DISMISS,
+    TITLE_GO,
+    TITLE_GO_4K,
     RQ_LIST_CANCEL,
     RQ_ADMIN_APPROVE,
     RQ_ADMIN_DECLINE,
@@ -200,7 +202,8 @@ from bot.subscriptions import (cmd_subscriptions, subscription_add,
                                subscriptions_hub)
 from bot.request_flow import (_RQ_KEYS, _request_conversation,
                               remaining_seasons_ask, remaining_seasons_send,
-                              request_info_dismiss)
+                              request_info_dismiss,
+                              title_page_request_ended)
 from bot.requests_cmd import cmd_requests, requests_hub_mine, rq_list_cancel
 from bot.request_admin import rq_admin_action
 from bot.resolve_flow import _resolve_conversation
@@ -633,6 +636,10 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     # live even when no conversation is active.
     app.add_handler(CallbackQueryHandler(rq_list_cancel, pattern=fr"^{RQ_LIST_CANCEL}:\d+$"))
     app.add_handler(CallbackQueryHandler(request_info_dismiss, pattern=fr"^{RQ_INFO_DISMISS}$"))
+    # A search's title page Request the request conversation did not take
+    # (unmatched_callback would strip the page's other buttons).
+    app.add_handler(CallbackQueryHandler(
+        title_page_request_ended, pattern=fr"^({TITLE_GO}|{TITLE_GO_4K}):"))
     # "Request remaining seasons" on detail cards and availability notices,
     # and the Send on its confirm.
     app.add_handler(CallbackQueryHandler(remaining_seasons_ask,

@@ -1,4 +1,4 @@
-"""A confirm's double-tap guard is keyed on the draft's own identity (owner
+"""A Request's or confirm's double-tap guard is keyed on the draft's own identity (owner
 chat plus a per-draft id), not on the user's flow generation: a command in
 another chat bumps that between the two taps, and the second tap must still
 find the first one's submit running. Driven through the real Application like
@@ -11,10 +11,10 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from bot.callback_prefixes import (INV_DONE, INV_GO, INV_CANCEL, RQ_CANCEL,
-                                   RQ_GO, TICKET_AUTOFIX_OFFER)
+                                   TICKET_AUTOFIX_OFFER)
 from seerr import CreatedIssue
 from tests.test_flows_across_chats import (  # noqa: F401
-    DM_ID, GROUP_ID, USER_ID, _request_to_confirm, _requests, rig, rq_rig)
+    DM_ID, GROUP_ID, USER_ID, _go, _request_to_page, _requests, rig, rq_rig)
 
 
 def _slow(release: asyncio.Event, calls: list, result=None):
@@ -59,12 +59,12 @@ async def test_a_request_double_tap_with_a_group_command_between_files_once(rq_r
     rig = rq_rig
     release, calls = asyncio.Event(), []
     rig.seerr.create_request = _slow(release, calls, rig.seerr.create_request.return_value)
-    version = await _request_to_confirm(rig, DM_ID, "movie x")
+    version = await _request_to_page(rig, DM_ID, "movie x")
     menu = rig.last_menu(DM_ID)
-    first = asyncio.ensure_future(rig.tap(DM_ID, f"{RQ_GO}:{version}", menu))
+    first = asyncio.ensure_future(rig.tap(DM_ID, _go(version, "movie x"), menu))
     await _until(calls)
     await rig.say(GROUP_ID, "/weather")
-    await rig.tap(DM_ID, f"{RQ_GO}:{version}", menu)
+    await rig.tap(DM_ID, _go(version, "movie x"), menu)
     release.set()
     await first
     assert len(calls) == 1
@@ -101,13 +101,13 @@ async def test_a_newer_draft_in_the_group_is_not_blocked_by_the_dm_submit(rq_rig
     rig = rq_rig
     release, calls = asyncio.Event(), []
     rig.seerr.create_request = _slow(release, calls, rig.seerr.create_request.return_value)
-    dm_version = await _request_to_confirm(rig, DM_ID, "movie x")
+    dm_version = await _request_to_page(rig, DM_ID, "movie x")
     first = asyncio.ensure_future(
-        rig.tap(DM_ID, f"{RQ_GO}:{dm_version}", rig.last_menu(DM_ID)))
+        rig.tap(DM_ID, _go(dm_version, "movie x"), rig.last_menu(DM_ID)))
     await _until(calls)
-    group_version = await _request_to_confirm(rig, GROUP_ID, "alien")
+    group_version = await _request_to_page(rig, GROUP_ID, "alien")
     second = asyncio.ensure_future(
-        rig.tap(GROUP_ID, f"{RQ_GO}:{group_version}", rig.last_menu(GROUP_ID)))
+        rig.tap(GROUP_ID, _go(group_version, "alien"), rig.last_menu(GROUP_ID)))
     for _ in range(200):
         if len(calls) == 2:
             break
@@ -125,7 +125,7 @@ async def test_a_request_cancel_button_during_the_submit_says_already_sending(rq
     rig = rq_rig
     release, calls = asyncio.Event(), []
     rig.seerr.create_request = _slow(release, calls, rig.seerr.create_request.return_value)
-    version = await _request_to_confirm(rig, DM_ID, "movie x")
+    version = await _request_to_page(rig, DM_ID, "movie x")
     menu = rig.last_menu(DM_ID)
     answers = []
 
@@ -134,7 +134,7 @@ async def test_a_request_cancel_button_during_the_submit_says_already_sending(rq
         return True
     from telegram.ext import ExtBot
     from unittest.mock import patch
-    first = asyncio.ensure_future(rig.tap(DM_ID, f"{RQ_GO}:{version}", menu))
+    first = asyncio.ensure_future(rig.tap(DM_ID, _go(version, "movie x"), menu))
     await _until(calls)
     with patch.object(ExtBot, "answer_callback_query", answer):
         await rig.tap(DM_ID, f"{RQ_CANCEL}:{version}", menu)

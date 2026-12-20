@@ -64,7 +64,8 @@ RQ_GO: Final = "rqgo"                 # rqgo:<version> submit (standard)
 RQ_GO_4K: Final = "rqgo4k"            # rqgo4k:<version> submit as 4K
 RQ_PAGE: Final = "rqpg"               # rqpg:<version>:<screen> result paging
 RQ_INFO: Final = "rqi"                # rqi:<version>:<media_type>:<tmdb_id>
-                                      # detail card (poster + overview)
+                                      # picture button on lists drawn before
+                                      # the numbers opened the title page
 RQ_INFO_DISMISS: Final = "rqx"        # dismiss a detail card (global handler)
 RQ_CANCEL: Final = "rqcancel"         # rqcancel:<version> (bare via /cancel)
 RQ_FROM_TICKET: Final = "rqfi"        # rqfi:<media_type>:<tmdb_id> jump from
@@ -79,6 +80,11 @@ RQ_REMAINING_GO: Final = "rqrgo"      # rqrgo:<tmdb_id> its confirm's Send
 RQ_LIST_CANCEL: Final = "rqlc"        # rqlc:<request_id> cancel from /requests
 TITLE_REQUEST: Final = "tpr"          # tpr:<media_type>:<tmdb_id> a title page's
                                       # Request and Request in 4K
+TITLE_GO: Final = "tpgo"              # tpgo:<version>:<media_type>:<tmdb_id>
+                                      # Request on a page opened from a
+                                      # /request search
+TITLE_GO_4K: Final = "tpgo4k"         # tpgo4k:<version>:movie:<tmdb_id> its
+                                      # Request in 4K
 
 # Admin Request DM buttons (webhook DMs; see bot.request_admin)
 RQ_ADMIN_APPROVE: Final = "rqap"      # rqap:<request_id> Approve (pending DM)

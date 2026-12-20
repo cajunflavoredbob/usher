@@ -2,7 +2,9 @@
 title's state and the viewer's. `title_buttons` is the one place that decides
 them; `read_viewer` gathers the viewer's side. bot.media_card draws the page.
 
-- Not requested (no status, unknown or deleted): Request.
+- Not requested (no status, unknown or deleted): Request, and for a movie
+  Request in 4K when the viewer may request 4K and the 4K copy is not
+  pending, processing or available.
 - On its way (pending or processing): Subscribe. A movie the viewer
   holds a standard (not 4K) Request of, with Request updates to requesters
   on, gets no Subscribe.
@@ -14,7 +16,11 @@ them; `read_viewer` gathers the viewer's side. bot.media_card draws the page.
 
 A show on its way or here also gets Request remaining seasons when a season
 is left to request. Unsubscribe replaces Subscribe, in every state, while the
-viewer is subscribed."""
+viewer is subscribed.
+
+For someone (the Admin's Request for someone) the page keeps only its Request
+buttons: Request remaining seasons becomes Request, and there is no Subscribe,
+Unsubscribe or Watch now."""
 from __future__ import annotations
 
 import logging
@@ -81,14 +87,24 @@ class Viewer:
     told_on_arrival: bool = False
 
 
-def title_buttons(r: MediaResult, viewer: Viewer) -> tuple[str, ...]:
+def title_buttons(r: MediaResult, viewer: Viewer, *,
+                  for_someone: bool = False) -> tuple[str, ...]:
     """The page's main buttons, in order."""
     state = title_state(r)
     tv = r.media_type == "tv"
+    may_4k = (not tv and viewer.may_request_4k
+              and (r.status_4k or 0) not in COVERED_STATUSES)
+    if for_someone:
+        if state == NOT_REQUESTED or (
+                tv and viewer.seasons_left and state in (ON_ITS_WAY, HERE)):
+            return (REQUEST, REQUEST_4K) if may_4k else (REQUEST,)
+        return (REQUEST_4K,) if may_4k and state == HERE else ()
     out: list[str] = []
     offer_subscribe = False
     if state == NOT_REQUESTED:
         out.append(REQUEST)
+        if may_4k:
+            out.append(REQUEST_4K)
     elif state == ON_ITS_WAY:
         offer_subscribe = tv or not viewer.told_on_arrival
     elif state == HERE:
@@ -97,7 +113,7 @@ def title_buttons(r: MediaResult, viewer: Viewer) -> tuple[str, ...]:
         else:
             if viewer.watch_url:
                 out.append(WATCH_NOW)
-            if viewer.may_request_4k and (r.status_4k or 0) not in COVERED_STATUSES:
+            if may_4k:
                 out.append(REQUEST_4K)
     if viewer.subscribed:
         out.append(UNSUBSCRIBE)

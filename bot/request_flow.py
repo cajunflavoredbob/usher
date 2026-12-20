@@ -13,21 +13,22 @@ bits and the outcome message reflects what actually happened (pending vs
 approved immediately).
 
 Search fetches one Seerr page (up to 20 results) and renders screens of 5
-with pure re-render paging. Each result offers an optional detail card
-(poster + overview) so users unsure by name alone can check before picking;
-cards are deliberately NOT recorded in the button-gate history (three of
-them would evict the live pick list), and their Dismiss is gate-exempt.
+with pure re-render paging. A result's number opens its title page (poster,
+details and the buttons that fit the title) as a new message under the list,
+which stays. Title pages are deliberately NOT recorded in the button-gate
+history (three of them would evict the live pick list); their buttons are
+gate-exempt. Request on a movie's page files the Request from the page; on a
+show's page it opens the season picker, then the confirm step.
 
 Every flow-scoped callback (Cancel included) carries the search version,
 and the version counter survives _clear_rq_state, so buttons on a
 superseded message from an earlier /request toast instead of acting on (or
 ending) the current flow.
 
-4K is offered on the confirm screen only to users whose Seerr permissions
-allow it; a standard-covered title stays requestable in 4K for those users
-instead of dead-ending. Known limitation: the TV season picker marks
-availability on the standard track only, so re-requesting a standard-
-available season in 4K needs the Seerr UI for now."""
+4K is offered on a search's title page and on the confirm screen only to
+users whose Seerr permissions allow it. Known limitation: the TV season
+picker marks availability on the standard track only, so re-requesting a
+standard-available season in 4K needs the Seerr UI for now."""
 from __future__ import annotations
 
 import html
@@ -84,6 +85,8 @@ from bot.callback_prefixes import (
     RQ_SEASON_DONE,
     RQ_SEASON_NA,
     REQUESTS_BEHALF,
+    TITLE_GO,
+    TITLE_GO_4K,
     TITLE_REQUEST,
     REQUESTS_NEW,
 )
@@ -96,7 +99,7 @@ from bot.hub import (
     send_hub,
     set_hub_origin,
 )
-from bot.media_card import STATUS_NOTES, send_detail_card
+from bot.media_card import STATUS_NOTES, FromSearch, send_detail_card
 from bot.progress_card import APPROVED_LINE, card_text
 from bot.remaining import requestable_seasons
 from bot.requests_hub import REQUESTS_HUB
@@ -153,8 +156,9 @@ logger = logging.getLogger("usher")
 # fresh flow's counter restarting at 1.
 _RQ_KEYS = RQ_KEYS
 
-# The confirm screen's snapshot of whom it names (see _show_confirm). One of
-# RQ_KEYS, so ending the flow clears it; entry points never pop it themselves.
+# The snapshot of whom a confirm screen or a search's title page names (see
+# _show_confirm, request_pick_media). One of RQ_KEYS, so ending the flow
+# clears it; entry points never pop it themselves.
 _CONFIRM_KEY = "rq_confirm_for"
 # A flow that finds its pick gone was ended behind its back (its own chat's
 # flows were reset while a step ran): say that, not that the person was
@@ -253,9 +257,13 @@ def _request_conversation() -> ConversationHandler:
                                      pattern=fr"^{RQ_BEHALF_PICK}:"),
             ],
             RQ_PICK_MEDIA: [
-                CallbackQueryHandler(request_pick_media, pattern=fr"^{RQ_MEDIA}:"),
-                CallbackQueryHandler(request_info, pattern=fr"^{RQ_INFO}:"),
+                # A number, or a picture button on an older list.
+                CallbackQueryHandler(request_pick_media,
+                                     pattern=fr"^({RQ_MEDIA}|{RQ_INFO}):"),
                 CallbackQueryHandler(request_page, pattern=fr"^{RQ_PAGE}:"),
+                CallbackQueryHandler(
+                    request_page_go,
+                    pattern=fr"^({TITLE_GO}|{TITLE_GO_4K}):[0-9]+:(movie|tv):[0-9]+$"),
             ],
             RQ_PICK_SEASONS: [
                 CallbackQueryHandler(request_toggle_season, pattern=fr"^{RQ_SEASON}:"),
@@ -497,18 +505,31 @@ def _behalf_pick_lost(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
             and ctx.user_data.get("rq_for") is None)
 
 
-async def _refuse_lost_pick(update: Update,
-                            ctx: ContextTypes.DEFAULT_TYPE) -> int:
+_FINISH_OPEN_TEXT = "Finish or /cancel the open request first."
+
+
+def _behalf_flow_open(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
+    """True while this private chat's /request is a Request for someone with
+    its person still picked. A tap that would start a new draft must not drop
+    that person and file as the Admin."""
+    return (_behalf_target(update, ctx) is not None
+            and user_in_conversation(ctx, update, "request"))
+
+
+async def _refuse_lost_pick(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
+                            *, edit: bool = True) -> int:
     # The marker stays: the next request in the private chat starts at an
     # entry point, which pops it.
     await end_flow(update, ctx, _TARGET_CLEARED_TEXT, hub_origin(ctx),
-                   REQUESTS_BEHALF, typed_text=_TARGET_CLEARED_TYPED)
+                   REQUESTS_BEHALF, typed_text=_TARGET_CLEARED_TYPED,
+                   edit=edit)
     return ConversationHandler.END
 
 
 def _coverage_verdict(ctx: ContextTypes.DEFAULT_TYPE, media_type: str,
                       selected: MediaResult) -> tuple[Optional[str], bool]:
-    """Availability checks shared by a search pick and a /trending tap.
+    """Availability checks shared by a /trending tap and the Request on a
+    title page not opened from a search.
     Returns (toast, force_4k): a toast means "stop here, keep the list";
     force_4k means offer the 4K-only confirm for a movie whose standard
     track is already covered."""
@@ -605,8 +626,9 @@ def _set_draft_media(ctx: ContextTypes.DEFAULT_TYPE, media: dict) -> None:
 
 
 async def request_from_ticket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
-    """Entry via the /issue dead-end button. The tapped media is already
-    known, so this drops straight into the season picker / confirm."""
+    """Entry via the /issue dead-end button or a /trending number. The tapped
+    media is already known, so this drops straight into the season picker /
+    confirm. An open Request for someone refuses the tap."""
     q = update.callback_query
     # Ack first: the gate below can run a slow Seerr login, and a late
     # answer to an expired tap raises out of the handler.
@@ -623,6 +645,9 @@ async def request_from_ticket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
     # A /trending number tap carries no title, but the latest browse list is
     # still in user_data with each title's status. The /issue jump stashes
     # its own title and has no status to check.
+    if _behalf_flow_open(update, ctx):
+        await update.effective_message.reply_text(_FINISH_OPEN_TEXT)
+        return None
     tapped = _trending_result(ctx, q.data, stash)
     if (tapped is None and not stash
             and user_in_conversation(ctx, update, "request")
@@ -637,7 +662,7 @@ async def request_from_ticket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
         # button sent before the marker existed falls back to whether a
         # /trending list is on hand.
         if from_issue or not ctx.user_data.get("dv_results"):
-            refusal_text = "Finish or /cancel the open request first."
+            refusal_text = _FINISH_OPEN_TEXT
         else:
             refusal_text = ("That list is out of date. Run /trending again "
                             "to pick from the new one.")
@@ -707,9 +732,13 @@ async def request_from_title_page(update: Update,
     """A title page's Request or Request in 4K. Re-reads the title, runs the
     same availability checks as a search pick, then sends the season picker
     (a show) or the confirm step (a movie) as a new message under the page,
-    which stays. A refusal leaves any open /request where it is."""
+    which stays. A refusal leaves any open /request where it is, and an open
+    Request for someone refuses the tap."""
     q = update.callback_query
     await q.answer()
+    if _behalf_flow_open(update, ctx):
+        await q.message.reply_text(_FINISH_OPEN_TEXT)
+        return None
     in_flow = user_in_conversation(ctx, update, "request")
     keep = None if in_flow else ConversationHandler.END
     _, media_type, tmdb_id_s = q.data.split(":")
@@ -822,8 +851,6 @@ async def _render_results_screen(
     lines = ["Pick which one to request:", ""]
     for offset, r in enumerate(chunk):
         lines.append(_result_line(start + offset + 1, r))
-    lines.append("")
-    lines.append("🖼 = poster + details")
 
     # Numbered pick buttons (global numbering so screen 2 reads 6..10).
     rows: list[list[InlineKeyboardButton]] = []
@@ -839,13 +866,6 @@ async def _render_results_screen(
             btn_row = []
     if btn_row:
         rows.append(btn_row)
-    # One compact info row for the whole screen.
-    rows.append([
-        InlineKeyboardButton(
-            f"🖼 {start + offset + 1}",
-            callback_data=f"{RQ_INFO}:{version}:{r.media_type}:{r.tmdb_id}")
-        for offset, r in enumerate(chunk)
-    ])
     if last_screen > 0:
         nav: list[InlineKeyboardButton] = []
         if screen > 0:
@@ -886,34 +906,6 @@ async def request_page(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         q.edit_message_text, ctx, user_id=update.effective_user.id)
 
 
-async def request_info(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
-    """Title page: a separate message (photo when a poster exists) so the
-    pick list stays live above it. The card is NOT recorded in the
-    button-gate history (it would evict the pick list); its Dismiss is
-    gate-exempt instead."""
-    q = update.callback_query
-    try:
-        _, version_s, media_type, tmdb_id_s = q.data.split(":")
-        version = int(version_s)
-        tmdb_id = int(tmdb_id_s)
-    except (ValueError, AttributeError):
-        await q.answer()
-        return RQ_PICK_MEDIA
-    current = ctx.user_data.get("rq_search_results") or {}
-    if version != _current_version(ctx) or current.get("version") != version:
-        # One answer per query: the alert IS the answer.
-        await q.answer(_STALE_MENU_TOAST, show_alert=True)
-        return RQ_PICK_MEDIA
-    r: Optional[MediaResult] = (current.get("by_key") or {}).get((media_type, tmdb_id))
-    if r is None:
-        await q.answer()
-        return RQ_PICK_MEDIA
-    await q.answer()
-    await send_detail_card(ctx, update.effective_chat.id, r,
-                           update.effective_user.id)
-    return RQ_PICK_MEDIA
-
-
 async def request_info_dismiss(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Global handler (works even after the conversation ended, and exempt
     from the button gate): a detail card's Dismiss just deletes that card.
@@ -941,6 +933,10 @@ async def request_info_dismiss(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -
 
 
 async def request_pick_media(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
+    """A number on the search list, or a picture button on an older one: the
+    title page, a new message under the list, which stays. The page names
+    the person of a Request for someone, and this tap takes the snapshot its
+    Request files with."""
     q = update.callback_query
     hub = hub_origin(ctx)
     try:
@@ -964,27 +960,91 @@ async def request_pick_media(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
         await end_flow(update, ctx, "Lost that selection.", hub, REQUESTS_NEW,
                        typed_text="Lost that selection. /request to start over.")
         return ConversationHandler.END
-
-    status = selected.status or 0
-    toast, force_4k = _coverage_verdict(ctx, media_type, selected)
-    if toast:
-        await q.answer(toast, show_alert=True)
-        return RQ_PICK_MEDIA
-
+    if _replaced(update, ctx):
+        return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,
+                                           RQ_OWNER_KEY)
+    if _behalf_pick_lost(update, ctx):
+        await q.answer()
+        return await _refuse_lost_pick(update, ctx)
+    # Taken before any await, as the confirm step takes its own.
+    target = _behalf_target(update, ctx)
+    ctx.user_data[_CONFIRM_KEY] = {
+        "gen": flow_step_gen(ctx), "version": version,
+        "target": dict(target) if target is not None else None}
     await q.answer()
-    ctx.user_data["rq_media"] = {
-        "type": media_type,
-        "tmdb_id": tmdb_id,
-        "title": selected.title,
-        "year": selected.year,
-        "force_4k": force_4k,
-        # Remembered so the 4K-only confirm can word the standard-track
-        # coverage honestly (available vs merely requested).
-        "std_status": status,
-    }
+    await send_typing(update, ctx)
+    quota = ""
+    if media_type == "movie":
+        quota = (await _quota_line(ctx, update.effective_user.id, "movie",
+                                   target=target)).strip()
+    search = FromSearch(
+        version=version,
+        for_name=target["name"] if target is not None else None,
+        quota_line=quota,
+        may_request_4k=can_request_4k(ctx.user_data.get("rq_perms", 0),
+                                      "movie"))
+    await send_detail_card(ctx, update.effective_chat.id, selected,
+                           update.effective_user.id, search=search)
+    return RQ_PICK_MEDIA
+
+
+async def request_page_go(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Request or Request in 4K on a title page this search opened. A show
+    opens the season picker under the page. A movie files at once, with the
+    confirm step's double-tap guard and the person the page named. A button
+    from an older search files nothing."""
+    q = update.callback_query
+    if _replaced(update, ctx):
+        return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,
+                                           RQ_OWNER_KEY)
+    prefix, version_s, media_type, tmdb_id_s = q.data.split(":")
+    version, tmdb_id = int(version_s), int(tmdb_id_s)
+    current = ctx.user_data.get("rq_search_results") or {}
+    selected = (current.get("by_key") or {}).get((media_type, tmdb_id))
+    if (version != _current_version(ctx) or current.get("version") != version
+            or selected is None):
+        await q.answer(_STALE_MENU_TOAST, show_alert=True)
+        return RQ_PICK_MEDIA
+    if _behalf_pick_lost(update, ctx):
+        await q.answer()
+        return await _refuse_lost_pick(update, ctx, edit=False)
+    media = {"type": media_type, "tmdb_id": tmdb_id, "title": selected.title,
+             "year": selected.year}
     if media_type == "tv":
-        return await _show_season_picker(update, ctx, keep_list=True)
-    return await _show_confirm(update, ctx)
+        await q.answer()
+        ctx.user_data["rq_media"] = media
+        return await _show_season_picker(update, ctx, keep_list=True,
+                                         as_reply=True)
+    # Read before any await: the person this page named.
+    confirm = ctx.user_data.get(_CONFIRM_KEY)
+    if not isinstance(confirm, dict) or confirm.get("version") != version:
+        confirm = None
+    marker = begin_submit(ctx, "rq_submitting", RQ_OWNER_KEY)
+    if marker is None:
+        await q.answer()
+        return ConversationHandler.END
+    try:
+        await q.answer()
+        is4k = prefix == TITLE_GO_4K
+        ctx.user_data["rq_media"] = media
+        ctx.user_data["rq_is4k"] = is4k
+        return await _submit_request(update, ctx, is4k=is4k, confirm=confirm,
+                                     reply=True)
+    finally:
+        end_submit(ctx, "rq_submitting", marker)
+
+
+async def title_page_request_ended(update: Update,
+                                   ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """A search page's Request the open /request does not take: its search
+    ended, or the request moved on to a later step. Files nothing and leaves
+    the page's buttons."""
+    q = update.callback_query
+    if user_in_conversation(ctx, update, "request"):
+        await q.answer(_FINISH_OPEN_TEXT, show_alert=True)
+        return
+    await q.answer("That menu is out of date. /request to search again.",
+                   show_alert=True)
 
 
 # Season multi-select
@@ -1032,11 +1092,11 @@ def _media_label(media: dict) -> str:
 async def _show_season_picker(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                               *, keep_list: bool = False,
                               as_reply: bool = False) -> int:
-    """keep_list=True (the pick-list path): dead ends reply as a NEW message
-    and stay in RQ_PICK_MEDIA so the list survives -- symmetric with the
-    movie toasts. keep_list=False (the from-ticket jump, no list exists):
-    dead ends edit in place and END. as_reply=True (a title page's Request):
-    the picker and its dead ends are new messages, and dead ends END."""
+    """keep_list=True (a search page's Request): dead ends reply as a NEW
+    message and stay in RQ_PICK_MEDIA so the list survives.
+    keep_list=False (the from-ticket jump, no list exists): dead ends edit in
+    place and END. as_reply=True (a title page's Request): the picker is a new
+    message, and without keep_list so are its dead ends, which END."""
     q = update.callback_query
     seerr: SeerrClient = ctx.bot_data["seerr"]
     media = ctx.user_data["rq_media"]
@@ -1357,22 +1417,27 @@ async def request_submit(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
 
 
 async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
-                          *, is4k: bool = False, confirm: Optional[dict]) -> int:
-    """`confirm` is the tapped confirm's snapshot (None when there is none for
-    its version)."""
+                          *, is4k: bool = False, confirm: Optional[dict],
+                          reply: bool = False) -> int:
+    """`confirm` is the tapped confirm's or title page's snapshot (None when
+    there is none for its version). With `reply` (a title page, which may be
+    a photo and stays) every message goes out new under the tapped one."""
     q = update.callback_query
     hub = hub_origin(ctx)
+    edit = not reply
     media = ctx.user_data.get("rq_media")
     if not media:
         await end_flow(update, ctx, "Lost conversation state.", hub, REQUESTS_NEW,
-                       typed_text="Lost conversation state. /request to start over.")
+                       typed_text="Lost conversation state. /request to start over.",
+                       edit=edit)
         return ConversationHandler.END
     is_admin, token, decrypt_failed = await token_for(ctx, update.effective_user.id)
     if not is_admin and (decrypt_failed or not token):
         await end_flow(update, ctx,
                        "Your Plex link is incomplete. Link again from /account.",
                        hub,
-                       typed_text="Your /link is incomplete. /link then /request to start over.")
+                       typed_text="Your /link is incomplete. /link then /request to start over.",
+                       edit=edit)
         return ConversationHandler.END
     # Only the Admin can request for someone, so only the Admin's submit needs
     # the snapshot. Without one nothing tells whom the confirm named: file
@@ -1382,7 +1447,8 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         if confirm is None:
             await end_flow(update, ctx, "Lost conversation state.", hub,
                            REQUESTS_NEW,
-                           typed_text="Lost conversation state. /request to start over.")
+                           typed_text="Lost conversation state. /request to start over.",
+                           edit=edit)
             return ConversationHandler.END
         target = confirm.get("target")
         if (target is not None
@@ -1391,7 +1457,8 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             # command or a Hub button here): the pick is no longer this
             # flow's to file.
             await end_flow(update, ctx, _TARGET_CLEARED_TEXT, hub,
-                           REQUESTS_BEHALF, typed_text=_TARGET_CLEARED_TYPED)
+                           REQUESTS_BEHALF, typed_text=_TARGET_CLEARED_TYPED,
+                           edit=edit)
             return ConversationHandler.END
 
     seasons = None
@@ -1399,7 +1466,8 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         seasons = sorted(ctx.user_data.get("rq_selected") or ())
         if not seasons:
             await end_flow(update, ctx, "No seasons selected.", hub, REQUESTS_NEW,
-                           typed_text="No seasons selected. /request to start over.")
+                           typed_text="No seasons selected. /request to start over.",
+                           edit=edit)
             return ConversationHandler.END
 
     label = _media_label(media)
@@ -1410,12 +1478,13 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
 
     # Working state before the network hop (mirrors /issue's submit): the
     # per-user auth + create can take a while on a degraded Seerr.
-    try:
-        await q.edit_message_text(
-            f"Submitting <b>{html.escape(label)}</b>…", parse_mode="HTML")
-    except Exception:
-        logger.debug("submit working-state edit failed (non-fatal)",
-                     exc_info=True)
+    if edit:
+        try:
+            await q.edit_message_text(
+                f"Submitting <b>{html.escape(label)}</b>…", parse_mode="HTML")
+        except Exception:
+            logger.debug("submit working-state edit failed (non-fatal)",
+                         exc_info=True)
     await send_typing(update, ctx)
 
     seerr: SeerrClient = ctx.bot_data["seerr"]
@@ -1437,14 +1506,15 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                                  resume_payload={"media": dict(media),
                                                  "seasons": seasons,
                                                  "is4k": is4k},
-                                 back=back_button(hub) if hub else None)
+                                 back=back_button(hub) if hub else None,
+                                 reply=reply)
         return ConversationHandler.END
     except NothingToRequestError:
         await end_flow(
             update, ctx,
             f"Everything in <b>{html.escape(label)}</b> is already available "
             "or requested. Nothing to do 🎉",
-            hub, parse_mode="HTML",
+            hub, parse_mode="HTML", edit=edit,
         )
         _clear_finished_rq_state(ctx, update)
         return ConversationHandler.END
@@ -1455,19 +1525,21 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             hub, parse_mode="HTML",
             typed_text=f"<b>{html.escape(label)}</b> is already requested. "
                        "It's on its way. See /requests for status.",
+            edit=edit,
         )
         _clear_finished_rq_state(ctx, update)
         return ConversationHandler.END
     except QuotaExceededError as exc:
         await end_flow(
             update, ctx,
-            _quota_text(exc, who), hub, parse_mode="HTML",
+            _quota_text(exc, who), hub, parse_mode="HTML", edit=edit,
         )
         _clear_finished_rq_state(ctx, update)
         return ConversationHandler.END
     except RequestPermissionError as exc:
         await end_flow(
             update, ctx, _permission_text(exc, who), hub, parse_mode="HTML",
+            edit=edit,
         )
         _clear_finished_rq_state(ctx, update)
         return ConversationHandler.END
@@ -1476,7 +1548,7 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         await end_flow(
             update, ctx,
             f"Couldn't submit the request. {user_friendly_message(exc)}",
-            hub, REQUESTS_NEW)
+            hub, REQUESTS_NEW, edit=edit)
         return ConversationHandler.END
 
     # The subtitle languages of whoever will watch it go onto the title in
@@ -1515,9 +1587,14 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                 f"{html.escape(dropped_note)}\n"
                 "Waiting for approval."
                 + (f" I'll DM {dm_to} when it moves." if dms_on else ""))
-    # The result stays on the flow message, with the way back to the Hub.
-    sent = await edit_or_send(q, text, parse_mode="HTML",
-                              reply_markup=end_markup(REQUESTS_HUB))
+    # The result stays on the flow message (or goes under the title page),
+    # with the way back to the Hub.
+    if reply:
+        sent = await q.message.reply_text(
+            text, parse_mode="HTML", reply_markup=end_markup(REQUESTS_HUB))
+    else:
+        sent = await edit_or_send(q, text, parse_mode="HTML",
+                                  reply_markup=end_markup(REQUESTS_HUB))
     record_btn(ctx.application, update.effective_user.id, sent)
     # The card lives in this chat, but its row is owned by the picked user
     # when requesting on behalf of someone (webhook events and cancels match

@@ -1,5 +1,5 @@
-"""The Admin's Request for someone files for the person its confirm named, or
-files nothing: never the Admin's own Request in its place. Driven through a
+"""The Admin's Request for someone files for the person its title page or
+confirm named, or files nothing: never the Admin's own Request in its place. Driven through a
 real PTB Application with the real request conversation, reset_stale_flows and
 global_btn_gate wired as in bot/app.py; only the Telegram network calls and
 the Seerr client are faked. Reuses the rig of test_issue_resume_superseded."""
@@ -13,7 +13,8 @@ from telegram import Update, User
 from telegram.ext import Application, TypeHandler
 
 from bot.callback_prefixes import (REQUESTS_BEHALF, REQUESTS_NEW,
-                                   RQ_BEHALF_PICK, RQ_GO, RQ_MEDIA)
+                                   RQ_BEHALF_PICK, RQ_MEDIA, TITLE_GO,
+                                   TITLE_REQUEST)
 from bot.request_flow import _request_conversation
 from bot.shared import (global_btn_gate, guard_flow_steps, record_btn,
                         reset_stale_flows)
@@ -65,8 +66,9 @@ async def _pick_person_1(h) -> None:
     assert h.user_data["rq_for"]["seerr_id"] == 21
 
 
-async def _to_confirm(h) -> int:
-    """Search, pick Movie B, land on the confirm. Returns its version."""
+async def _to_page(h) -> int:
+    """Search, then Movie B's number: its title page. Returns the search's
+    version."""
     await h.say("movie b")
     version = h.user_data["rq_search_version"]
     await h.tap(f"{RQ_MEDIA}:{version}:movie:444", _last_menu(h))
@@ -101,9 +103,9 @@ def _filed_user_ids(h) -> list:
 
 async def test_on_behalf_submit_files_for_the_picked_person(h):
     await _pick_person_1(h)
-    version = await _to_confirm(h)
-    assert "for <b>Person 1</b>" in h.sent[-1]
-    await h.tap(f"{RQ_GO}:{version}", _last_menu(h))
+    version = await _to_page(h)
+    assert "Requesting for Person 1." in h.sent[-1]
+    await h.tap(f"{TITLE_GO}:{version}:movie:444", _last_menu(h))
     assert _filed_user_ids(h) == [21]
     assert any("Approved for Person 1" in t for t in h.sent)
     # The finished flow takes its snapshot with it.
@@ -114,53 +116,53 @@ async def test_admins_own_submit_files_for_nobody_else(h):
     await h.say("/request movie b")
     version = h.user_data["rq_search_version"]
     await h.tap(f"{RQ_MEDIA}:{version}:movie:444", _last_menu(h))
-    assert " for " not in h.sent[-1]
-    await h.tap(f"{RQ_GO}:{version}", _last_menu(h))
+    assert "Requesting for" not in h.sent[-1]
+    await h.tap(f"{TITLE_GO}:{version}:movie:444", _last_menu(h))
     assert _filed_user_ids(h) == [None]
 
 
-async def test_a_refused_jump_tap_at_the_confirm_keeps_the_person(h):
+async def test_a_refused_jump_tap_at_the_title_page_keeps_the_person(h):
     await _pick_person_1(h)
-    version = await _to_confirm(h)
-    confirm = _last_menu(h)
+    version = await _to_page(h)
+    menu = _last_menu(h)
     # A Request it instead tap while the /request is open is refused.
     record_btn(h.app, USER_ID, SimpleNamespace(message_id=5001, chat_id=CHAT_ID))
     await h.tap("rqfi:movie:222:i", 5001)
     assert "Finish or /cancel the open request first." in h.sent[-1]
-    await h.tap(f"{RQ_GO}:{version}", confirm)
+    await h.tap(f"{TITLE_GO}:{version}:movie:444", menu)
     assert _filed_user_ids(h) == [21]
 
 
-async def test_a_refused_jump_tap_before_the_confirm_keeps_the_person(h):
+async def test_a_refused_jump_tap_before_the_title_page_keeps_the_person(h):
     await _pick_person_1(h)
     record_btn(h.app, USER_ID, SimpleNamespace(message_id=5001, chat_id=CHAT_ID))
     await h.tap("rqfi:movie:222:i", 5001)
     assert "Finish or /cancel the open request first." in h.sent[-1]
-    version = await _to_confirm(h)
-    assert "for <b>Person 1</b>" in h.sent[-1]
-    await h.tap(f"{RQ_GO}:{version}", _last_menu(h))
+    version = await _to_page(h)
+    assert "Requesting for Person 1." in h.sent[-1]
+    await h.tap(f"{TITLE_GO}:{version}:movie:444", _last_menu(h))
     assert _filed_user_ids(h) == [21]
 
 
-async def test_a_bare_request_in_a_group_mid_confirm_still_files_for_the_person(h):
-    """A command in the group ends only the group's flows: the DM confirm
+async def test_a_bare_request_in_a_group_at_the_title_page_still_files_for_the_person(h):
+    """A command in the group ends only the group's flows: the DM title page
     still files for the person it names."""
     await _pick_person_1(h)
-    version = await _to_confirm(h)
-    confirm = _last_menu(h)
-    assert "for <b>Person 1</b>" in h.sent[-1]
+    version = await _to_page(h)
+    menu = _last_menu(h)
+    assert "Requesting for Person 1." in h.sent[-1]
     await _say_in_group(h, "/request")  # opens the Hub there, ends nothing here
-    await h.tap(f"{RQ_GO}:{version}", confirm)
+    await h.tap(f"{TITLE_GO}:{version}:movie:444", menu)
     assert _filed_user_ids(h) == [21]
 
 
-async def test_the_admins_own_confirm_still_files_after_a_group_command(h):
+async def test_the_admins_own_title_page_still_files_after_a_group_command(h):
     await h.say("/request movie b")
     version = h.user_data["rq_search_version"]
     await h.tap(f"{RQ_MEDIA}:{version}:movie:444", _last_menu(h))
-    confirm = _last_menu(h)
+    menu = _last_menu(h)
     await _say_in_group(h, "/request")
-    await h.tap(f"{RQ_GO}:{version}", confirm)
+    await h.tap(f"{TITLE_GO}:{version}:movie:444", menu)
     assert _filed_user_ids(h) == [None]
 
 
@@ -174,26 +176,51 @@ async def test_a_jump_in_another_chat_names_no_person_at_its_confirm(h):
     assert "Person 1" not in h.sent[-1]
 
 
+# --- other ways to a title during Request for someone ----------------------
+
+
+@pytest.mark.parametrize("data", [
+    "rqfi:movie:222",  # a /trending number
+    f"{TITLE_REQUEST}:movie:222",  # Request on a /trending or Digest page
+])
+@pytest.mark.parametrize("at_page", [False, True])
+async def test_another_title_entry_during_request_for_someone_keeps_the_person(
+        h, data, at_page):
+    h.user_data["dv_results"] = [MediaResult("movie", 222, "Movie C", "2022", None)]
+    h.app.bot_data["seerr"].get_media_result = AsyncMock(
+        return_value=MediaResult("movie", 222, "Movie C", "2022", None))
+    await _pick_person_1(h)
+    if at_page:
+        await _to_page(h)
+    record_btn(h.app, USER_ID, SimpleNamespace(message_id=5001, chat_id=CHAT_ID))
+    await h.tap(data, 5001)
+    assert h.sent[-1] == "Finish or /cancel the open request first."
+    assert h.user_data["rq_for"]["seerr_id"] == 21
+    version = h.user_data["rq_search_version"] if at_page else await _to_page(h)
+    await h.tap(f"{TITLE_GO}:{version}:movie:444", _last_menu(h))
+    assert _filed_user_ids(h) == [21]
+
+
 # --- the pick belongs to the DM: other chats never clear or read it ---------
 
 
-async def _confirm_files_for_person_1(h) -> None:
-    version = await _to_confirm(h)
-    assert "for <b>Person 1</b>" in h.sent[-1]
-    await h.tap(f"{RQ_GO}:{version}", _last_menu(h))
+async def _page_files_for_person_1(h) -> None:
+    version = await _to_page(h)
+    assert "Requesting for Person 1." in h.sent[-1]
+    await h.tap(f"{TITLE_GO}:{version}:movie:444", _last_menu(h))
     assert _filed_user_ids(h) == [21]
 
 
 async def test_a_bare_request_in_a_group_keeps_the_dm_pick(h):
     await _pick_person_1(h)
     await _say_in_group(h, "/request")
-    await _confirm_files_for_person_1(h)
+    await _page_files_for_person_1(h)
 
 
 async def test_a_trending_command_in_a_group_keeps_the_dm_pick(h):
     await _pick_person_1(h)
     await _say_in_group(h, "/trending")
-    await _confirm_files_for_person_1(h)
+    await _page_files_for_person_1(h)
 
 
 async def _dm_title_is_refused_as_replaced(h) -> None:
@@ -232,9 +259,9 @@ async def test_a_group_request_names_nobody_and_files_as_the_admin(h):
     version = h.user_data["rq_search_version"]
     record_btn(h.app, USER_ID, SimpleNamespace(message_id=7002, chat_id=GROUP_ID))
     await _tap_in_group(h, f"{RQ_MEDIA}:{version}:movie:444", 7002)
-    assert "Request <b>Movie B (2021)</b>?" in h.sent[-1]
+    assert "<b>Movie B</b> (2021)" in h.sent[-1]
     assert "Person 1" not in h.sent[-1]
-    await _tap_in_group(h, f"{RQ_GO}:{version}", 7002)
+    await _tap_in_group(h, f"{TITLE_GO}:{version}:movie:444", 7002)
     assert _filed_user_ids(h) == [None]
     # The group flow never read Person 1's quota.
     assert all(c.args[0] != 21
@@ -259,13 +286,13 @@ async def test_a_pick_cleared_by_a_group_flow_refuses_the_title(h):
 
 async def test_a_plain_request_after_a_behalf_one_files_as_the_admin(h):
     await _pick_person_1(h)
-    version = await _to_confirm(h)
-    await h.tap(f"{RQ_GO}:{version}", _last_menu(h))
+    version = await _to_page(h)
+    await h.tap(f"{TITLE_GO}:{version}:movie:444", _last_menu(h))
     await h.say("/request movie b")
     version = h.user_data["rq_search_version"]
     await h.tap(f"{RQ_MEDIA}:{version}:movie:444", _last_menu(h))
-    assert " for " not in h.sent[-1]
-    await h.tap(f"{RQ_GO}:{version}", _last_menu(h))
+    assert "Requesting for" not in h.sent[-1]
+    await h.tap(f"{TITLE_GO}:{version}:movie:444", _last_menu(h))
     assert _filed_user_ids(h) == [21, None]
 
 
@@ -274,9 +301,9 @@ async def test_a_new_request_tap_in_the_dm_starts_a_plain_request(h):
     record_btn(h.app, USER_ID, SimpleNamespace(message_id=5002, chat_id=CHAT_ID))
     await h.tap(REQUESTS_NEW, 5002)
     assert "rq_for" not in h.user_data
-    version = await _to_confirm(h)
-    assert " for " not in h.sent[-1]
-    await h.tap(f"{RQ_GO}:{version}", _last_menu(h))
+    version = await _to_page(h)
+    assert "Requesting for" not in h.sent[-1]
+    await h.tap(f"{TITLE_GO}:{version}:movie:444", _last_menu(h))
     assert _filed_user_ids(h) == [None]
 
 
@@ -304,8 +331,8 @@ async def test_a_group_request_after_the_pick_was_cleared_still_files(h):
     version = h.user_data["rq_search_version"]
     record_btn(h.app, USER_ID, SimpleNamespace(message_id=7003, chat_id=GROUP_ID))
     await _tap_in_group(h, f"{RQ_MEDIA}:{version}:movie:444", 7003)
-    assert "Request <b>Movie B (2021)</b>?" in h.sent[-1]
-    await _tap_in_group(h, f"{RQ_GO}:{version}", 7003)
+    assert "<b>Movie B</b> (2021)" in h.sent[-1]
+    await _tap_in_group(h, f"{TITLE_GO}:{version}:movie:444", 7003)
     assert _filed_user_ids(h) == [None]
 
 
@@ -316,11 +343,11 @@ def _quota(remaining: int):
     return Quota(movie=bucket, tv=bucket)
 
 
-async def test_the_confirm_shows_the_picked_persons_quota(h):
+async def test_the_title_page_shows_the_picked_persons_quota(h):
     seerr = h.app.bot_data["seerr"]
     seerr.get_quota = AsyncMock(return_value=_quota(2))
     await _pick_person_1(h)
-    await _to_confirm(h)
+    await _to_page(h)
     assert "Quota: 2 of 5 requests left" in h.sent[-1]
     assert [c.args[0] for c in seerr.get_quota.call_args_list] == [21]
 

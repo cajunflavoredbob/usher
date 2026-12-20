@@ -14,7 +14,7 @@ from telegram import Update, User
 from telegram.ext import Application, TypeHandler
 
 from bot.callback_prefixes import (ACCESS_APPROVE, RQ_GO, RQ_MEDIA,
-                                   TICKET_AUTOFIX_CONFIRM)
+                                   TICKET_AUTOFIX_CONFIRM, TITLE_GO)
 from bot.request_flow import _request_conversation
 from bot.shared import (CONFIRM_AUTOFIX, global_btn_gate, guard_flow_steps,
                         record_btn, reset_stale_flows)
@@ -106,8 +106,7 @@ async def test_a_slow_request_submit_leaves_a_newer_request_alone(h):
     assert h.user_data["rq_search_version"] == v_b
     record_btn(h.app, USER_ID, SimpleNamespace(message_id=5001, chat_id=CHAT_ID))
     await h.tap(f"{RQ_MEDIA}:{v_b}:movie:444", 5001)
-    assert h.user_data["rq_media"]["tmdb_id"] == 444
-    await h.tap(f"{RQ_GO}:{v_b}", 5001)
+    await h.tap(f"{TITLE_GO}:{v_b}:movie:444", 5001)
     assert [c["tmdb_id"] for c in calls] == [222, 444]
     assert "rq_submitting" not in h.user_data
 
@@ -123,12 +122,13 @@ async def test_a_newer_request_can_be_confirmed_while_the_older_submit_waits(h):
     v_b = await _start_b_request_at_the_list(h)
     record_btn(h.app, USER_ID, SimpleNamespace(message_id=5001, chat_id=CHAT_ID))
     await h.tap(f"{RQ_MEDIA}:{v_b}:movie:444", 5001)
-    b = asyncio.ensure_future(h.tap(f"{RQ_GO}:{v_b}", 5001))  # B confirms
+    b = asyncio.ensure_future(
+        h.tap(f"{TITLE_GO}:{v_b}:movie:444", 5001))  # B's Request
     await _settle()
     assert [c["tmdb_id"] for c in calls] == [222, 444]
     release.set()  # A finishes first and must leave B's marker alone
     await a
-    await h.tap(f"{RQ_GO}:{v_b}", 5001)  # B's double tap is still blocked
+    await h.tap(f"{TITLE_GO}:{v_b}:movie:444", 5001)  # B's double tap is still blocked
     assert len(calls) == 2
     release_b.set()
     await b
@@ -147,6 +147,23 @@ async def test_a_double_tap_on_the_same_request_still_files_once(h):
     release.set()
     await a
     assert len(calls) == 1
+
+
+async def test_a_double_tap_on_a_movie_pages_request_still_files_once(h):
+    release = asyncio.Event()
+    call, calls = _slow_first_call(
+        release, CreatedRequest(id=9, status=REQUEST_STATUS_APPROVED))
+    h.app.bot_data["seerr"].create_request = call
+    version = await _start_b_request_at_the_list(h)
+    menu = h.app.bot_data["btn_msgs"][USER_ID][-1]["message_id"]
+    await h.tap(f"{RQ_MEDIA}:{version}:movie:444", menu)
+    go = f"{TITLE_GO}:{version}:movie:444"
+    a = asyncio.ensure_future(h.tap(go, menu))
+    await _settle()
+    await h.tap(go, menu)
+    release.set()
+    await a
+    assert [c["tmdb_id"] for c in calls] == [444]
 
 
 _DRAFT = dict(media={"title": "Movie", "type": "movie", "seerr_media_id": 3,

@@ -26,7 +26,7 @@ from bot.callback_prefixes import (ISSUE_TYPE, REQUESTS_MINE, RESOLVE, RQ_GO,
                                    TICKET_AUTOFIX_OFFER, TICKET_MEDIA,
                                    TICKET_SUBFIX_LANG, TICKET_SUBFIX_OFFER,
                                    TICKETS_REPORT, TK_CLOSE_WITH_COMMENT,
-                                   TK_REPLY)
+                                   TITLE_GO, TK_REPLY)
 from seerr import CreatedIssue, MediaResult
 from tests._handler_harness import make_ctx, make_link
 
@@ -454,14 +454,23 @@ def _requests(rig) -> list:
     return [c.kwargs["tmdb_id"] for c in rig.seerr.create_request.call_args_list]
 
 
-async def _request_to_confirm(rig, chat_id: int, title: str) -> int:
+_TMDB = {"movie x": 100, "alien": 348}
+
+
+async def _request_to_page(rig, chat_id: int, title: str) -> int:
+    """`/request <title>` in that chat, then its number: the title page.
+    Returns the search's version."""
     await rig.say(chat_id, f"/request {title}")
     version = rig.user_data["rq_search_version"]
-    tmdb = {"movie x": 100, "alien": 348}[title]
-    await rig.tap(chat_id, f"{RQ_MEDIA}:{version}:movie:{tmdb}",
+    await rig.tap(chat_id, f"{RQ_MEDIA}:{version}:movie:{_TMDB[title]}",
                   rig.last_menu(chat_id))
-    assert "Request <b>" in rig.texts(chat_id)[-1]
+    assert rig.texts(chat_id)[-1].startswith("<b>")
     return version
+
+
+def _go(version: int, title: str) -> str:
+    """The Request button on that search's title page."""
+    return f"{TITLE_GO}:{version}:movie:{_TMDB[title]}"
 
 
 @pytest.fixture
@@ -472,26 +481,26 @@ def rq_rig(rig):
     return rig
 
 
-async def test_a_group_request_takes_over_so_the_dm_confirm_files_nothing(rq_rig):
+async def test_a_group_request_takes_over_so_the_dm_title_page_files_nothing(rq_rig):
     rig = rq_rig
-    dm_version = await _request_to_confirm(rig, DM_ID, "movie x")
+    dm_version = await _request_to_page(rig, DM_ID, "movie x")
     dm_confirm = rig.last_menu(DM_ID)
-    group_version = await _request_to_confirm(rig, GROUP_ID, "alien")
-    await rig.tap(DM_ID, f"{RQ_GO}:{dm_version}", dm_confirm)
+    group_version = await _request_to_page(rig, GROUP_ID, "alien")
+    await rig.tap(DM_ID, _go(dm_version, "movie x"), dm_confirm)
     assert _requests(rig) == []
     assert rig.texts(DM_ID)[-1].startswith(RQ_REPLACED)
-    await rig.tap(GROUP_ID, f"{RQ_GO}:{group_version}", rig.last_menu(GROUP_ID))
+    await rig.tap(GROUP_ID, _go(group_version, "alien"), rig.last_menu(GROUP_ID))
     assert _requests(rig) == [348]
 
 
 async def test_another_bots_command_in_a_group_leaves_the_dm_request(rq_rig):
     rig = rq_rig
-    version = await _request_to_confirm(rig, DM_ID, "movie x")
+    version = await _request_to_page(rig, DM_ID, "movie x")
     confirm = rig.last_menu(DM_ID)
     await rig.say(GROUP_ID, "/weather")
     rig.recorded(GROUP_ID, 611)
     await rig.tap(GROUP_ID, REQUESTS_MINE, 611)
-    await rig.tap(DM_ID, f"{RQ_GO}:{version}", confirm)
+    await rig.tap(DM_ID, _go(version, "movie x"), confirm)
     assert _requests(rig) == [100]
 
 
@@ -603,10 +612,11 @@ def _rq_steps():
         (rf.request_title, dict(text="alien")),
         (rf._show_confirm, dict(callback_data=f"{RQ_MEDIA}:3:movie:348")),
         (rf.request_submit, dict(callback_data=f"{RQ_GO}:3")),
+        (rf.request_page_go, dict(callback_data=f"{TITLE_GO}:3:movie:348")),
     ]
 
 
-@pytest.mark.parametrize("index", range(3))
+@pytest.mark.parametrize("index", range(4))
 async def test_each_request_step_refuses_a_draft_another_chat_took_over(index):
     from telegram.ext import ConversationHandler
     from tests._handler_harness import make_update
@@ -750,12 +760,12 @@ async def test_a_group_command_ending_its_own_request_leaves_the_dm_draft(rq_rig
     draft: ending the group's conversation must not clear the DM's draft."""
     rig = rq_rig
     await rig.say(GROUP_ID, "/request alien")
-    version = await _request_to_confirm(rig, DM_ID, "movie x")
+    version = await _request_to_page(rig, DM_ID, "movie x")
     assert _live(rig, "request", GROUP_ID)
     await rig.say(GROUP_ID, "/status")
     assert not _live(rig, "request", GROUP_ID)
-    assert rig.user_data["rq_media"]["tmdb_id"] == 100
-    await rig.tap(DM_ID, f"{RQ_GO}:{version}", rig.last_menu(DM_ID))
+    assert ("movie", 100) in rig.user_data["rq_search_results"]["by_key"]
+    await rig.tap(DM_ID, _go(version, "movie x"), rig.last_menu(DM_ID))
     assert _requests(rig) == [100]
 
 
@@ -1056,10 +1066,10 @@ async def test_an_error_in_a_group_leaves_the_dm_report(rig, monkeypatch):
 
 async def test_an_error_in_a_group_leaves_the_dm_request(rq_rig, monkeypatch):
     rig = rq_rig
-    version = await _request_to_confirm(rig, DM_ID, "movie x")
+    version = await _request_to_page(rig, DM_ID, "movie x")
     confirm = rig.last_menu(DM_ID)
     await _error_in_the_group(rig, monkeypatch)
-    await rig.tap(DM_ID, f"{RQ_GO}:{version}", confirm)
+    await rig.tap(DM_ID, _go(version, "movie x"), confirm)
     assert _requests(rig) == [100]
 
 
@@ -1164,7 +1174,7 @@ async def test_a_replaced_report_says_so_after_the_newer_report_ends(rig, how):
 
 async def _end_group_request(rig, how: str, version: int) -> None:
     if how == "filed":
-        await rig.tap(GROUP_ID, f"{RQ_GO}:{version}", rig.last_menu(GROUP_ID))
+        await rig.tap(GROUP_ID, _go(version, "alien"), rig.last_menu(GROUP_ID))
         assert _requests(rig) == [348]
     elif how == "cancelled":
         await rig.say(GROUP_ID, "/cancel")
@@ -1177,11 +1187,11 @@ async def _end_group_request(rig, how: str, version: int) -> None:
 @pytest.mark.parametrize("how", ["filed", "cancelled", "ended by a command"])
 async def test_a_replaced_request_says_so_after_the_newer_request_ends(rq_rig, how):
     rig = rq_rig
-    dm_version = await _request_to_confirm(rig, DM_ID, "movie x")
+    dm_version = await _request_to_page(rig, DM_ID, "movie x")
     dm_confirm = rig.last_menu(DM_ID)
-    group_version = await _request_to_confirm(rig, GROUP_ID, "alien")
+    group_version = await _request_to_page(rig, GROUP_ID, "alien")
     await _end_group_request(rig, how, group_version)
-    await rig.tap(DM_ID, f"{RQ_GO}:{dm_version}", dm_confirm)
+    await rig.tap(DM_ID, _go(dm_version, "movie x"), dm_confirm)
     assert rig.texts(DM_ID)[-1].startswith(RQ_REPLACED)
     assert 100 not in _requests(rig)
 
@@ -1193,7 +1203,7 @@ async def test_a_replaced_request_title_says_so_after_the_newer_request_ends(rq_
     rig.recorded(DM_ID, 622)
     from bot.callback_prefixes import REQUESTS_NEW
     await rig.tap(DM_ID, REQUESTS_NEW, 622)
-    group_version = await _request_to_confirm(rig, GROUP_ID, "alien")
+    group_version = await _request_to_page(rig, GROUP_ID, "alien")
     await _end_group_request(rig, "filed", group_version)
     searches = rig.seerr.search.await_count
     await rig.say(DM_ID, "movie x")

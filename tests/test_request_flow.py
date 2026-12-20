@@ -1,6 +1,6 @@
 """Handler tests for the /request conversation: entry gates, availability
-annotations in search, movie dead-end preemption, the season multi-select,
-submit outcome wording, and the double-tap guard."""
+annotations in search, the title page a number opens, the season
+multi-select, submit outcome wording, and the double-tap guard."""
 from __future__ import annotations
 
 from telegram.ext import ConversationHandler
@@ -9,7 +9,6 @@ from seerr import (
     MEDIA_STATUS_AVAILABLE,
     MEDIA_STATUS_BLOCKLISTED,
     PERMISSION_REQUEST_4K,
-    MEDIA_STATUS_PENDING,
     REQUEST_STATUS_APPROVED,
     REQUEST_STATUS_PENDING,
     CreatedRequest,
@@ -105,58 +104,6 @@ async def test_search_list_annotates_availability():
     assert "Fresh Show (2026) -" not in text  # no annotation when unknown
 
 
-async def test_pick_available_movie_toasts_and_stays():
-    ctx = _linked_ctx(user_data={
-        "rq_search_results": {
-            "version": 1,
-            "by_key": {("movie", 1): MediaResult(
-                "movie", 1, "Available Movie", "2020", 5,
-                status=MEDIA_STATUS_AVAILABLE)},
-        },
-        "rq_search_version": 1,
-    })
-    upd = make_update(callback_data="rqm:1:movie:1", user_id=USER_ID)
-    state = await request_pick_media(upd, ctx)
-    assert state == RQ_PICK_MEDIA
-    # Second answer() is the alert toast; no edit happened (keyboard stays).
-    assert any("available" in a[0].lower() for a in upd.callback_query.answers)
-    assert upd.callback_query.edits == []
-
-
-async def test_pick_pending_movie_toasts_and_stays():
-    ctx = _linked_ctx(user_data={
-        "rq_search_results": {
-            "version": 1,
-            "by_key": {("movie", 1): MediaResult(
-                "movie", 1, "On Its Way", "2020", 5,
-                status=MEDIA_STATUS_PENDING)},
-        },
-        "rq_search_version": 1,
-    })
-    upd = make_update(callback_data="rqm:1:movie:1", user_id=USER_ID)
-    state = await request_pick_media(upd, ctx)
-    assert state == RQ_PICK_MEDIA
-    assert any("requested" in a[0].lower() for a in upd.callback_query.answers)
-
-
-async def test_pick_requestable_movie_shows_confirm_with_quota():
-    ctx = _linked_ctx(user_data={
-        "rq_search_results": {
-            "version": 1,
-            "by_key": {("movie", 1): MediaResult(
-                "movie", 1, "New Movie", "2026", None, status=None)},
-        },
-        "rq_search_version": 1,
-    })
-    ctx.bot_data["seerr"].get_quota.return_value = _quota(remaining=4, limit=10)
-    upd = make_update(callback_data="rqm:1:movie:1", user_id=USER_ID)
-    state = await request_pick_media(upd, ctx)
-    assert state == RQ_CONFIRM
-    text = upd.callback_query.edits[0]["text"]
-    assert "Request <b>New Movie (2026)</b>?" in text
-    assert "4 of 10 requests" in text
-
-
 async def test_stale_search_version_toasts_and_leaves_flow_alone():
     """A pick on a superseded list must not end or mutate the active flow."""
     ctx = _linked_ctx(user_data={
@@ -171,48 +118,6 @@ async def test_stale_search_version_toasts_and_leaves_flow_alone():
 
 
 # --- season multi-select -----------------------------------------------------
-
-def _tv_pick_ctx():
-    ctx = _linked_ctx(user_data={
-        "rq_search_results": {
-            "version": 1,
-            "by_key": {("tv", 9): MediaResult("tv", 9, "Show", "2024", None,
-                                              status=None)},
-        },
-        "rq_search_version": 1,
-    })
-    ctx.bot_data["seerr"].get_tv_season_availability.return_value = [
-        SeasonAvailability(1, False),
-        SeasonAvailability(2, True),
-        SeasonAvailability(3, True),
-    ]
-    return ctx
-
-
-async def test_tv_pick_shows_season_picker():
-    ctx = _tv_pick_ctx()
-    upd = make_update(callback_data="rqm:1:tv:9", user_id=USER_ID)
-    state = await request_pick_media(upd, ctx)
-    assert state == RQ_PICK_SEASONS
-    assert "Which seasons?" in upd.callback_query.edits[0]["text"]
-    assert ctx.user_data["rq_selected"] == set()
-
-
-async def test_tv_all_seasons_covered_replies_and_keeps_list():
-    """A fully-covered show replies as a NEW message and stays in the pick
-    state, so the list survives -- symmetric with the movie toasts (the old
-    behavior edited the list away and ended the conversation)."""
-    ctx = _tv_pick_ctx()
-    ctx.bot_data["seerr"].get_tv_season_availability.return_value = [
-        SeasonAvailability(1, False),
-    ]
-    upd = make_update(callback_data="rqm:1:tv:9", user_id=USER_ID)
-    state = await request_pick_media(upd, ctx)
-    assert state == RQ_PICK_MEDIA
-    assert upd.callback_query.edits == []  # the pick list is untouched
-    reply = upd.callback_query.message.reply_calls[0]["text"]
-    assert "already available or requested" in reply
-
 
 async def test_toggle_and_done():
     ctx = _linked_ctx(user_data={
@@ -406,7 +311,7 @@ async def test_five_or_fewer_results_have_no_nav():
     assert not any(cb.startswith("rqpg:") for cb in callbacks)
 
 
-# --- detail card --------------------------------------------------------------
+# --- title page ---------------------------------------------------------------
 
 def _info_ctx(poster="/abc.jpg"):
     r = MediaResult("movie", 550, "Fight Club", "1999", 9,
@@ -418,11 +323,10 @@ def _info_ctx(poster="/abc.jpg"):
     })
 
 
-async def test_info_card_sends_poster_photo():
-    from bot.request_flow import request_info
+async def test_the_title_page_is_a_poster_photo():
     ctx = _info_ctx()
-    upd = make_update(callback_data="rqi:1:movie:550", user_id=USER_ID)
-    state = await request_info(upd, ctx)
+    upd = make_update(callback_data="rqm:1:movie:550", user_id=USER_ID)
+    state = await request_pick_media(upd, ctx)
     assert state == RQ_PICK_MEDIA
     kwargs = ctx.bot.send_photo.call_args.kwargs
     assert kwargs["photo"].endswith("/abc.jpg")
@@ -432,29 +336,26 @@ async def test_info_card_sends_poster_photo():
     ctx.bot.send_message.assert_not_awaited()
 
 
-async def test_info_card_without_poster_falls_back_to_text():
-    from bot.request_flow import request_info
+async def test_a_title_page_without_a_poster_is_text():
     ctx = _info_ctx(poster="")
-    upd = make_update(callback_data="rqi:1:movie:550", user_id=USER_ID)
-    await request_info(upd, ctx)
+    upd = make_update(callback_data="rqm:1:movie:550", user_id=USER_ID)
+    await request_pick_media(upd, ctx)
     ctx.bot.send_photo.assert_not_awaited()
     assert "Fight Club" in ctx.bot.send_message.call_args.kwargs["text"]
 
 
-async def test_info_card_poster_failure_falls_back_to_text():
-    from bot.request_flow import request_info
+async def test_a_title_page_whose_poster_fails_is_text():
     ctx = _info_ctx()
     ctx.bot.send_photo.side_effect = RuntimeError("bad url")
-    upd = make_update(callback_data="rqi:1:movie:550", user_id=USER_ID)
-    await request_info(upd, ctx)
+    upd = make_update(callback_data="rqm:1:movie:550", user_id=USER_ID)
+    await request_pick_media(upd, ctx)
     assert "Fight Club" in ctx.bot.send_message.call_args.kwargs["text"]
 
 
-async def test_info_card_stale_version_alerts():
-    from bot.request_flow import request_info
+async def test_a_number_from_an_older_search_alerts_and_sends_no_page():
     ctx = _info_ctx()
-    upd = make_update(callback_data="rqi:9:movie:550", user_id=USER_ID)
-    await request_info(upd, ctx)
+    upd = make_update(callback_data="rqm:9:movie:550", user_id=USER_ID)
+    await request_pick_media(upd, ctx)
     ctx.bot.send_photo.assert_not_awaited()
     ctx.bot.send_message.assert_not_awaited()
     assert any(alert for _, alert in upd.callback_query.answers)
@@ -488,71 +389,6 @@ async def test_info_dismiss_refuses_non_card_message():
 
 
 # --- 4K ----------------------------------------------------------------------
-
-def _pickable_movie_ctx(*, perms, status=None, status_4k=None):
-    r = MediaResult("movie", 1, "New Movie", "2026", None,
-                    status=status, status_4k=status_4k)
-    return _linked_ctx(user_data={
-        "rq_search_results": {"version": 1, "by_key": {("movie", 1): r}},
-        "rq_search_version": 1,
-        "rq_perms": perms,
-    })
-
-
-async def test_confirm_offers_4k_button_when_permitted():
-    from seerr import PERMISSION_REQUEST_4K
-    ctx = _pickable_movie_ctx(perms=PERMISSION_REQUEST_4K)
-    upd = make_update(callback_data="rqm:1:movie:1", user_id=USER_ID)
-    state = await request_pick_media(upd, ctx)
-    assert state == RQ_CONFIRM
-    callbacks = [b.callback_data
-                 for row in upd.callback_query.edits[0]["reply_markup"].inline_keyboard
-                 for b in row]
-    assert "rqgo:1" in callbacks and "rqgo4k:1" in callbacks
-
-
-async def test_confirm_hides_4k_button_without_permission():
-    ctx = _pickable_movie_ctx(perms=0)
-    upd = make_update(callback_data="rqm:1:movie:1", user_id=USER_ID)
-    await request_pick_media(upd, ctx)
-    callbacks = [b.callback_data
-                 for row in upd.callback_query.edits[0]["reply_markup"].inline_keyboard
-                 for b in row]
-    assert "rqgo:1" in callbacks and "rqgo4k:1" not in callbacks
-
-
-async def test_available_movie_passes_through_to_4k_only_confirm():
-    from seerr import PERMISSION_REQUEST_4K
-    ctx = _pickable_movie_ctx(perms=PERMISSION_REQUEST_4K,
-                              status=MEDIA_STATUS_AVAILABLE)
-    upd = make_update(callback_data="rqm:1:movie:1", user_id=USER_ID)
-    state = await request_pick_media(upd, ctx)
-    assert state == RQ_CONFIRM
-    edit = upd.callback_query.edits[0]
-    assert "standard quality" in edit["text"]
-    callbacks = [b.callback_data
-                 for row in edit["reply_markup"].inline_keyboard for b in row]
-    assert "rqgo4k:1" in callbacks and "rqgo:1" not in callbacks
-
-
-async def test_available_movie_with_4k_also_covered_toasts():
-    from seerr import PERMISSION_REQUEST_4K
-    ctx = _pickable_movie_ctx(perms=PERMISSION_REQUEST_4K,
-                              status=MEDIA_STATUS_AVAILABLE,
-                              status_4k=MEDIA_STATUS_AVAILABLE)
-    upd = make_update(callback_data="rqm:1:movie:1", user_id=USER_ID)
-    state = await request_pick_media(upd, ctx)
-    assert state == RQ_PICK_MEDIA
-    assert any("including 4K" in a[0] for a in upd.callback_query.answers)
-
-
-async def test_available_movie_without_4k_permission_still_toasts():
-    ctx = _pickable_movie_ctx(perms=0, status=MEDIA_STATUS_AVAILABLE)
-    upd = make_update(callback_data="rqm:1:movie:1", user_id=USER_ID)
-    state = await request_pick_media(upd, ctx)
-    assert state == RQ_PICK_MEDIA
-    assert any("available" in a[0].lower() for a in upd.callback_query.answers)
-
 
 async def test_submit_4k_passes_flag_and_labels():
     ctx = _confirm_ctx()
@@ -682,61 +518,6 @@ async def test_resume_submit_request_without_draft_says_so():
 
 # --- 4K wording, blocklist, and quota-edge pins --------------------------------
 
-async def test_pending_movie_passes_through_with_requested_wording():
-    """force-4K wording must say 'requested', not 'available', when the
-    standard track is merely pending/processing."""
-    from seerr import PERMISSION_REQUEST_4K
-    ctx = _pickable_movie_ctx(perms=PERMISSION_REQUEST_4K,
-                              status=MEDIA_STATUS_PENDING)
-    upd = make_update(callback_data="rqm:1:movie:1", user_id=USER_ID)
-    state = await request_pick_media(upd, ctx)
-    assert state == RQ_CONFIRM
-    text = upd.callback_query.edits[0]["text"]
-    assert "Already requested in standard quality" in text
-    assert "Already available" not in text
-
-
-async def test_blocklisted_movie_toasts():
-    from seerr import MEDIA_STATUS_BLOCKLISTED
-    ctx = _pickable_movie_ctx(perms=0, status=MEDIA_STATUS_BLOCKLISTED)
-    upd = make_update(callback_data="rqm:1:movie:1", user_id=USER_ID)
-    state = await request_pick_media(upd, ctx)
-    assert state == RQ_PICK_MEDIA
-    assert any("requestable" in a[0] for a in upd.callback_query.answers)
-
-
-async def test_blocklisted_tv_toasts_instead_of_season_picker():
-    from seerr import MEDIA_STATUS_BLOCKLISTED
-    r = MediaResult("tv", 9, "Blocked Show", "2024", None,
-                    status=MEDIA_STATUS_BLOCKLISTED)
-    ctx = _linked_ctx(user_data={
-        "rq_search_results": {"version": 1, "by_key": {("tv", 9): r}},
-        "rq_search_version": 1,
-    })
-    upd = make_update(callback_data="rqm:1:tv:9", user_id=USER_ID)
-    state = await request_pick_media(upd, ctx)
-    assert state == RQ_PICK_MEDIA
-    ctx.bot_data["seerr"].get_tv_season_availability.assert_not_awaited()
-    assert any("requestable" in a[0] for a in upd.callback_query.answers)
-
-
-async def test_exhausted_quota_renders_used_up_warning():
-    ctx = _linked_ctx(user_data={
-        "rq_search_results": {
-            "version": 1,
-            "by_key": {("movie", 1): MediaResult("movie", 1, "New Movie",
-                                                 "2026", None, status=None)},
-        },
-        "rq_search_version": 1,
-    })
-    ctx.bot_data["seerr"].get_quota.return_value = _quota(remaining=0, limit=10)
-    upd = make_update(callback_data="rqm:1:movie:1", user_id=USER_ID)
-    await request_pick_media(upd, ctx)
-    text = upd.callback_query.edits[0]["text"]
-    assert "is used up" in text
-    assert "0 of 10" not in text
-
-
 async def test_from_ticket_jump_bumps_version():
     """Two consecutive from-ticket jumps must not share a version, or the
     first jump's still-gated buttons could act on the second flow."""
@@ -844,23 +625,6 @@ async def test_stale_season_na_toasts_instead_of_wrong_show_narration():
     text, alert = upd.callback_query.answers[0]
     assert alert  # stale toast, not "Season 3 is already available"
     assert "Season" not in text
-
-
-async def test_quota_preview_failure_degrades_to_no_line():
-    ctx = _linked_ctx(user_data={
-        "rq_search_results": {
-            "version": 1,
-            "by_key": {("movie", 1): MediaResult("movie", 1, "New Movie",
-                                                 "2026", None, status=None)},
-        },
-        "rq_search_version": 1,
-    })
-    ctx.bot_data["seerr"].get_quota.side_effect = RuntimeError("seerr down")
-    upd = make_update(callback_data="rqm:1:movie:1", user_id=USER_ID)
-    state = await request_pick_media(upd, ctx)
-    assert state == RQ_CONFIRM
-    text = upd.callback_query.edits[0]["text"]
-    assert "Quota" not in text and "MagicMock" not in text
 
 
 async def test_submit_reports_seasons_seerr_actually_granted():

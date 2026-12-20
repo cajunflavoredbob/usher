@@ -56,6 +56,8 @@ from bot.callback_prefixes import (
     SUBSCRIPTION_UNDO,
     FOLLOW_ADD,
     RQ_REMAINING,
+    TITLE_GO,
+    TITLE_GO_4K,
     TITLE_REQUEST,
     FOLLOW_DEL,
     TK_CLOSE,
@@ -822,7 +824,7 @@ async def run_relink_resume(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> b
 _GATE_EXEMPT_PREFIXES: Final = frozenset({
     RQ_INFO_DISMISS, DV_SIMILAR, PLEX_WATCHLIST_ADD, SUBSCRIPTION_ADD,
     SUBSCRIPTION_UNDO, FOLLOW_ADD, FOLLOW_DEL, DIGEST_INFO,
-    RQ_REMAINING, TITLE_REQUEST, RQ_ADMIN_APPROVE, RQ_ADMIN_DECLINE, RQ_ADMIN_RETRY,
+    RQ_REMAINING, TITLE_REQUEST, TITLE_GO, TITLE_GO_4K, RQ_ADMIN_APPROVE, RQ_ADMIN_DECLINE, RQ_ADMIN_RETRY,
     ACCESS_APPROVE, ACCESS_IGNORE, WHATS_NEW_SEND, WHATS_NEW_SKIP,
     WHATS_NEW_VIEW,
     ASK_ADMIN, FOLLOWUP_ANSWER, STUCK_PING,
@@ -923,6 +925,11 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     #  - Request and Request in 4K sit on title pages. Like Request
     #    remaining seasons they only open a season picker or confirm message
     #    (recorded, with its own buttons) and file nothing themselves.
+    #  - Request and Request in 4K on a title page opened from a /request
+    #    search file the Request themselves. Each carries the search's
+    #    version and acts only inside the open /request whose search drew it
+    #    (an older one says the menu is out of date), and the submit's
+    #    double-tap guard files it once.
     #  - A Digest entry's detail-card button: read-only, and a Digest DM is
     #    not recorded (it can be a day old when tapped).
     #  - Approve/Decline/Retry sit on the Admin's Request DMs. They are

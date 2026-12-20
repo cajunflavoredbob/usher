@@ -176,8 +176,8 @@ async def _render_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     entries = await _merged_list(store, user_id)
     if not entries:
         text = ("You have no Subscriptions. Tap Subscribe on a title's "
-                "detail card (🖼 in /request or /trending) to get a DM when "
-                "it becomes available.")
+                "page (a number in /request, or 🖼 in /trending) to get a DM "
+                "when it becomes available.")
         if subscription_dms_off(ctx.bot_data):
             text = f"You have no Subscriptions. {SUBSCRIPTION_DMS_OFF}"
         sent = await reply_method(text, reply_markup=InlineKeyboardMarkup(
