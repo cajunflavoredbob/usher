@@ -528,8 +528,7 @@ async def test_requester_ids_are_the_seerr_users_with_a_request_not_declined(
         seen["path"] = request.url.path
         return httpx.Response(200, json={"mediaInfo": {"requests": [
             {"status": REQUEST_STATUS_PENDING, "requestedBy": {"id": 7}},
-            {"status": REQUEST_STATUS_APPROVED, "is4k": True,
-             "requestedBy": {"id": 8}},
+            {"status": REQUEST_STATUS_APPROVED, "requestedBy": {"id": 8}},
             {"status": REQUEST_STATUS_DECLINED, "requestedBy": {"id": 9}},
             {"status": REQUEST_STATUS_PENDING, "requestedBy": None},
         ]}})
@@ -537,6 +536,19 @@ async def test_requester_ids_are_the_seerr_users_with_a_request_not_declined(
     client = _client(monkeypatch, handler)
     assert await client.get_requester_ids("movie", 550) == {7, 8}
     assert seen["path"].endswith("/movie/550")
+    await client.close()
+
+
+async def test_requester_ids_leave_out_4k_requests(monkeypatch):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"mediaInfo": {"requests": [
+            {"status": REQUEST_STATUS_PENDING, "requestedBy": {"id": 7}},
+            {"status": REQUEST_STATUS_APPROVED, "is4k": True,
+             "requestedBy": {"id": 8}},
+        ]}})
+
+    client = _client(monkeypatch, handler)
+    assert await client.get_requester_ids("movie", 550) == {7}
     await client.close()
 
 

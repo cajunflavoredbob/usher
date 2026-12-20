@@ -130,7 +130,7 @@ async def test_unsubscribe_shows_whenever_the_viewer_is_subscribed(
     assert not any(t.startswith("🔔") for t in main)
 
 
-async def test_a_user_without_a_link_sees_the_same_buttons_as_a_linked_one(
+async def test_a_user_without_a_link_is_offered_Request_or_Subscribe_by_the_titles_state(
         fresh_store):
     ctx = await _ctx(fresh_store, "stranger")
     await send_detail_card(ctx, USER_ID, _result("movie", None))
@@ -139,6 +139,33 @@ async def test_a_user_without_a_link_sees_the_same_buttons_as_a_linked_one(
     assert _main(ctx) == ["🔔 Subscribe"]
     await send_detail_card(ctx, USER_ID, _result("tv", MEDIA_STATUS_AVAILABLE))
     assert _main(ctx) == ["🔔 Subscribe"]
+
+
+async def test_a_user_without_a_link_sees_request_remaining_seasons_on_a_show_here(
+        fresh_store):
+    ctx = await _ctx(fresh_store, "stranger")
+    ctx.bot_data["seerr"].get_tv_season_availability.return_value = [
+        SeasonAvailability(1, False), SeasonAvailability(2, True)]
+    await send_detail_card(
+        ctx, USER_ID, _result("tv", MEDIA_STATUS_PARTIALLY_AVAILABLE))
+    assert _main(ctx) == ["🔔 Subscribe", "➕ Request remaining seasons"]
+
+
+async def test_a_user_without_a_link_who_taps_request_remaining_seasons_is_told_to_link_first(
+        fresh_store):
+    from bot.request_flow import remaining_seasons_ask
+    ctx = await _ctx(fresh_store, "stranger")
+    ctx.bot_data["seerr"].get_tv_season_availability.return_value = [
+        SeasonAvailability(1, False), SeasonAvailability(2, True)]
+    await send_detail_card(
+        ctx, USER_ID, _result("tv", MEDIA_STATUS_PARTIALLY_AVAILABLE))
+    _, buttons = _sent(ctx)
+    data = next(b.callback_data for b in buttons
+                if b.text == "➕ Request remaining seasons")
+    upd = make_update(callback_data=data, user_id=USER_ID)
+    await remaining_seasons_ask(upd, ctx)
+    assert "/link first" in upd.effective_message.reply_calls[-1]["text"]
+    ctx.bot_data["seerr"].create_request.assert_not_awaited()
 
 
 # --- 4K on a movie that is here -------------------------------------------------
@@ -308,7 +335,10 @@ async def test_a_user_without_a_link_who_taps_request_is_told_to_link_first(
 async def test_a_user_without_a_link_who_taps_subscribe_is_told_to_link_first(
         fresh_store):
     ctx = await _ctx(fresh_store, "stranger")
-    upd = make_update(callback_data=f"subadd:movie:{MOVIE}", user_id=USER_ID)
+    await send_detail_card(ctx, USER_ID, _result("movie", MEDIA_STATUS_PENDING))
+    _, buttons = _sent(ctx)
+    data = next(b.callback_data for b in buttons if b.text == "🔔 Subscribe")
+    upd = make_update(callback_data=data, user_id=USER_ID)
     await subscription_add(upd, ctx)
     assert any("/link first" in text and alert
                for text, alert in upd.callback_query.answers)

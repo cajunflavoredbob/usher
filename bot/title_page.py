@@ -17,10 +17,11 @@ viewer is subscribed."""
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Optional
 
 from seerr import (
+    COVERED_STATUSES,
     MEDIA_STATUS_AVAILABLE,
     MEDIA_STATUS_BLOCKLISTED,
     MEDIA_STATUS_PARTIALLY_AVAILABLE,
@@ -49,10 +50,6 @@ REQUEST_4K = "request_4k"
 SUBSCRIBE = "subscribe"
 UNSUBSCRIBE = "unsubscribe"
 REQUEST_REMAINING = "request_remaining"
-
-# A 4K track in one of these needs no 4K Request.
-_COVERED = (MEDIA_STATUS_PENDING, MEDIA_STATUS_PROCESSING,
-            MEDIA_STATUS_AVAILABLE)
 
 ARRIVAL_PROMISE = "📬 You requested this, so I'll DM you when it's available."
 
@@ -99,7 +96,7 @@ def title_buttons(r: MediaResult, viewer: Viewer) -> tuple[str, ...]:
         else:
             if viewer.watch_url:
                 out.append(WATCH_NOW)
-            if viewer.may_request_4k and (r.status_4k or 0) not in _COVERED:
+            if viewer.may_request_4k and (r.status_4k or 0) not in COVERED_STATUSES:
                 out.append(REQUEST_4K)
     if viewer.subscribed:
         out.append(UNSUBSCRIBE)
@@ -125,8 +122,8 @@ async def _may_request_4k(ctx, viewer_id: int) -> bool:
 
 async def _told_on_arrival(bot_data: dict, viewer_id: int,
                            tmdb_id: int) -> bool:
-    """The viewer Requested this movie and the Admin has Request updates to
-    requesters on. False when either lookup fails."""
+    """The viewer holds a standard (not 4K) Request of this movie and the
+    Admin has Request updates to requesters on. False when either lookup fails."""
     settings_store = bot_data.get("settings_store")
     if settings_store is not None and not settings_store.settings.tg_notify_requester:
         return False
@@ -144,24 +141,26 @@ async def _told_on_arrival(bot_data: dict, viewer_id: int,
 
 async def read_viewer(ctx, viewer_id: int, r: MediaResult) -> Viewer:
     """The viewer's side of `r`'s page, looking up only what its state needs.
-    Only a Linked user or the Admin can get Request remaining seasons,
-    Request in 4K and the promise line."""
+    Only a Linked user or the Admin can get Request in 4K; the promise line
+    also needs the viewer's own Link with a Seerr id."""
     state = title_state(r)
     following = await subscribe_state(ctx.bot_data, viewer_id, r.media_type,
                                       r.tmdb_id)
+    viewer = Viewer(subscribed=bool(following))
     may_act = following is not None
     seerr = ctx.bot_data["seerr"]
-    seasons_left = watch = may_4k = told = None
     if r.media_type == "tv":
-        if may_act and state in (ON_ITS_WAY, HERE):
-            seasons_left = await requestable_seasons(seerr, r.tmdb_id)
+        if state in (ON_ITS_WAY, HERE):
+            left = await requestable_seasons(seerr, r.tmdb_id)
+            viewer = replace(viewer, seasons_left=bool(left))
     elif state == HERE:
         button = await watch_now_button(seerr, "movie", r.tmdb_id)
-        watch = button.url if button is not None else None
+        if button is not None:
+            viewer = replace(viewer, watch_url=button.url)
         if may_act:
-            may_4k = await _may_request_4k(ctx, viewer_id)
+            viewer = replace(viewer, may_request_4k=await _may_request_4k(
+                ctx, viewer_id))
     elif state == ON_ITS_WAY and may_act:
-        told = await _told_on_arrival(ctx.bot_data, viewer_id, r.tmdb_id)
-    return Viewer(subscribed=bool(following), seasons_left=bool(seasons_left),
-                  watch_url=watch, may_request_4k=bool(may_4k),
-                  told_on_arrival=bool(told))
+        viewer = replace(viewer, told_on_arrival=await _told_on_arrival(
+            ctx.bot_data, viewer_id, r.tmdb_id))
+    return viewer

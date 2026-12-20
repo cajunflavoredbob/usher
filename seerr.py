@@ -104,6 +104,10 @@ MEDIA_STATUS_AVAILABLE = 5
 MEDIA_STATUS_BLOCKLISTED = 6
 MEDIA_STATUS_DELETED = 7
 
+# A tier's track in one of these needs no new Request for that tier.
+COVERED_STATUSES = (MEDIA_STATUS_PENDING, MEDIA_STATUS_PROCESSING,
+                    MEDIA_STATUS_AVAILABLE)
+
 # Webhook notification-type bits the bot handles, with the label Seerr's UI
 # shows for each checkbox. Excludes ISSUE_REOPENED (optional: it only reopens the follow-up record) and
 # MEDIA_AUTO_REQUESTED (silent). The /status webhook check uses it to flag
@@ -778,15 +782,15 @@ class SeerrClient:
 
     async def get_requester_ids(self, media_type: str,
                                 tmdb_id: int) -> set[int]:
-        """Seerr user ids of the title's Requests that were not declined,
-        either tier. Empty for a title Seerr has no record of. Admin key."""
+        """Seerr user ids of the title's standard (not 4K) Requests that were
+        not declined. Empty for a title Seerr has no record of. Admin key."""
         endpoint = "movie" if media_type == "movie" else "tv"
         r = await execute(self._client, "GET", f"/{endpoint}/{tmdb_id}", service=_SERVICE)
         d = _json_or_raise(r, what="media requests")
         out: set[int] = set()
         for req in (d.get("mediaInfo") or {}).get("requests") or []:
             req = req or {}
-            if req.get("status") == REQUEST_STATUS_DECLINED:
+            if req.get("status") == REQUEST_STATUS_DECLINED or req.get("is4k"):
                 continue
             uid = (req.get("requestedBy") or {}).get("id")
             if isinstance(uid, int):

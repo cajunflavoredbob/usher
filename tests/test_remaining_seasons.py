@@ -82,16 +82,6 @@ async def test_detail_card_has_no_button_when_the_lookup_fails():
     assert not any(c.startswith("rqrem") for c in _cbs(kb))
 
 
-async def test_detail_card_has_no_button_for_an_unlinked_viewer():
-    show = MediaResult("tv", SHOW, "T", "2008", None,
-                       status=MEDIA_STATUS_PARTIALLY_AVAILABLE)
-    ctx = make_ctx(admin_id=ADMIN_ID, link=None)
-    ctx.bot_data["seerr"].get_tv_season_availability.return_value = _seasons((1, True))
-    await send_detail_card(ctx, USER_ID, show)
-    kb = ctx.bot.send_message.call_args.kwargs["reply_markup"]
-    assert not any(c.startswith("rqrem") for c in _cbs(kb))
-
-
 async def test_availability_notice_shows_button_when_a_season_is_requestable():
     app = _linked_ctx().application
     app.bot_data["store"].pop_subscribers.return_value = [USER_ID]

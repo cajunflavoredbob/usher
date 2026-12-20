@@ -1,7 +1,8 @@
-"""The "Request remaining seasons" button: shown on a show's detail card and
-availability notice to a Linked user when the season availability lookup
-finds at least one season a new Request would stick for. The tap handlers
-live in bot.request_flow (they share its confirm and error wording)."""
+"""The "Request remaining seasons" button: shown on a show's title page, and
+on its availability notice to a Linked user or the Admin, when the season
+availability lookup finds at least one season a new Request would stick for.
+The tap handlers live in bot.request_flow (they share its confirm and error
+wording)."""
 from __future__ import annotations
 
 import logging

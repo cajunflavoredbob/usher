@@ -51,10 +51,9 @@ from telegram.ext import (
 
 from http_util import neutral_service_names, user_friendly_message
 from seerr import (
+    COVERED_STATUSES,
     MEDIA_STATUS_AVAILABLE,
     MEDIA_STATUS_BLOCKLISTED,
-    MEDIA_STATUS_PENDING,
-    MEDIA_STATUS_PROCESSING,
     REQUEST_STATUS_APPROVED,
     DuplicateRequestError,
     MediaResult,
@@ -187,10 +186,6 @@ def _replaced(update, ctx) -> bool:
 # Availability annotations for the search list come from
 # bot.media_card.STATUS_NOTES (shared with the detail cards): UNKNOWN/DELETED
 # get none, they're plainly requestable.
-
-# Standard-track statuses that mean "a plain request would bounce".
-_COVERED_STATUSES = (MEDIA_STATUS_PENDING, MEDIA_STATUS_PROCESSING,
-                     MEDIA_STATUS_AVAILABLE)
 
 _STALE_MENU_TOAST = "That menu is from an older search: use the newest one."
 
@@ -522,12 +517,12 @@ def _coverage_verdict(ctx: ContextTypes.DEFAULT_TYPE, media_type: str,
     # before the user invests in the season picker just to be told no.
     if status == MEDIA_STATUS_BLOCKLISTED:
         return "That title isn't requestable here 🚫", False
-    if media_type == "movie" and status in _COVERED_STATUSES:
+    if media_type == "movie" and status in COVERED_STATUSES:
         # Standard track already covered. A 4K-permitted user can still
         # want the 4K copy, so pass through to a 4K-only confirm unless
         # the 4K track is covered too.
         perms = ctx.user_data.get("rq_perms", 0)
-        covered_4k = (selected.status_4k or 0) in _COVERED_STATUSES
+        covered_4k = (selected.status_4k or 0) in COVERED_STATUSES
         if can_request_4k(perms, "movie") and not covered_4k:
             return None, True
         if status == MEDIA_STATUS_AVAILABLE:
@@ -577,6 +572,35 @@ def _in_latest_browse(ctx: ContextTypes.DEFAULT_TYPE,
         return True
     return any(r.media_type == media_type and r.tmdb_id == tmdb_id
                for r in ctx.user_data.get("dv_results") or [])
+
+
+def _start_draft_from_tap(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
+                          hub: Optional[str]) -> None:
+    """Make a title tap that passed the gate and the coverage check the
+    tapper's /request draft: forget a Request for someone pick, end every
+    open flow, keep the gate's rq_perms and claim the draft."""
+    _forget_behalf_pick(update, ctx)
+    set_hub_origin(ctx, hub)
+    # Another flow may still be parked in a pick state, an open /request
+    # included; end everything so no stale flow can fire a timeout notice
+    # mid-request. Ending an open /request pops its rq_* keys, rq_perms (just
+    # cached by the gate) among them, so put it back: the confirm needs it
+    # for the 4K button.
+    perms = ctx.user_data.get("rq_perms")
+    force_end_flow_conversations(ctx, update)
+    if perms is not None:
+        ctx.user_data["rq_perms"] = perms
+    claim_draft(ctx, update, RQ_OWNER_KEY, hub=hub)
+
+
+def _set_draft_media(ctx: ContextTypes.DEFAULT_TYPE, media: dict) -> None:
+    """Store a tapped title as the draft's media under a new list version."""
+    # Bump the version even though these entries run no search: two
+    # consecutive taps must not share a version, or the first tap's
+    # still-gated season/confirm buttons would pass the version check and
+    # act on the second flow's draft.
+    ctx.user_data["rq_search_version"] = _current_version(ctx) + 1
+    ctx.user_data["rq_media"] = media
 
 
 async def request_from_ticket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
@@ -646,19 +670,9 @@ async def request_from_ticket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
     # The jump files for the tapper. Only a tap that goes ahead forgets a
     # Request for someone pick: a refused one leaves the open flow's pick, and
     # a tap in another chat leaves the DM's.
-    _forget_behalf_pick(update, ctx)
-    set_hub_origin(ctx, hub)
-    # Another flow may still be parked in a pick state, an open /request
-    # included; end everything so no stale flow can fire a timeout notice
-    # mid-request. Ending an open /request pops its rq_* keys, rq_perms (just
-    # cached by the gate above) among them, so put it back: the confirm needs
-    # it for the 4K button. The force-end can't move before the gate, because
-    # the coverage refusal above must leave an open /request alone.
-    perms = ctx.user_data.get("rq_perms")
-    force_end_flow_conversations(ctx, update)
-    if perms is not None:
-        ctx.user_data["rq_perms"] = perms
-    claim_draft(ctx, update, RQ_OWNER_KEY, hub=hub)
+    # The force-end can't move before the gate, because the coverage refusal
+    # above must leave an open /request alone.
+    _start_draft_from_tap(update, ctx, hub)
     try:
         media_type, tmdb_id, _ = _split_jump(q.data)
     except (ValueError, AttributeError):
@@ -676,16 +690,12 @@ async def request_from_ticket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
             title, year = await seerr.get_media_title(media_type, tmdb_id)
         except Exception:
             title, year = f"TMDb {tmdb_id}", ""
-    # Bump the version even though this entry runs no search: two
-    # consecutive from-ticket jumps must not share a version, or the first
-    # jump's still-gated season/confirm buttons would pass the version
-    # check and act on the second flow's draft.
-    ctx.user_data["rq_search_version"] = _current_version(ctx) + 1
-    ctx.user_data["rq_media"] = {"type": media_type, "tmdb_id": tmdb_id,
-                                 "title": title, "year": year}
+    media = {"type": media_type, "tmdb_id": tmdb_id,
+             "title": title, "year": year}
     if force_4k:
-        ctx.user_data["rq_media"]["force_4k"] = True
-        ctx.user_data["rq_media"]["std_status"] = tapped.status or 0
+        media["force_4k"] = True
+        media["std_status"] = tapped.status or 0
+    _set_draft_media(ctx, media)
     if media_type == "tv":
         return await _show_season_picker(update, ctx)
     return await _show_confirm(update, ctx)
@@ -722,19 +732,10 @@ async def request_from_title_page(update: Update,
     if refusal:
         await q.message.reply_text(f"{r.title}: {refusal}")
         return keep
-    _forget_behalf_pick(update, ctx)
-    set_hub_origin(ctx, hub)
-    # As in request_from_ticket: the force-end pops rq_perms, which the
-    # confirm's 4K button needs.
-    perms = ctx.user_data.get("rq_perms")
-    force_end_flow_conversations(ctx, update)
-    if perms is not None:
-        ctx.user_data["rq_perms"] = perms
-    claim_draft(ctx, update, RQ_OWNER_KEY, hub=hub)
-    ctx.user_data["rq_search_version"] = _current_version(ctx) + 1
-    ctx.user_data["rq_media"] = {
+    _start_draft_from_tap(update, ctx, hub)
+    _set_draft_media(ctx, {
         "type": media_type, "tmdb_id": tmdb_id, "title": r.title,
-        "year": r.year, "force_4k": force_4k, "std_status": r.status or 0}
+        "year": r.year, "force_4k": force_4k, "std_status": r.status or 0})
     if media_type == "tv":
         return await _show_season_picker(update, ctx, as_reply=True)
     return await _show_confirm(update, ctx, as_reply=True)
