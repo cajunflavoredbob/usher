@@ -259,7 +259,7 @@ async def test_with_two_reporter_languages_the_admin_gets_a_picker_ordered_repor
              if d.startswith(TK_FIX_SUB_LANG)]
     assert sorted(codes[:2]) == ["de", "fr"]
     assert codes[2:] == ["es", "en"]
-    assert buttons[-1] == ("⬅️ Back", f"{TK_BACK}:5")
+    assert buttons[-1] == ("⬅️ Ticket", f"{TK_BACK}:5")
     assert edit["text"].endswith("Which language is missing?")
     assert bz.movie_searches == []
     assert ctx.bot.send_message.await_count == 0
@@ -490,7 +490,7 @@ async def test_the_pickers_back_returns_to_where_the_card_was_opened_from(
                                    user_id=ADMIN), *card)
     await tk_fix_subtitles(upd, ctx)
     assert _flat(upd.callback_query.edits[-1]["reply_markup"])[-1] == (
-        "⬅️ Back", back)
+        "⬅️ Ticket", back)
 
 
 async def test_a_failed_read_while_drawing_the_fix_menu_does_not_hide_the_subtitle_actions(

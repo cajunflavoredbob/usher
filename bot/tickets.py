@@ -768,8 +768,7 @@ async def tk_fix_subtitles(update: Update,
     rows = language_buttons(
         options,
         lambda code: f"{TK_FIX_SUB_LANG}:{ticket_id}:{choice}:{code}")
-    rows.append([InlineKeyboardButton(
-        "⬅️ Back", callback_data=f"{back}:{ticket_id}")])
+    rows.append([_ticket_back_button(ticket_id, from_list, from_dm)])
     await _edit_result(
         q, ctx, f"🔧 {action_name} for #{ticket_id}\n"
         f"{PICKER_QUESTION[choice]}", InlineKeyboardMarkup(rows))

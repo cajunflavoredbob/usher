@@ -854,7 +854,7 @@ async def test_a_subtitles_ticket_on_one_episode_with_bazarr_offers_the_four_cho
     state, _, reply = await _describe(ctx)
     assert state == PICK_SUBTITLE_FIX
     labels = [b[0] for b in _buttons(reply["reply_markup"])]
-    assert labels == ["No subtitles", "Wrong subtitles", "Out of sync",
+    assert labels == ["🔎 No subtitles", "Wrong subtitles", "Out of sync",
                       "📨 Report to Admin"]
     assert "delete" not in reply["text"].lower()
     assert "touching the video" in reply["text"]
@@ -2470,3 +2470,16 @@ async def test_admin_search_on_a_separate_language_still_points_to_replace_or_sy
         _bd(bz), {"type": "movie", "tmdb_id": 600}, None, None,
         sfx.CHOICE_NONE, "en", admin=True)
     assert "Use Replace subtitles or Sync subtitles" in refusal.text
+
+
+async def test_the_timeout_message_offers_no_leave_it_beside_add_a_comment(
+        fresh_store, tmp_db_path):
+    ctx = _poll_ctx(fresh_store, FakeBazarr())
+    sid, _ = await _started(fresh_store)
+    _expire(tmp_db_path, sid)
+    await sfx.poll_subtitle_searches(ctx)
+    (dm,) = ctx.bot.send_message.await_args_list
+    row = [(b.text, b.callback_data)
+           for b in dm.kwargs["reply_markup"].inline_keyboard[0]]
+    assert row == [("💬 Add a comment", "resolve:88:no"),
+                   ("🙅 No, leave it", "resolve:88:skip")]

@@ -1093,7 +1093,10 @@ async def _finish_unfound(ctx, search, outcome: str, card: str, head: str,
               else "Want to add a comment for the admin to follow up?"]
     keyboard = [[InlineKeyboardButton(
         "💬 Add a comment",
-        callback_data=f"{RESOLVE}:{search.ticket_id}:no")]]
+        callback_data=f"{RESOLVE}:{search.ticket_id}:no"),
+        InlineKeyboardButton(
+            "🙅 No, leave it",
+            callback_data=f"{RESOLVE}:{search.ticket_id}:skip")]]
     if search.user_id != admin_id:
         keyboard.append([ask_admin_button(search.ticket_id, ASK_LABEL)])
     await _send(ctx, search, lines, keyboard)

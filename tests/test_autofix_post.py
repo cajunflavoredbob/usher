@@ -279,3 +279,17 @@ async def test_turning_the_add_new_linked_users_box_on_leaves_the_list_as_it_is(
     await _post(client, {"autofix_add_new_linked": "on",
                          "autofix_shown": SHOWN, "autofix_ids": "1000"})
     assert client.store.settings.allowed_autofix_telegram_ids == [1000]
+
+
+async def test_the_repeats_note_names_every_repeat_that_blocklists_and_the_one_that_does_not(client):
+    body = await (await client.get("/admin/autofix", cookies=_cookies())).text()
+    assert "what looks like the same release, or an Audio Ticket's file that still lacks the original language" in body
+    assert "A missing Subtitles language never triggers it" in body
+    assert "Admin Fixes never trigger it" in body
+
+
+async def test_the_auto_fix_page_lede_matches_what_each_ticket_type_gets(client):
+    body = await (await client.get("/admin/autofix", cookies=_cookies())).text()
+    assert "On a Video or Audio Ticket, Radarr or Sonarr deletes the file" in body
+    assert "an Audio Ticket also blocklists the release it can identify" in body
+    assert "a Subtitles Ticket for one episode or a movie gets a subtitle fix that leaves the video alone" in body

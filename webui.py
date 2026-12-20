@@ -809,9 +809,11 @@ SCRIPT = """
     var old = btn.querySelector('.test-overlay');
     if (old) old.remove();
     var ov = document.createElement('span');
-    ov.className = 'test-overlay' + (ok === null ? '' : (ok ? ' pass' : ' fail'))
+    var neutral = ok === null || ok === 'none';
+    ov.className = 'test-overlay' + (neutral ? '' : (ok ? ' pass' : ' fail'))
                  + (fade ? ' show' : '');
-    ov.textContent = ok === null ? 'Testing\\u2026' : (ok ? 'PASS \\u2713' : 'FAIL \\u2717');
+    ov.textContent = ok === null ? 'Testing\\u2026' : ok === 'none'
+      ? 'Nothing tested' : (ok ? 'PASS \\u2713' : 'FAIL \\u2717');
     btn.appendChild(ov);
     if (fade) setTimeout(function () { if (ov.parentNode) ov.remove(); }, 5000);
   }
@@ -855,7 +857,7 @@ SCRIPT = """
         err.reason = data.detail;
         throw err;
       }
-      var allOk = true;
+      var allOk = true, tested = 0;
       data.results.forEach(function (r) {
         var li = document.createElement('li');
         var word = document.createElement('b');
@@ -865,6 +867,7 @@ SCRIPT = """
         li.appendChild(document.createTextNode(' ' + r.title + ': ' + r.detail));
         list.appendChild(li);
         if (r.ok === false) allOk = false;
+        if (r.ok !== null) tested++;
         var row = document.querySelector('a.row[data-key="' + r.key + '"] .row-status');
         if (row && r.status_html) row.outerHTML = r.status_html;
       });
@@ -872,7 +875,7 @@ SCRIPT = """
       if (banners && typeof data.banners_html === 'string')
         banners.innerHTML = data.banners_html;
       list.hidden = false;
-      showResult(testAll, allOk, true);
+      showResult(testAll, tested ? allOk : 'none', true);
     } catch (e) {
       showResult(testAll, false, true);
       var li = document.createElement('li');
@@ -1191,9 +1194,12 @@ TOPICS = (
            "What Usher does when a Request fails to download."),
     _Topic("autofix", "Auto-fix", "features",
            "Who can use it, the daily limit, repeats",
-           "On a Video, Audio, or Subtitles Ticket, Radarr or Sonarr deletes "
-           "the file and searches for a replacement. The Radarr and Sonarr "
-           "connections have their own pages."),
+           "On a Video or Audio Ticket, Radarr or Sonarr deletes the file and "
+           "searches for a replacement; an Audio Ticket also blocklists the "
+           "release it can identify. With Bazarr set up, a Subtitles Ticket "
+           "for one episode or a movie gets a subtitle fix that leaves the "
+           "video alone. The Radarr and Sonarr connections have their own "
+           "pages."),
     _Topic("tickets", "Tickets", "features",
            "Follow-ups and auto-close",
            "What Usher does with Tickets that stay open."),
@@ -1984,7 +1990,7 @@ def _form_autofix(c: _Ctx) -> str:
     <input type="checkbox" id="autofix-blocklist-on-repeat" name="autofix_blocklist_on_repeat"{v.checked("autofix_blocklist_on_repeat")}>
     Auto-fix blocklists on a repeat
   </label>
-  <div class="note">When a Reporter's Auto-fix brings back what looks like the same release, Usher runs Mark Failed once by itself: it blocklists that release and searches again. Off by default. Risks: a good release can be blocklisted when the download client was at fault; the only available release can be removed; and the blocklist grows. Admin Fixes never trigger it.</div>
+  <div class="note">When a Reporter's Auto-fix brings back what looks like the same release, or an Audio Ticket's file that still lacks the original language, Usher runs Mark Failed once by itself: it blocklists the release it can identify, deletes the file and searches again. A missing Subtitles language never triggers it, because the subtitle service may not have fetched yet. Off by default. Risks: a good release can be blocklisted when the download client was at fault; the only available release can be removed; and the blocklist grows. Admin Fixes never trigger it.</div>
 
   <div class="btn-row divided">
     <button type="submit">Save</button>{c.marker("autofix")}
