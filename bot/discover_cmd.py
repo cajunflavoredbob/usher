@@ -5,7 +5,8 @@ back row (trending_hub). Every result is
 immediately requestable via the request conversation's jump entry point,
 and its 🖼 buttons open a title page like the one a number in /request
 search results opens, but without the remaining-limit line, and its
-Request opens the confirm step.
+Request opens the season picker for a show or the confirm step for a
+movie.
 
 The rule for these lists: no other user's identifiable activity. The TMDB
 lists show none; "Popular here this week" (only with Tautulli linked) shows

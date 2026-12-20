@@ -82,7 +82,9 @@ async def test_an_older_lists_number_after_a_shows_request_keeps_the_step(
 
 async def test_a_forged_request_in_4k_for_a_show_opens_no_season_picker(h):
     """A forged Request in 4K tap for a show opens no season picker.
-    (The page never draws one: bot/title_page.py:97.)"""
+    (The request conversation takes Request in 4K only for a movie:
+    bot/request_flow.py:267. The page never draws one for a show:
+    bot/title_page.py:97.)"""
     version, listing = await _show_request(h, at_confirm=False)
     await h.tap(f"{RQ_MEDIA}:{version}:tv:9", listing)  # the page again
     sent = len(h.sent)
