@@ -16,11 +16,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from bot.callback_prefixes import INV_DONE, INV_GO, RQ_GO
+from bot.callback_prefixes import INV_DONE, INV_GO
 from seerr import CreatedIssue, CreatedRequest, REQUEST_STATUS_APPROVED
 from tests._handler_harness import make_ctx, make_update
 from tests.test_flows_across_chats import (DM_ID, GROUP_ID, USER_ID, _Rig,
-                                           _request_to_confirm)
+                                           _go, _request_to_page)
 
 
 @pytest.fixture
@@ -92,9 +92,10 @@ async def test_a_request_cancelled_while_sending_arms_no_timeout(jq_rig):
     call, started, release = _blocking(
         CreatedRequest(id=9, status=REQUEST_STATUS_APPROVED))
     rig.seerr.create_request = AsyncMock(side_effect=call)
-    version = await _request_to_confirm(rig, DM_ID, "movie x")
+    version = await _request_to_page(rig, DM_ID, "movie x")
     task = await _cancel_while(
-        rig, rig.tap(DM_ID, f"{RQ_GO}:{version}", rig.last_menu(DM_ID)), started)
+        rig, rig.tap(DM_ID, _go(version, "movie x"), rig.last_menu(DM_ID)),
+        started)
     release.set()
     await asyncio.wait_for(task, 5)
     rig.seerr.create_request.assert_awaited_once()
