@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Trusted Proxies on the panel's Password page** (#147): the reverse proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` Usher believes can now be set in the panel, as IPs or CIDRs separated by commas. A save applies at once, with no restart. Invalid entries are refused with a message naming them, and the typed text stays in the box. Blank means forwarded headers are ignored. The `TRUSTED_PROXIES` variable now only seeds the setting once, on a fresh install or into settings saved by an older version, so an upgrade changes nothing; after that the panel's value wins, and a blank saved in the panel stays blank. Invalid entries in the variable are still logged and left out.
+
 ### Fixed
 
 - **Quick comments on a Ticket notify the right person**: when two people commented on a Ticket close together, the "New comment" notice could go to the person who wrote the comment and not to the other one. Usher now finds the writer by matching the comment's text against the Ticket's comments, not by taking the newest commenter. When the writer can't be told (the same text from different people, or no match), the Reporter and the Admin are both notified, once each. The username match still applies when the Ticket can't be fetched or Seerr omits the user ids. The Reminder job still goes by the newest commenter.

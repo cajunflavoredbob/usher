@@ -569,8 +569,9 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.bot_data["admin_id"] = admin_id
     app.bot_data["http_port"] = http_port
     app.bot_data["http_bind"] = http_bind
-    app.bot_data["trusted_proxies"] = parse_trusted_proxies(
-        os.environ.get("TRUSTED_PROXIES", ""))
+    # One list shared with the panel, which updates it in place on a save.
+    app.bot_data["trusted_proxies"] = list(parse_trusted_proxies(
+        settings_store.settings.trusted_proxies))
 
     _build_clients_from_settings(app)
 
@@ -1355,7 +1356,8 @@ async def _run_setup_only(settings_store: SettingsStore, session_secret: bytes,
         settings_path=settings_path,
         db_path=Path(db_path),
         on_settings_changed=_on_settings_changed,
-        trusted_proxies=parse_trusted_proxies(os.environ.get("TRUSTED_PROXIES", "")),
+        trusted_proxies=list(parse_trusted_proxies(
+            settings_store.settings.trusted_proxies)),
         http_port=http_port,
         enc_key_path=_encryption_key_path(data_dir),
     )

@@ -291,19 +291,34 @@ def audit(event: str, *, user: str = "-", ip: str = "-", **extra) -> None:
 
 # --- Secure-cookie + IP detection ---
 
-def parse_trusted_proxies(raw: str) -> tuple:
-    """Parse a comma-separated list of CIDRs (or bare IPs) into networks.
-    Invalid entries are logged and skipped rather than failing startup."""
-    networks = []
+def split_trusted_proxies(raw: str) -> tuple[list[str], list[str]]:
+    """Split a comma-separated list of CIDRs (or bare IPs) into (valid
+    entries, invalid entries), each as typed and in order."""
+    valid: list[str] = []
+    invalid: list[str] = []
     for part in (raw or "").split(","):
         part = part.strip()
         if not part:
             continue
         try:
-            networks.append(ipaddress.ip_network(part, strict=False))
+            ipaddress.ip_network(part, strict=False)
         except ValueError:
-            logger.warning("TRUSTED_PROXIES entry %r is not a valid IP/CIDR; ignored", part)
-    return tuple(networks)
+            invalid.append(part)
+        else:
+            valid.append(part)
+    return valid, invalid
+
+
+def parse_trusted_proxies(raw: str, *, warn: bool = False) -> tuple:
+    """Parse a comma-separated list of CIDRs (or bare IPs) into networks.
+    Invalid entries are skipped, and logged when warn is set (the
+    TRUSTED_PROXIES environment value), never failing startup."""
+    valid, invalid = split_trusted_proxies(raw)
+    if warn:
+        for part in invalid:
+            logger.warning(
+                "TRUSTED_PROXIES entry %r is not a valid IP/CIDR; ignored", part)
+    return tuple(ipaddress.ip_network(part, strict=False) for part in valid)
 
 
 def _trusted_networks(request) -> tuple:
@@ -356,7 +371,7 @@ _warned_untrusted_forwarded = False
 
 def _warn_untrusted_forwarded(request, peer: str) -> None:
     """Log once per process when a peer that is not a trusted proxy sends
-    X-Forwarded-For: the usual sign of a reverse proxy with TRUSTED_PROXIES
+    X-Forwarded-For: the usual sign of a reverse proxy with Trusted Proxies
     unset, where every client then shares the proxy's address."""
     global _warned_untrusted_forwarded
     if _warned_untrusted_forwarded:
@@ -367,9 +382,10 @@ def _warn_untrusted_forwarded(request, peer: str) -> None:
     _warned_untrusted_forwarded = True
     logger.warning(
         "Request from %s carries X-Forwarded-For but that address is not in "
-        "TRUSTED_PROXIES, so the header is ignored and every client behind it "
-        "shares one login-throttle address. If %s is your reverse proxy, set "
-        "TRUSTED_PROXIES to its IP or CIDR.", peer, peer)
+        "Trusted Proxies, so the header is ignored and every client behind it "
+        "shares one login-throttle address. If %s is your reverse proxy, add "
+        "its IP or CIDR to Trusted Proxies on the admin panel's Password page.",
+        peer, peer)
 
 
 def throttle_address(ip: str) -> str:
@@ -392,7 +408,7 @@ def throttle_address(ip: str) -> str:
 def client_ip(request) -> str:
     """Client IP for throttling/audit. The socket peer is the only value an
     attacker can't choose, so X-Forwarded-For is honored ONLY when the peer
-    is a configured trusted proxy (TRUSTED_PROXIES env, CIDR list) -- and
+    is a configured trusted proxy (the Trusted Proxies setting, CIDR list) -- and
     then by walking the chain right-to-left past trusted hops, so a spoofed
     value prepended by the client can never win. With no trusted proxies
     the header is ignored entirely (it previously keyed the login throttle,

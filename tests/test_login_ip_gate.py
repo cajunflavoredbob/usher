@@ -235,7 +235,7 @@ def test_untrusted_peer_with_forwarded_for_warns_once(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING, logger=auth_util.logger.name):
         assert auth_util.client_ip(req) == "192.0.2.10"
         assert auth_util.client_ip(req) == "192.0.2.10"
-    hits = [r for r in caplog.records if "TRUSTED_PROXIES" in r.getMessage()]
+    hits = [r for r in caplog.records if "Trusted Proxies" in r.getMessage()]
     assert len(hits) == 1
 
 
@@ -245,4 +245,4 @@ def test_no_warning_without_forwarded_for(monkeypatch, caplog):
     req = SimpleNamespace(remote="192.0.2.10", headers={}, app={})
     with caplog.at_level(logging.WARNING, logger=auth_util.logger.name):
         auth_util.client_ip(req)
-    assert not [r for r in caplog.records if "TRUSTED_PROXIES" in r.getMessage()]
+    assert not [r for r in caplog.records if "Trusted Proxies" in r.getMessage()]

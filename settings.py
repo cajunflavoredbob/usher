@@ -3,9 +3,11 @@
 settings.json under /data is the source of truth for panel settings
 (ADR 0005). Env vars seed it on first run, and again if settings.json is
 unreadable; a blank bot token or Admin id is also filled from the
-environment at start. Deployment variables (TRUSTED_PROXIES, WEBHOOK_PORT,
-DATA_DIR, USHER_ENCRYPTION_KEY and similar) are read from the environment
-at every start.
+environment at start. TRUSTED_PROXIES seeds the Trusted Proxies setting the
+same way, and also fills it once into a settings.json that has no such key
+(saved by an older version). Deployment variables (WEBHOOK_PORT, DATA_DIR,
+USHER_ENCRYPTION_KEY and similar) are read from the environment at every
+start.
 
 Includes admin password helpers (pbkdf2_sha256, stdlib-only) and the
 session-secret loader used by the webui.
@@ -30,6 +32,7 @@ import httpx
 
 import conn_status
 from former_name import legacy_env, legacy_key
+from auth_util import split_trusted_proxies
 from fsutil import atomic_write_bytes
 
 logger = logging.getLogger("usher.settings")
@@ -281,6 +284,11 @@ class Settings:
     autoclose_days: int = DEFAULT_AUTOCLOSE_DAYS
     followup_reminder_text: str = DEFAULT_FOLLOWUP_REMINDER_TEXT
     webhook_secret: str = ""
+    # Trusted Proxies: comma-separated IPs or CIDRs of the reverse proxies
+    # whose X-Forwarded-For / X-Forwarded-Proto Usher believes. Blank means
+    # those headers are ignored. A missing key (an older settings.json) is
+    # not the same as blank: see SettingsStore._load_or_seed.
+    trusted_proxies: str = ""
     # Admin dismissed the "Seerr's New Plex Sign-In is enabled" banner.
     # Cleared automatically whenever a check observes the setting OFF, so
     # the warning re-arms only on an off -> on transition.
@@ -438,6 +446,7 @@ class Settings:
             followup_reminder_text=reminder_text_or_default(
                 data.get("followup_reminder_text")),
             webhook_secret=data.get("webhook_secret", "") or "",
+            trusted_proxies=str(data.get("trusted_proxies") or "").strip(),
             seerr_new_plex_login_ack=bool(data.get("seerr_new_plex_login_ack")),
             webhook_pending=bool(data.get("webhook_pending")),
             test_results=conn_status.clean(data.get("test_results")),
@@ -447,6 +456,17 @@ class Settings:
                 password_version=int(admin_data.get("password_version") or 0),
             ),
         )
+
+
+def _trusted_proxies_from_env() -> str:
+    """TRUSTED_PROXIES as the setting stores it: the valid entries, comma
+    separated. Invalid ones are logged and left out, so the panel's field
+    can be saved as it shows."""
+    valid, invalid = split_trusted_proxies(os.environ.get("TRUSTED_PROXIES", ""))
+    for part in invalid:
+        logger.warning(
+            "TRUSTED_PROXIES entry %r is not a valid IP/CIDR; ignored", part)
+    return ", ".join(valid)
 
 
 class SettingsStore:
@@ -472,6 +492,12 @@ class SettingsStore:
                 logger.info("Loaded settings from %s", self.path)
                 s = Settings.from_dict(data)
                 migrated = digest_needs_migration(data)
+                # A file saved before the Trusted Proxies setting has no such
+                # key: fill it from the environment once and save it, so an
+                # upgrade changes nothing. A saved blank is a key, and stays.
+                if "trusted_proxies" not in data:
+                    s.trusted_proxies = _trusted_proxies_from_env()
+                    migrated = True
             except Exception:
                 # An existing-but-unreadable file is an anomaly, not a fresh
                 # install: it usually means an unsafe shutdown truncated the
@@ -490,13 +516,13 @@ class SettingsStore:
                 logger.info("Seeded settings from env vars -> %s", self.path)
             else:
                 if migrated:
-                    # Save the mark so the one-time Digest migration never
+                    # Save the migrated values so a one-time migration never
                     # runs again and a later switch-off sticks.
                     try:
                         self._write(s)
                     except OSError:
                         logger.warning(
-                            "Could not save the Digest schedule migration to "
+                            "Could not save the settings migration to "
                             "%s; carrying on with the migrated settings in "
                             "memory.", self.path, exc_info=True)
         else:
@@ -543,6 +569,7 @@ class SettingsStore:
             sonarr_url=os.environ.get("SONARR_URL", "").strip(),
             sonarr_api_key=os.environ.get("SONARR_API_KEY", "").strip(),
             allowed_autofix_telegram_ids=ids(os.environ.get("ALLOWED_AUTOFIX_TELEGRAM_IDS", "")),
+            trusted_proxies=_trusted_proxies_from_env(),
             webhook_secret=(os.environ.get("USHER_WEBHOOK_SECRET")
                             or os.environ.get(legacy_env("WEBHOOK_SECRET")) or "").strip(),
             admin=AdminAccount(),  # always unset on first run

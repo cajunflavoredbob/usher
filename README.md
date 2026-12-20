@@ -199,7 +199,7 @@ Configuration is managed in the `/admin` web admin panel and persisted to `/data
 | `USHER_WEBHOOK_SECRET` | no | Auto-generated on first run if unset. To put a known value in Seerr, set it here, or generate one on the panel's Seerr page |
 | `USHER_ENCRYPTION_KEY` | no | Fernet key for encrypting stored Plex tokens. Unlike the settings above, it is read at every start and never saved: once you set it, keep it set, or every Link stops decrypting. Unset, a key is generated once and kept in `/data/encryption.key` |
 
-Runtime/path overrides: `PUID` and `PGID`, the user the container runs Usher as (default `99` and `100`), `DATA_DIR` (default `/data`), `STORE_PATH` (mappings DB), `WEBHOOK_PORT` (default `8765`), `WEBHOOK_BIND` (default `0.0.0.0`), `TRUSTED_PROXIES` (comma-separated IPs/CIDRs of reverse proxies allowed to set `X-Forwarded-For`/`X-Forwarded-Proto`, unset by default so those headers are ignored).
+Runtime/path overrides: `PUID` and `PGID`, the user the container runs Usher as (default `99` and `100`), `DATA_DIR` (default `/data`), `STORE_PATH` (mappings DB), `WEBHOOK_PORT` (default `8765`), `WEBHOOK_BIND` (default `0.0.0.0`), `TRUSTED_PROXIES` (first-run default only: comma-separated IPs/CIDRs of reverse proxies allowed to set `X-Forwarded-For`/`X-Forwarded-Proto`; it seeds the Trusted Proxies setting once, and after that the panel's Password page owns it. Blank by default, so those headers are ignored).
 
 ## How user attribution works
 
@@ -271,29 +271,32 @@ admin password and session cookies are readable by anyone on the same network
 segment, and Usher logs a startup warning saying so. Recommended setups:
 
 - **Reverse proxy with TLS** (Nginx Proxy Manager, Caddy, Traefik): terminate
-  HTTPS at the proxy and set `TRUSTED_PROXIES` to the proxy's IP or CIDR.
+  HTTPS at the proxy and add the proxy's IP or CIDR to Trusted Proxies on the
+  panel's Password page. A save applies at once, with no restart.
   Usher then trusts `X-Forwarded-For`/`X-Forwarded-Proto` from that proxy, so
   login throttling keys on the real client IP and cookies get the `Secure`
-  flag. Without `TRUSTED_PROXIES`, those headers are ignored (they're
+  flag. With Trusted Proxies blank, those headers are ignored (they're
   client-forgeable) and every client behind the proxy looks like one address
   to the login limits. Failed logins from anyone then use up the shared
   allowance (20 failures per 5 minutes) and block further attempts from that
   address. A browser that has signed in before carries a signed known-device
   cookie (180 days, kept across logout; a password change retires it, except in the browser that made the change) and
   keeps working during such a flood, with its own limit of 5 failures per
-  5 minutes. A new browser can be locked out until the flood stops, so set
-  `TRUSTED_PROXIES`.
+  5 minutes. A new browser can be locked out until the flood stops, so fill in
+  Trusted Proxies.
   Across all addresses together, 100 or more failed logins in 5 minutes from
   browsers without that cookie block every such login until they age out, so
   an attacker spreading guesses over many IPv6 addresses cannot guess freely.
   Only a login that checked the password counts toward this; input refused
   as malformed does not. A browser that signed in before keeps working during
   such a flood; a new browser waits, so an attacker making 100 real guesses
-  per 5 minutes can keep new browsers out. Set `TRUSTED_PROXIES` so the
+  per 5 minutes can keep new browsers out. Fill in Trusted Proxies so the
   per-address limits see real clients.
   Usher logs a warning once when it sees `X-Forwarded-For` from an address
-  that is not in `TRUSTED_PROXIES`; set the variable to the proxy's IP or
-  CIDR to fix it.
+  that is not in Trusted Proxies; add the proxy's IP or CIDR there to fix it.
+  The `TRUSTED_PROXIES` environment variable only supplies the first value:
+  it fills the setting once on first run, or once into settings from an older
+  version, and after that the panel's value wins.
 - **Subdomain or path prefix**: the proxy can serve Usher on its own host,
   such as `https://usher.example.com`, or under a path prefix, such as
   `https://example.com/usher/`. With a prefix, the proxy must strip it

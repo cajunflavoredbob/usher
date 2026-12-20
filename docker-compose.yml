@@ -14,8 +14,9 @@ services:
     # No environment variables required. After first start, open
     # http://<host>:8765/admin to finish setup. Advanced users can pin
     # the Plex-token encryption key here (otherwise auto-generated), and
-    # should set TRUSTED_PROXIES when running behind a TLS reverse proxy
-    # (see "Securing the admin UI" in the README):
+    # can set TRUSTED_PROXIES as the first-run default when running behind a
+    # TLS reverse proxy; after that the panel's Password page owns it (see
+    # "Securing the admin UI" in the README):
     #   environment:
     #     USHER_ENCRYPTION_KEY: ${USHER_ENCRYPTION_KEY}
     #     PUID: "1000"

@@ -25,6 +25,8 @@ Routes (auth middleware covers everything except setup/login):
   GET      /admin/seerr/newplex-warning          -- banner state (JSON)
   POST     /admin/seerr/newplex-warning/dismiss
   POST     /admin/password   -- change admin password
+  POST     /admin/trusted-proxies
+                             -- save the Trusted Proxies setting
   POST     /admin/backup     -- download backup ZIP
   POST     /admin/restore    -- upload backup ZIP and exit (container restarts)
 
@@ -77,6 +79,8 @@ from auth_util import (
     generate_csrf_token,
     is_utf8_encodable,
     load_or_create_setup_token,
+    parse_trusted_proxies,
+    split_trusted_proxies,
     request_is_secure,
     validate_csrf,
 )
@@ -1194,8 +1198,9 @@ TOPICS = (
            "Follow-ups and auto-close",
            "What Usher does with Tickets that stay open."),
     _Topic("password", "Password", "account",
-           "Change the password you sign in with",
-           "Change the password you sign in to this panel with."),
+           "Change the password you sign in with, and set Trusted Proxies",
+           "Change the password you sign in to this panel with, and say which "
+           "reverse proxies Usher trusts."),
     _Topic("backup", "Backup and restore", "account",
            "Download a backup, or restore one",
            "Download a backup of Usher's settings and data, or restore one."),
@@ -2029,6 +2034,15 @@ def _form_password(c: _Ctx) -> str:
   <label>Confirm new password</label>
   <input type="password" name="confirm" required minlength="{ADMIN_PASSWORD_MIN_CHARS}">
   <button type="submit">Change Password</button>{c.marker("password")}
+</form>
+
+<form method="POST" action="{_u('/admin/trusted-proxies')}">
+  {c.csrf}
+  <h2>Trusted Proxies</h2>
+  <label for="trusted-proxies">Trusted Proxies <span class="note">optional</span></label>
+  <input type="text" id="trusted-proxies" name="trusted_proxies" value="{_esc(c.v.text("trusted_proxies"))}" placeholder="192.0.2.10, 198.51.100.0/24">
+  <div class="note">Fill this in when Usher sits behind a TLS reverse proxy: the IPs or CIDRs of the proxy, separated by commas. Usher then believes the proxy's forwarded headers, so sign-in cookies are marked Secure and each browser gets its own sign-in limit. Blank means forwarded headers are ignored. Applies at once; no restart.</div>
+  <button type="submit">Save Trusted Proxies</button>{c.marker("trusted_proxies")}
 </form>
 """
 
@@ -3503,6 +3517,31 @@ async def sabnzbd_post(request: web.Request) -> web.Response:
                                   test_key="sabnzbd")
 
 
+async def trusted_proxies_post(request: web.Request) -> web.Response:
+    """Trusted Proxies: the reverse proxies whose forwarded headers are
+    believed. Invalid entries are refused and nothing is saved; blank is
+    valid. A save applies at once to the list the request checks read."""
+    store: SettingsStore = request.app["settings_store"]
+    form = await request.post()
+    csrf_resp = _csrf_check_or_403(request, form)
+    if csrf_resp is not None:
+        return csrf_resp
+    valid, invalid = split_trusted_proxies(_form_str(form, "trusted_proxies"))
+    if invalid:
+        listed = ", ".join(invalid)
+        return _topic_error(
+            request, "password",
+            f"Not a valid IP or CIDR: {listed}. Nothing was saved.",
+            form, marker_target="trusted_proxies")
+    store.settings.trusted_proxies = ", ".join(valid)
+    resp = await _save_and_render(request, topic="password",
+                                  marker_target="trusted_proxies")
+    if resp.status != 503:
+        request.app["trusted_proxies"][:] = parse_trusted_proxies(
+            store.settings.trusted_proxies)
+    return resp
+
+
 async def change_password(request: web.Request) -> web.Response:
     form = await request.post()
     csrf_resp = _csrf_check_or_403(request, form)
@@ -4598,8 +4637,11 @@ def attach_webui(
     app["http_port"] = http_port
     app["login_lock"] = asyncio.Lock()
     app["restore_lock"] = asyncio.Lock()
-    # Only requests from these CIDRs (TRUSTED_PROXIES) may set X-Forwarded-*.
-    app["trusted_proxies"] = trusted_proxies
+    # Only requests from these CIDRs (the Trusted Proxies setting) may set
+    # X-Forwarded-*. One list, updated in place by a save, so the change
+    # applies at once without changing app state after start.
+    app["trusted_proxies"] = (trusted_proxies if isinstance(trusted_proxies, list)
+                              else list(trusted_proxies))
     app.middlewares.append(relative_urls_middleware)
     app.middlewares.append(auth_middleware)
     app.router.add_get("/admin/setup", setup_get)
@@ -4639,5 +4681,6 @@ def attach_webui(
     app.router.add_get("/admin/seerr/newplex-warning", newplex_warning_check)
     app.router.add_post("/admin/seerr/newplex-warning/dismiss", newplex_warning_dismiss)
     app.router.add_post("/admin/password", change_password)
+    app.router.add_post("/admin/trusted-proxies", trusted_proxies_post)
     app.router.add_post("/admin/backup", backup_download)
     app.router.add_post("/admin/restore", restore_upload)
