@@ -35,8 +35,10 @@ MAX_SUBTITLE_LANGUAGES = 20
 
 _CODE = re.compile(SUBTITLE_CODE_PATTERN)
 
-_EXPLAIN = ("I'll fetch subtitles in these languages for everything you "
-            "request or subscribe to.")
+_EXPLAIN = ("I'll look for subtitles in these languages for what you "
+            "request or subscribe to, on titles that are set up for "
+            "subtitles.")
+_EXPLAIN_FETCH_OFF = "Choose the subtitle languages you want."
 
 
 async def _enabled_languages(bazarr) -> Optional[list[tuple[str, str]]]:
@@ -89,16 +91,21 @@ def _label(name: str, chosen: bool, offered: bool) -> str:
 
 
 async def _card(store, bazarr, telegram_id: int, page: int,
-                default: str = "") -> tuple[str, InlineKeyboardMarkup]:
+                default: str = "", fetching: bool = True
+                ) -> tuple[str, InlineKeyboardMarkup]:
     if bazarr is None:
         return ("💬 <b>Subtitles</b>\n\nSubtitles aren't available on this "
                 "server.", InlineKeyboardMarkup([[back_button("account")]]))
     picks = await store.effective_subtitle_languages(telegram_id, default)
     enabled = await _enabled_languages(bazarr)
-    lines = ["💬 <b>Subtitles</b>", "", _EXPLAIN]
+    lines = ["💬 <b>Subtitles</b>", "",
+             _EXPLAIN if fetching else _EXPLAIN_FETCH_OFF]
     if enabled is None:
         lines += ["", "I couldn't load the list of languages just now, so "
-                  "only your current picks are shown. Tap one to remove it."]
+                  "only your current picks are shown. Tap one to remove it."
+                  if picks else
+                  "I couldn't load the list of languages just now. Try "
+                  "again soon."]
         pages = _pages(picks, None)
     elif not enabled and not picks:
         lines += ["", "No subtitle languages are available yet."]
@@ -132,6 +139,16 @@ async def _card(store, bazarr, telegram_id: int, page: int,
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
+def _fetching(bot_data) -> bool:
+    """Whether the Admin's fetch switch is on (on when the settings are out
+    of reach)."""
+    try:
+        return bool(bot_data["settings_store"].settings
+                    .bazarr_fetch_subtitles)
+    except Exception:
+        return True
+
+
 async def _show(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                 page: int = 0) -> None:
     q = update.callback_query
@@ -143,7 +160,8 @@ async def _show(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         record_btn(ctx.application, uid, sent)
         return
     text, markup = await _card(ctx.bot_data["store"], ctx.bot_data.get("bazarr"),
-                               uid, page, default_language(ctx.bot_data))
+                               uid, page, default_language(ctx.bot_data),
+                               _fetching(ctx.bot_data))
     sent = await edit_or_send(q, text, reply_markup=markup, parse_mode="HTML")
     record_btn(ctx.application, uid, sent)
 

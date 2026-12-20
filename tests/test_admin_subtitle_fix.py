@@ -630,7 +630,8 @@ async def test_a_fix_whose_poll_row_cannot_be_saved_says_it_cannot_be_followed(
                       AsyncMock(side_effect=RuntimeError("db"))):
         await _tap(tk_fix_subtitles, ctx, f"{TK_FIX_SUB_SEARCH}:5")
     final = _card_texts(ctx)[-1]
-    assert sfx.NOT_FOLLOWED_LINE in final
+    assert sfx.ADMIN_NOT_FOLLOWED_LINE in final
+    assert "ask the Admin" not in final
     assert "I'll DM you" not in final
     assert ctx.bot_data["bazarr"].movie_searches == [(60, "fr", 1)]
 

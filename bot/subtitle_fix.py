@@ -77,8 +77,8 @@ Finishing (`poll_subtitle_searches`, every minute from the job queue):
   the Reporter instead.
 - A tick that finds the title gone from the subtitle service, or its file
   gone or replaced (the row keeps the file's name and size from the start),
-  ends the fix with a neutral message: the file changed, so the search (or
-  replacement, or sync) was stopped. The use is given back for a search or
+  ends the fix with a neutral message: the file changed, so the check for the
+  search (or replacement, or sync) stopped. The use is given back for a search or
   replace, and kept for a sync, which may have run.
 - After SUBTITLE_FIX_TIMEOUT_MINUTES (SUBTITLE_SYNC_TIMEOUT_MINUTES for a
   sync) with nothing new, the fix times out: the Reporter is told none was
@@ -294,8 +294,7 @@ async def start_search(bot_data: dict, target: SubtitleTarget,
         # the file), so there is no Report to Admin button to point at.
         return StartOutcome(
             FAILED, f"The file already has {language_name or language} "
-            "subtitles, so no search was started. Your report stays open "
-            "for the Admin.")
+            "subtitles, so no search was started." + _REPORT_OPEN)
     profile = row.profile_id
     if target.item_kind != "movie":
         # An episode row carries no profile: read the series' own first, as
@@ -658,9 +657,10 @@ _SEARCH_AFTER_REMOVAL_UNSURE = ("The old subtitle was removed, and I couldn't "
                                 "I'll keep checking for a while.")
 _SYNC_UNCONFIRMED = ("I couldn't confirm the sync started, so I'll keep "
                      "checking for a while.")
+# The Reporter's tail on a refusal; the Admin is not told it (run_fix).
+_REPORT_OPEN = " Your report stays open for the Admin."
 _NO_SEPARATE_STARTED = ("The file has no separate subtitles in that language "
-                        "to fix, so nothing was started. Your report stays "
-                        "open for the Admin.")
+                        "to fix, so nothing was started." + _REPORT_OPEN)
 
 
 def timeout_minutes_text(choice: str = CHOICE_NONE) -> str:
@@ -751,9 +751,14 @@ class Refusal:
     offer_fixes: bool = False
 
 
-def admin_already_has_text(name: str) -> str:
+def admin_already_has_text(name: str, builtin: bool = False) -> str:
     """What the Admin reads when Search subtitles meets a language the file
-    already has."""
+    already has. `builtin`: only a built-in subtitle has it, which Replace
+    and Sync refuse."""
+    if builtin:
+        return (f"The file already has {name} subtitles, built into the "
+                "video, so a search would find nothing new and they can't "
+                "be replaced or re-timed.")
     return (f"The file already has {name} subtitles, so a search would find "
             "nothing new. Use Replace subtitles or Sync subtitles for them "
             "instead.")
@@ -796,7 +801,8 @@ async def language_refusal(bot_data: dict, media: dict, season: Optional[int],
             return None
         name = (await language_names(bazarr) or {}).get(code, code)
         if admin:
-            return Refusal(admin_already_has_text(name))
+            return Refusal(admin_already_has_text(
+                name, separate_state(row.subtitles, code) == "builtin"))
         # Wrong subtitles and Out of sync can only be refused again when the
         # language is built in only, so they are offered for a separate one.
         fixable = separate_state(row.subtitles, code) == "ok"
@@ -835,12 +841,11 @@ def started_text(choice: str, outcome: StartOutcome, name: str
                 "search for a new one was started. The video was not "
                 "touched.")
     if choice == CHOICE_WRONG:
-        return ([f"🔧 Subtitle fix: replaced the {name} subtitle. The old one "
-                 "is deleted and a search for a new one has started. The "
-                 "video is left alone."],
+        return ([f"🔧 Subtitle fix: removed the {name} subtitle and started "
+                 "a search for a new one. The video is left alone."],
                 f"Subtitle fix requested by reporter: the {name} subtitle "
-                "was replaced (deleted, and a search for a new one was "
-                "started). The video was not touched.")
+                "was removed and a search for a new one was started. The "
+                "video was not touched.")
     if choice == CHOICE_SYNC:
         return ([f"🔧 Subtitle fix: sync started for the {name} subtitles. "
                  "The video is left alone."],
@@ -865,6 +870,9 @@ def watch_line(choice: str) -> str:
 NOT_FOLLOWED_LINE = (
     "⚠️ This fix can't be followed. No completion message will come, so "
     "check the subtitles later and ask the Admin if they don't turn up.")
+ADMIN_NOT_FOLLOWED_LINE = (
+    "⚠️ This fix can't be followed. No completion message will come, so "
+    "check the subtitles later.")
 
 
 @dataclass(frozen=True)
@@ -920,6 +928,8 @@ async def run_fix(bot_data: dict, store, *, user_id: int, chat_id: int,
         logger.exception("subtitle fix raised")
         msg = user_friendly_message(exc)
     if not started:
+        if user_id == bot_data.get("admin_id"):
+            msg = msg.removesuffix(_REPORT_OPEN)
         if event_id is not None:
             try:
                 await store.release_autofix(event_id)
@@ -1141,10 +1151,11 @@ async def _finish_file_changed(ctx, search) -> None:
     word = _STOPPED_WORD[choice]
     await _finish_unfound(
         ctx, search, OUTCOME_FAILED,
-        f"⏹️ The file changed, so the {word} was stopped.",
-        f"⏹️ The file for <b>{label}</b> changed, so the {word} was stopped.",
+        f"⏹️ The file changed, so I stopped waiting for the {word}.",
+        f"⏹️ The file for <b>{label}</b> changed, so I stopped waiting for "
+        f"the {word}.",
         f"Subtitle fix requested by reporter: the video's file changed, so "
-        f"the subtitle {word} was stopped.",
+        f"I stopped waiting for the subtitle {word}.",
         give_back=choice != CHOICE_SYNC)
 
 

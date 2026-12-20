@@ -26,6 +26,10 @@ OTHER_SENSE: dict[tuple[str, str], str] = {
      "⚠️ This fix can't be followed. No completion message will come, so "
      "check the subtitles later and ask the Admin if they don't turn up."):
         "a Fix that cannot be tracked to its end, nothing to do with Follows",
+    ("bot/subtitle_fix.py",
+     "⚠️ This fix can't be followed. No completion message will come, so "
+     "check the subtitles later."):
+        "a Fix that cannot be tracked to its end, nothing to do with Follows",
     ("bot/app.py", "follows"):
         "the typed /follows command name, which #130 asks to open the merged "
         "Subscriptions list; no help text or button shows it",

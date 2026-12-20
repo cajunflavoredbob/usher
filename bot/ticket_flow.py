@@ -106,7 +106,8 @@ from bot.shared import (
 from bot.plex_wait import PlexTarget, read_plex_target
 from bot.transcode_tip import transcode_tip
 from bot.subtitle_fix import (CHOICE_NONE, CHOICE_SYNC, CHOICE_WRONG,
-                              FIX_KIND_FOR_CHOICE, NOT_FOLLOWED_LINE,
+                              ADMIN_NOT_FOLLOWED_LINE, FIX_KIND_FOR_CHOICE,
+                              NOT_FOLLOWED_LINE,
                               PICKER_QUESTION, Refusal, language_buttons,
                               language_options, language_refusal, run_fix,
                               started_text, watch_line)
@@ -1502,6 +1503,8 @@ async def _run_subtitle_fix(ctx, update: Update, created: CreatedIssue,
                 f"{_SUB_NOTE_FAILED}: {run.message}")
         lines, note = started_text(choice, run.outcome, run.name)
         lines.append(watch_line(choice) if run.pending_id is not None
+                     else ADMIN_NOT_FOLLOWED_LINE
+                     if user_id == ctx.bot_data.get("admin_id")
                      else NOT_FOLLOWED_LINE)
         return _SubtitleFixRun(lines, note, run.pending_id)
     finally:

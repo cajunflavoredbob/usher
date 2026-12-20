@@ -740,7 +740,7 @@ async def _assert_stopped_because_the_file_changed(ctx, store, word="search"):
     assert await store.count_autofix_24h(USER) == (1 if kept else 0)
     (dm,) = ctx.bot.send_message.await_args_list
     text = dm.kwargs["text"]
-    assert f"changed, so the {word} was stopped" in text
+    assert f"changed, so I stopped waiting for the {word}" in text
     assert "No English subtitle was found" not in text
     assert ("given back" in text) is not kept
     (comment,) = ctx.bot_data["seerr"].add_issue_comment.await_args_list
@@ -790,7 +790,8 @@ async def test_a_replaced_episode_file_stops_the_search_too(fresh_store):
     await sfx.poll_subtitle_searches(ctx)
     assert await fresh_store.list_pending_subtitle_searches() == []
     (dm,) = ctx.bot.send_message.await_args_list
-    assert "changed, so the search was stopped" in dm.kwargs["text"]
+    assert ("changed, so I stopped waiting for the search"
+            in dm.kwargs["text"])
 
 
 async def test_the_same_file_keeps_the_search_going(fresh_store):
@@ -1800,7 +1801,7 @@ async def test_wrong_subtitles_with_the_users_one_language_files_the_ticket_blac
     assert "The video is left alone" in text
 
 
-async def test_wrong_subtitles_with_no_history_row_says_replaced_not_blacklisted(
+async def test_wrong_subtitles_with_no_history_row_says_removed_and_searching_not_replaced(
         fresh_store):
     ctx = await _wire(fresh_store, languages=["en"])
     bz = ctx.bot_data["bazarr"]
@@ -1808,10 +1809,12 @@ async def test_wrong_subtitles_with_no_history_row_says_replaced_not_blacklisted
     _, update = await _choose(ctx, "wrong")
     assert [c[0] for c in bz.calls] == ["delete", "search"]
     text = _text(update)
-    assert "replaced the English subtitle" in text
-    assert "blacklisted" not in text
+    assert ("removed the English subtitle and started a search for a new "
+            "one") in text
+    assert "replaced" not in text and "blacklisted" not in text
     note = ctx.bot_data["seerr"].add_issue_comment.await_args_list[0].args[1]
-    assert "was replaced" in note and "blacklist" not in note
+    assert ("was removed and a search for a new one was started" in note
+            and "replaced" not in note and "blacklist" not in note)
 
 
 async def test_out_of_sync_files_the_ticket_and_sends_one_sync_for_the_reported_path(
@@ -2416,3 +2419,54 @@ async def test_a_failed_answer_does_not_stop_the_fix(fresh_store, path):
     state = await handler(update, ctx)
     assert state == ticket_flow.ConversationHandler.END
     ctx.bot_data["seerr"].create_issue.assert_awaited_once()
+
+
+# --- the Admin reads Admin wording (U12), built-in only languages (U11) ---
+
+async def _run_fix_as(store, user_id):
+    bz = FakeBazarr()
+    bz.movie_subs[60] = (4, [sub("en")])
+    bd = _bd(bz, admin_id=ADMIN)
+    return await sfx.run_fix(
+        bd, store, user_id=user_id, chat_id=1,
+        media={"type": "movie", "tmdb_id": 600}, season=None, episode=None,
+        language="en", label="M", ticket_id=5, ticket_url="u",
+        choice=sfx.CHOICE_NONE, event_id=None)
+
+
+async def test_a_refused_fix_tells_the_reporter_their_report_stays_open(fresh_store):
+    run = await _run_fix_as(fresh_store, USER)
+    assert not run.started
+    assert run.message.endswith("Your report stays open for the Admin.")
+
+
+async def test_a_refused_fix_does_not_tell_the_admin_their_report_stays_open_for_the_admin(
+        fresh_store):
+    run = await _run_fix_as(fresh_store, ADMIN)
+    assert not run.started
+    assert "already has English subtitles" in run.message
+    assert "for the Admin" not in run.message
+
+
+def test_the_admin_not_followed_line_does_not_say_to_ask_the_admin():
+    assert "Admin" not in sfx.ADMIN_NOT_FOLLOWED_LINE
+    assert "ask the Admin" in sfx.NOT_FOLLOWED_LINE
+
+
+async def test_admin_search_on_a_built_in_only_language_names_it_and_points_nowhere():
+    bz = FakeBazarr()
+    bz.movie_subs[60] = (1, [sub("en")])
+    refusal = await sfx.language_refusal(
+        _bd(bz), {"type": "movie", "tmdb_id": 600}, None, None,
+        sfx.CHOICE_NONE, "en", admin=True)
+    assert "built into the video" in refusal.text
+    assert "Use Replace" not in refusal.text and "Sync subtitles" not in refusal.text
+
+
+async def test_admin_search_on_a_separate_language_still_points_to_replace_or_sync():
+    bz = FakeBazarr()
+    bz.movie_subs[60] = (1, [sub("en", path="/m/a.en.srt")])
+    refusal = await sfx.language_refusal(
+        _bd(bz), {"type": "movie", "tmdb_id": 600}, None, None,
+        sfx.CHOICE_NONE, "en", admin=True)
+    assert "Use Replace subtitles or Sync subtitles" in refusal.text

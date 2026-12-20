@@ -181,6 +181,23 @@ async def test_an_admins_language_repeat_is_not_refunded_and_offers_mark_failed(
 # --- subtitles ------------------------------------------------------------------
 
 
+async def test_an_admins_missing_subtitle_language_repeat_does_not_offer_mark_failed():
+    ctx = await _tick(user_id=ADMIN, issue_type=SUBTITLES,
+                      languages=FileLanguages(built_in_subtitles=["fr"]),
+                      wanted=("en",), subtitles=[])
+    dm = _sent(ctx, 100)[-1]
+    assert "no English subtitles" in dm["text"]
+    assert "tkfm:7" not in _callbacks(dm)
+    assert "Mark Failed" not in dm["text"]
+
+
+async def test_an_admins_subtitle_repeat_of_the_same_release_still_offers_mark_failed():
+    ctx = await _tick(user_id=ADMIN, issue_type=SUBTITLES, same=True,
+                      languages=FileLanguages(built_in_subtitles=["en"]),
+                      wanted=("en",), subtitles=[])
+    assert "tkfm:7" in _callbacks(_sent(ctx, 100)[-1])
+
+
 async def test_a_subtitles_fix_with_none_of_the_reporters_languages_is_a_repeat():
     ctx = await _tick(issue_type=SUBTITLES,
                       languages=FileLanguages(built_in_subtitles=["fr"]),

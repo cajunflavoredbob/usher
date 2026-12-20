@@ -70,7 +70,7 @@ from const import TICKET_BUTTONS_PER_ROW, TICKET_REPLY_TIMEOUT_S
 from bot.hub import (back_button, came_from_hub, end_markup,
                      keyboard_callbacks, send_hub, try_again_button)
 from bot.subtitle_fix import (CHOICE_NONE, CHOICE_SYNC, CHOICE_WRONG,
-                              FIX_KIND_FOR_CHOICE, NOT_FOLLOWED_LINE,
+                              ADMIN_NOT_FOLLOWED_LINE, FIX_KIND_FOR_CHOICE,
                               PICKER_QUESTION, language_buttons,
                               language_options, language_refusal, run_fix,
                               started_text, watch_line)
@@ -887,7 +887,7 @@ async def _run_subtitle_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             return
         lines, _note = started_text(choice, run.outcome, run.name)
         lines.append(watch_line(choice) if run.pending_id is not None
-                     else NOT_FOLLOWED_LINE)
+                     else ADMIN_NOT_FOLLOWED_LINE)
         await card.show(f"🔧 {action_name} for #{ticket_id}.\n{fix.label}\n\n"
                         + "\n".join(lines))
         # The poller edits this card when the fix has shown its result. It

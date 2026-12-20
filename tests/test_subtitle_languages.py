@@ -191,12 +191,24 @@ async def test_card_explains_itself_and_offers_each_enabled_language(fresh_store
     await _link(fresh_store, 1)
     ctx = _ctx(fresh_store, [EN, FR, _lang("xx", "Off", enabled=False)])
     upd = await _open(ctx)
-    assert ("I'll fetch subtitles in these languages for everything you "
-            "request or subscribe to.") in _text(upd)
+    assert ("I'll look for subtitles in these languages for what you "
+            "request or subscribe to, on titles that are set up for "
+            "subtitles.") in _text(upd)
     assert _flat(upd) == [
         ("English", f"{SUBTITLE_TOGGLE}:en"),
         ("French", f"{SUBTITLE_TOGGLE}:fr"),
         ("⬅️ Account", "hubo:account")]
+
+
+async def test_card_promises_no_fetch_while_the_fetch_switch_is_off(fresh_store):
+    await _link(fresh_store, 1)
+    ctx = _ctx(fresh_store, [EN])
+    ctx.bot_data["settings_store"].settings.bazarr_fetch_subtitles = False
+    text = _text(await _open(ctx))
+    assert "Choose the subtitle languages you want." in text
+    assert "look for" not in text and "fetch" not in text.lower()
+    ctx.bot_data["settings_store"].settings.bazarr_fetch_subtitles = True
+    assert "I'll look for subtitles" in _text(await _open(ctx))
 
 
 async def test_tapping_a_language_adds_it_and_tapping_again_removes_it(fresh_store):
@@ -268,6 +280,8 @@ async def test_unreadable_bazarr_with_no_picks_shows_only_the_back_button(fresh_
     await _link(fresh_store, 1)
     upd = await _open(_ctx(fresh_store, unreadable=True))
     assert _flat(upd) == [("⬅️ Account", "hubo:account")]
+    assert "couldn't load the list of languages just now. Try again" in _text(upd)
+    assert "current picks" not in _text(upd)
 
 
 async def test_more_languages_than_fit_page_with_picks_on_the_first_page(
