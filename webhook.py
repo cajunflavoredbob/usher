@@ -242,7 +242,7 @@ async def start_http_server(
             "Admin UI is served over PLAIN HTTP on %s:%d with no trusted proxy "
             "configured. The admin password and session cookies are visible to "
             "anyone on this network segment. Put a TLS reverse proxy in front "
-            "and set TRUSTED_PROXIES to its address/CIDR, or bind to 127.0.0.1 "
-            "(WEBHOOK_BIND).", host, port,
+            "and add its address/CIDR to Trusted Proxies on the admin panel's "
+            "Password page, or bind to 127.0.0.1 (WEBHOOK_BIND).", host, port,
         )
     return runner

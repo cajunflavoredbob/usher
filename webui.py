@@ -2041,7 +2041,7 @@ def _form_password(c: _Ctx) -> str:
   <h2>Trusted Proxies</h2>
   <label for="trusted-proxies">Trusted Proxies <span class="note">optional</span></label>
   <input type="text" id="trusted-proxies" name="trusted_proxies" value="{_esc(c.v.text("trusted_proxies"))}" placeholder="192.0.2.10, 198.51.100.0/24">
-  <div class="note">Fill this in when Usher sits behind a TLS reverse proxy: the IPs or CIDRs of the proxy, separated by commas. Usher then believes the proxy's forwarded headers, so sign-in cookies are marked Secure and each browser gets its own sign-in limit. Blank means forwarded headers are ignored. Applies at once; no restart.</div>
+  <div class="note">Fill this in when Usher sits behind a TLS reverse proxy: the IPs or CIDRs of the proxy, separated by commas. Usher then believes the proxy's forwarded headers, so sign-in cookies are marked Secure and each client address gets its own sign-in limit. Blank means forwarded headers are ignored. Applies at once; no restart.</div>
   <button type="submit">Save Trusted Proxies</button>{c.marker("trusted_proxies")}
 </form>
 """
@@ -2577,7 +2577,7 @@ async def _login_attempt(request: web.Request, form) -> web.Response:
     # this admin username and password_version) moves the attempt from the
     # address-keyed limits to a per-device lockout, so a flood from other
     # clients sharing the peer address (a reverse proxy without
-    # TRUSTED_PROXIES, CGNAT) cannot lock that browser out. An invalid,
+    # Trusted Proxies, CGNAT) cannot lock that browser out. An invalid,
     # expired or mismatched cookie counts as absent.
     device_id = (_verify_device_cookie(
         secret, request.cookies.get(DEVICE_COOKIE),
@@ -3534,12 +3534,11 @@ async def trusted_proxies_post(request: web.Request) -> web.Response:
             f"Not a valid IP or CIDR: {listed}. Nothing was saved.",
             form, marker_target="trusted_proxies")
     store.settings.trusted_proxies = ", ".join(valid)
-    resp = await _save_and_render(request, topic="password",
+    # Live from memory like the other panel settings, even if the write fails.
+    request.app["trusted_proxies"][:] = parse_trusted_proxies(
+        store.settings.trusted_proxies)
+    return await _save_and_render(request, topic="password",
                                   marker_target="trusted_proxies")
-    if resp.status != 503:
-        request.app["trusted_proxies"][:] = parse_trusted_proxies(
-            store.settings.trusted_proxies)
-    return resp
 
 
 async def change_password(request: web.Request) -> web.Response:
@@ -4613,7 +4612,7 @@ def attach_webui(
     settings_path: Path,
     db_path: Path,
     on_settings_changed: Optional[ReloadCallback] = None,
-    trusted_proxies: tuple = (),
+    trusted_proxies: Optional[list] = None,
     http_port: int = 8765,
     user_store=None,
     enc_key_path: Optional[Path] = None,
@@ -4640,8 +4639,7 @@ def attach_webui(
     # Only requests from these CIDRs (the Trusted Proxies setting) may set
     # X-Forwarded-*. One list, updated in place by a save, so the change
     # applies at once without changing app state after start.
-    app["trusted_proxies"] = (trusted_proxies if isinstance(trusted_proxies, list)
-                              else list(trusted_proxies))
+    app["trusted_proxies"] = trusted_proxies if trusted_proxies is not None else []
     app.middlewares.append(relative_urls_middleware)
     app.middlewares.append(auth_middleware)
     app.router.add_get("/admin/setup", setup_get)

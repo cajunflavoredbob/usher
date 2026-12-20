@@ -95,7 +95,7 @@ async def test_device_cookie_secure_flag_follows_request(client, monkeypatch):
         cookies={"usher_csrf": csrf},
         headers={"X-Forwarded-Proto": "https"}, allow_redirects=False)
     assert r.status == 302
-    # X-Forwarded-Proto is ignored without TRUSTED_PROXIES, so not Secure.
+    # X-Forwarded-Proto is ignored without Trusted Proxies, so not Secure.
     assert not r.cookies["usher_device"]["secure"]
     monkeypatch.setattr(webui, "request_is_secure", lambda req: True)
     client.session.cookie_jar.clear()

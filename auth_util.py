@@ -309,15 +309,13 @@ def split_trusted_proxies(raw: str) -> tuple[list[str], list[str]]:
     return valid, invalid
 
 
-def parse_trusted_proxies(raw: str, *, warn: bool = False) -> tuple:
+def parse_trusted_proxies(raw: str) -> tuple:
     """Parse a comma-separated list of CIDRs (or bare IPs) into networks.
-    Invalid entries are skipped, and logged when warn is set (the
-    TRUSTED_PROXIES environment value), never failing startup."""
+    Invalid entries are skipped and logged, never failing startup."""
     valid, invalid = split_trusted_proxies(raw)
-    if warn:
-        for part in invalid:
-            logger.warning(
-                "TRUSTED_PROXIES entry %r is not a valid IP/CIDR; ignored", part)
+    for part in invalid:
+        logger.warning(
+            "Trusted Proxies entry %r is not a valid IP/CIDR; ignored", part)
     return tuple(ipaddress.ip_network(part, strict=False) for part in valid)
 
 

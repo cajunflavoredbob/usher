@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Trusted Proxies on the panel's Password page** (#147): the reverse proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` Usher believes can now be set in the panel, as IPs or CIDRs separated by commas. A save applies at once, with no restart. Invalid entries are refused with a message naming them, and the typed text stays in the box. Blank means forwarded headers are ignored. The `TRUSTED_PROXIES` variable now only seeds the setting once, on a fresh install or into settings saved by an older version, so an upgrade changes nothing; after that the panel's value wins, and a blank saved in the panel stays blank. Invalid entries in the variable are still logged and left out.
+- **Trusted Proxies on the panel's Password page** (#147): the reverse proxies whose `X-Forwarded-For` and `X-Forwarded-Proto` Usher believes can now be set in the panel, as IPs or CIDRs separated by commas. A save applies at once, with no restart. Invalid entries are refused with a message naming them, and the typed text stays in the box. Blank means forwarded headers are ignored. The `TRUSTED_PROXIES` variable now only seeds the setting once, on a fresh install or into settings saved by an older version, so an upgrade changes nothing; after that the panel's value wins, and a blank saved in the panel stays blank. Invalid entries, in the variable or in a hand-edited or restored settings file, are logged at start and left out.
 
 ### Fixed
 

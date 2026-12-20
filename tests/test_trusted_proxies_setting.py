@@ -91,8 +91,30 @@ def test_setting_round_trips_through_to_dict():
     assert Settings.from_dict(s.to_dict()).trusted_proxies == "192.0.2.10"
 
 
-def test_the_environment_path_still_skips_invalid_entries_when_parsing():
-    assert len(auth_util.parse_trusted_proxies("192.0.2.1, nope", warn=True)) == 1
+def test_parse_trusted_proxies_skips_and_logs_invalid_entries(caplog):
+    with caplog.at_level(logging.WARNING, logger="usher.auth"):
+        nets = auth_util.parse_trusted_proxies("192.0.2.1, nope")
+    assert [str(n) for n in nets] == ["192.0.2.1/32"]
+    assert any("'nope'" in r.getMessage() and "Trusted Proxies" in r.getMessage()
+               for r in caplog.records)
+
+
+def test_a_settings_file_with_an_invalid_entry_logs_it_at_build_and_keeps_valid_ones(
+        tmp_path, caplog):
+    from unittest.mock import MagicMock
+    import bot.app as app_mod
+
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"webhook_secret": "w",
+                                "trusted_proxies": "192.0.2.10, bogus"}))
+    store = SettingsStore(path)
+    store.settings.telegram_bot_token = "123:abc"
+    store.settings.admin_telegram_id = 1
+    with caplog.at_level(logging.WARNING, logger="usher.auth"):
+        app = app_mod._build_app(store, b"secret", MagicMock(), MagicMock(),
+                                 Path("."), path, ":memory:", 8080, "127.0.0.1")
+    assert any("'bogus'" in r.getMessage() for r in caplog.records)
+    assert [str(n) for n in app.bot_data["trusted_proxies"]] == ["192.0.2.10/32"]
 
 
 def test_build_app_gives_the_bot_the_saved_setting(monkeypatch):
@@ -211,3 +233,14 @@ async def test_a_save_without_signing_in_goes_to_the_login_page(panel):
     assert r.status == 302
     assert "/admin/login" in r.headers["Location"]
     assert panel.store.settings.trusted_proxies == ""
+
+
+async def test_a_failed_write_still_leaves_the_live_list_matching_the_setting(
+        panel, monkeypatch):
+    def boom(self, *a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(SettingsStore, "_write_unlocked", boom)
+    await _save(panel, "192.0.2.10")
+    assert panel.store.settings.trusted_proxies == "192.0.2.10"
+    assert panel.shared == list(auth_util.parse_trusted_proxies(
+        panel.store.settings.trusted_proxies))
