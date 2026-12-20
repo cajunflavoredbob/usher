@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Subtitle fetch backs off when Bazarr refuses a search**: a search answered with a 4xx other than 401 or 403 was never recorded, so a title Bazarr always refused was searched again in full every 6 hours. It is now recorded like any other attempt: it waits 1, 3 and 7 days and counts toward "Searches per pass". A rejected key still ends the pass.
+- **Subtitle fetch backs off when Bazarr refuses a search**: a search answered with a 4xx other than 401, 403, 408 or 429 was never recorded, so a title Bazarr always refused was searched again in full every 6 hours. It is now recorded like any other attempt: it waits 1, 3 and 7 days and counts toward "Searches per pass". A rejected key still ends the pass.
 - **Specials Tickets use the Specials play for the transcode tip**: a Ticket on a Specials episode (season 0 with an episode number) read the newest play of that episode number in any season. Only a play of season 0 counts now. Season 0 with no episode still means the whole show.
 - **Subtitle fix checks the season of the episode it matches**: the episode was matched on its number alone; it now also needs the Ticket's season, as the Sonarr Fixes do.
 - **Quick comments on a Ticket notify the right person**: when two people commented on a Ticket close together, the "New comment" notice could go to the person who wrote the comment and not to the other one. Usher now finds the writer by matching the comment's text against the Ticket's comments, not by taking the newest commenter. When the writer can't be told (the same text from different people, or no match), the Reporter and the Admin are both notified, once each. The username match still applies when the Ticket can't be fetched or Seerr omits the user ids. The Reminder job still goes by the newest commenter.
@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - If you report a problem in a group chat and the bot checks back later, you now get that message in your private chat with the bot instead of in the group.
 - If you and the admin comment on a Ticket close together, the notice about each comment now goes to the other person, not back to the one who wrote it. If the bot can't tell who wrote a comment (for example the same words from both of you), you both get the notice.
+- **Better playback tip for Specials**: when you report a problem with a Specials episode, the tip about how it played now looks at that special, not at an episode with the same number in another season.
 
 ## [0.29.0] - 2026-12-19
 
