@@ -296,7 +296,8 @@ segment, and Usher logs a startup warning saying so. Recommended setups:
   that is not in Trusted Proxies; add the proxy's IP or CIDR there to fix it.
   The `TRUSTED_PROXIES` environment variable only supplies the first value:
   it fills the setting once on first run, or once into settings from an older
-  version, and after that the panel's value wins (unless settings.json is unreadable and is seeded again).
+  version, and after that the panel's value wins (unless settings.json is
+  missing or unreadable and is seeded again).
 - **Subdomain or path prefix**: the proxy can serve Usher on its own host,
   such as `https://usher.example.com`, or under a path prefix, such as
   `https://example.com/usher/`. With a prefix, the proxy must strip it
