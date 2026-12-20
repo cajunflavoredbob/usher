@@ -522,7 +522,7 @@ class SettingsStore:
                         self._write(s)
                     except OSError:
                         logger.warning(
-                            "Could not save the settings migration to "
+                            "Could not save the settings migration (Digest schedule migration or Trusted Proxies) to "
                             "%s; carrying on with the migrated settings in "
                             "memory.", self.path, exc_info=True)
         else:
