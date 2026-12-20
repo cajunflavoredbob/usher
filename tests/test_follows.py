@@ -130,7 +130,8 @@ async def test_detail_card_subscribe_depends_on_the_link_and_the_status():
     kb = linked.bot.send_message.call_args.kwargs["reply_markup"]
     assert f"folad:{SHOW}" in _cbs(kb)
     # An unlinked viewer of a show on its way still sees Subscribe (the tap
-    # asks them to /link) but no Request remaining seasons button.
+    # asks them to /link); no season is left to request in this test, so no
+    # Request remaining seasons button.
     stranger = make_ctx(admin_id=ADMIN_ID, link=None)
     await send_detail_card(stranger, USER_ID, show)
     kb = stranger.bot.send_message.call_args.kwargs["reply_markup"]

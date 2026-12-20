@@ -576,9 +576,10 @@ def _in_latest_browse(ctx: ContextTypes.DEFAULT_TYPE,
 
 def _start_draft_from_tap(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                           hub: Optional[str]) -> None:
-    """Make a title tap that passed the gate and the coverage check the
-    tapper's /request draft: forget a Request for someone pick, end every
-    open flow, keep the gate's rq_perms and claim the draft."""
+    """Make a title tap that passed the gate (and the coverage check, where
+    the tap carries a status to check) the tapper's /request draft: forget a
+    Request for someone pick, end every open flow, keep the gate's rq_perms
+    and claim the draft."""
     _forget_behalf_pick(update, ctx)
     set_hub_origin(ctx, hub)
     # Another flow may still be parked in a pick state, an open /request

@@ -4,7 +4,8 @@ them; `read_viewer` gathers the viewer's side. bot.media_card draws the page.
 
 - Not requested (no status, unknown or deleted): Request.
 - On its way (pending or processing): Subscribe. A movie the viewer
-  Requested, with Request updates to requesters on, gets no Subscribe.
+  holds a standard (not 4K) Request of, with Request updates to requesters
+  on, gets no Subscribe.
 - Here (available or partly available), a show: Subscribe.
 - Here, a movie: Watch now when there is a link, and Request in 4K when the
   viewer may request 4K and the 4K copy is not pending, processing or
@@ -71,7 +72,7 @@ def title_state(r: MediaResult) -> str:
 class Viewer:
     """The viewer's side of a title page. `seasons_left`: a show has a season
     a new Request would stick for. `watch_url`: the title's Plex link.
-    `told_on_arrival`: the viewer's own Request of this movie will bring them
+    `told_on_arrival`: the viewer's own standard (not 4K) Request of this movie will bring them
     a DM when it arrives."""
     subscribed: bool = False
     seasons_left: bool = False
