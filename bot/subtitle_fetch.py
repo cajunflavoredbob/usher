@@ -455,8 +455,9 @@ async def _tracked(store, seerr, by_user: dict[int, list[str]]):
 async def _prune_attempts(store, seen: dict[str, set[int]]) -> None:
     """Delete the attempt rows of items this pass did not find under a
     tracked title. Only called after a pass that read every title tracked for
-    Users who chose languages, and listed each one's files, in full, so a row
-    of a file that a tracked title still has is never deleted."""
+    Users who have a Subtitle language (their own pick, or the Admin's
+    default), and listed each one's files, in full, so a row of a file that a
+    tracked title still has is never deleted."""
     try:
         await store.prune_subtitle_attempts(seen)
     except Exception:
