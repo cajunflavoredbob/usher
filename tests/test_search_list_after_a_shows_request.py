@@ -1,6 +1,6 @@
 """The /request results list stays usable after Request on a show's page:
 at the season picker or the confirm step, a number on the list opens that
-title's page and a page arrow turns the list, and the half-made season pick
+title's page and a page arrow redraws the list, and the half-made season pick
 is dropped. Driven through the real request conversation, on the rig of
 test_request_behalf_snapshot (the tapper is the Admin)."""
 from __future__ import annotations
@@ -61,7 +61,7 @@ async def test_another_number_after_a_shows_request_opens_its_page(
 
 
 @pytest.mark.parametrize("at_confirm", [False, True])
-async def test_a_page_arrow_after_a_shows_request_turns_the_list(
+async def test_a_page_arrow_after_a_shows_request_redraws_the_list(
         h, at_confirm):
     version, listing = await _show_request(h, at_confirm)
     await h.tap(f"{RQ_PAGE}:{version}:0", listing)
@@ -81,7 +81,8 @@ async def test_an_older_lists_number_after_a_shows_request_keeps_the_step(
 
 
 async def test_a_forged_request_in_4k_for_a_show_opens_no_season_picker(h):
-    """The page never draws Request in 4K for a show."""
+    """A forged Request in 4K tap for a show opens no season picker.
+    (The page never draws one: bot/title_page.py:97.)"""
     version, listing = await _show_request(h, at_confirm=False)
     await h.tap(f"{RQ_MEDIA}:{version}:tv:9", listing)  # the page again
     sent = len(h.sent)

@@ -117,7 +117,7 @@ async def test_a_number_opens_the_title_page_and_the_lists_other_numbers_still_w
     assert "<b>Second Movie</b> (2026)" in _page(ctx)[0]
 
 
-async def test_a_movie_requested_by_someone_else_opens_its_page_with_subscribe():
+async def test_a_pending_movie_the_viewer_did_not_request_opens_its_page_with_subscribe():
     ctx = _ctx(_movie(status=MEDIA_STATUS_PENDING))
     upd = await _open(ctx)
     assert upd.callback_query.answers == [("", False)]  # no alert

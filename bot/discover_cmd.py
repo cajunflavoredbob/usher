@@ -3,8 +3,9 @@ upcoming), reusing the /request pick-list idiom. The Requests Hub's
 "Trending" button opens the same list edited into the Hub message, with a
 back row (trending_hub). Every result is
 immediately requestable via the request conversation's jump entry point,
-and its 🖼 buttons open the same title page a number in /request
-search results opens.
+and its 🖼 buttons open a title page like the one a number in /request
+search results opens, but without the remaining-limit line, and its
+Request opens the confirm step.
 
 The rule for these lists: no other user's identifiable activity. The TMDB
 lists show none; "Popular here this week" (only with Tautulli linked) shows
