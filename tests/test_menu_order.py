@@ -1,6 +1,6 @@
-"""The command menu lists Admin (the Admin only), then Requests, Tickets
-(/tickets), Account and Help; the /start and /help guide names Requests,
-Tickets and Account in that order, then Admin last."""
+"""The command menu lists Admin (the Admin only), then Requests, Discover,
+Tickets (/tickets), Account and Help; the /start and /help guide names
+Requests, Discover, Tickets and Account in that order, then Admin last."""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock
@@ -9,7 +9,7 @@ from tests._handler_harness import make_ctx, make_update
 
 ADMIN_ID = 999
 USER_ID = 42
-USER_ORDER = ["request", "tickets", "account", "help"]
+USER_ORDER = ["request", "discover", "tickets", "account", "help"]
 ADMIN_ORDER = ["admin"] + USER_ORDER
 
 
@@ -34,11 +34,11 @@ async def test_start_names_requests_tickets_account_then_admin(monkeypatch):
     admin = make_update(text="/start", user_id=ADMIN_ID)
     await app_mod.cmd_start(admin, make_ctx(admin_id=ADMIN_ID))
     assert _hub_order(admin.effective_message.reply_calls[0]["text"]) == [
-        "request", "tickets", "account", "admin"]
+        "request", "discover", "tickets", "account", "admin"]
 
     user = make_update(text="/start", user_id=USER_ID)
     await app_mod.cmd_start(user, make_ctx(admin_id=ADMIN_ID))
-    assert _hub_order(user.effective_message.reply_calls[0]["text"]) == USER_ORDER[:3]
+    assert _hub_order(user.effective_message.reply_calls[0]["text"]) == USER_ORDER[:4]
 
 
 async def test_admin_help_in_group_has_no_status_block_and_points_to_a_dm(monkeypatch):
@@ -53,5 +53,6 @@ async def test_admin_help_in_group_has_no_status_block_and_points_to_a_dm(monkey
         text = upd.effective_message.reply_calls[0]["text"]
         assert "STATUSBLOCK" not in text and "Connection status:" not in text
         assert "DM me /status" in text
-        assert _hub_order(text) == ["request", "tickets", "account", "admin"]
+        assert _hub_order(text) == ["request", "discover", "tickets",
+                                    "account", "admin"]
     check.assert_not_awaited()

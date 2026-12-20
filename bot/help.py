@@ -23,8 +23,11 @@ logger = logging.getLogger("usher")
 
 _REQUESTS = (
     "🎬 <b>Requests</b> (/request)\n"
-    "Ask for a movie or show, see My requests, browse Trending and see "
-    "what is Coming this week.{stats} Tap Subscribe on a title to hear about "
+    "Ask for a movie or show and see My requests.")
+_DISCOVER = (
+    "🔎 <b>Discover</b> (/discover)\n"
+    "Search for a movie or show, browse Trending and see what is Coming "
+    "this week.{stats} Tap a title to open its page. Tap Subscribe on a title to hear about "
     "it. For a movie, once when it arrives. For a show, when it arrives and "
     "about each new episode after.")
 _TICKETS = (
@@ -128,7 +131,8 @@ async def build_help(ctx, user_id: int, *, in_group: bool = False,
             # Ask the Admin is offered only to a non-Admin who can use
             # Auto-fix; a subtitle fix runs on the same gate.
             autofix += _ASK_ADMIN_LINE
-    blocks.append(_REQUESTS.format(stats=stats))
+    blocks.append(_REQUESTS)
+    blocks.append(_DISCOVER.format(stats=stats))
     blocks.append(_TICKETS.format(autofix=autofix))
     blocks.append(_account_paragraph(bot_data))
     if is_admin:

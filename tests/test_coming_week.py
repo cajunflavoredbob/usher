@@ -1,4 +1,4 @@
-"""Tests for the Requests Hub's "Coming this week": the 7-day window from
+"""Tests for the Discover Hub's "Coming this week": the 7-day window from
 Sonarr and Radarr, each entry's day, the Only-my-subscriptions filter, paging
 and the cases where a service is missing or failing."""
 from __future__ import annotations
@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from bot.callback_prefixes import REQUESTS_WEEK
+from bot.callback_prefixes import DISCOVER_WEEK
 from bot.coming_week import WEEK_PAGE_SIZE, coming_week_hub
 
 from tests._handler_harness import make_ctx, make_link, make_update
@@ -54,7 +54,7 @@ def _radarr(movies):
     return SimpleNamespace(get_calendar=AsyncMock(return_value=movies))
 
 
-async def _tap(ctx, data=REQUESTS_WEEK):
+async def _tap(ctx, data=DISCOVER_WEEK):
     upd = make_update(callback_data=data, user_id=USER_ID)
     await coming_week_hub(upd, ctx)
     return upd.callback_query.edits[-1]
@@ -97,20 +97,20 @@ async def test_only_my_subscriptions_keeps_subscribed_shows_alone():
     radarr = _radarr([_movie("Film", 10, inCinemas=_iso(TODAY))])
     ctx = _ctx(sonarr=sonarr, radarr=radarr, follows=[(1, 0)])
     everything = await _tap(ctx)
-    assert f"{REQUESTS_WEEK}:1:0" in _cbs(everything)
+    assert f"{DISCOVER_WEEK}:1:0" in _cbs(everything)
     assert all(n in everything["text"] for n in ("Followed", "Other", "Film"))
-    only = await _tap(ctx, f"{REQUESTS_WEEK}:1:0")
+    only = await _tap(ctx, f"{DISCOVER_WEEK}:1:0")
     assert "Followed" in only["text"]
     assert "Other" not in only["text"] and "Film" not in only["text"]
-    assert f"{REQUESTS_WEEK}:0:0" in _cbs(only)
+    assert f"{DISCOVER_WEEK}:0:0" in _cbs(only)
 
 
 async def test_unlinked_user_gets_no_filter_button_and_forced_everything():
     sonarr = _sonarr([_ep("Other", 2, TODAY)])
     ctx = _ctx(sonarr=sonarr, linked=False)
-    edit = await _tap(ctx, f"{REQUESTS_WEEK}:1:0")
+    edit = await _tap(ctx, f"{DISCOVER_WEEK}:1:0")
     assert "Other" in edit["text"]
-    assert not any(c.startswith(f"{REQUESTS_WEEK}:") for c in _cbs(edit))
+    assert not any(c.startswith(f"{DISCOVER_WEEK}:") for c in _cbs(edit))
 
 
 async def test_missing_radarr_leaves_out_movies_only():
@@ -149,10 +149,10 @@ async def test_pages_hold_ten_entries_with_prev_and_next():
     ctx = _ctx(sonarr=_sonarr(eps))
     first = await _tap(ctx)
     assert "Show 09" in first["text"] and "Show 10" not in first["text"]
-    assert f"{REQUESTS_WEEK}:0:1" in _cbs(first)
-    second = await _tap(ctx, f"{REQUESTS_WEEK}:0:1")
+    assert f"{DISCOVER_WEEK}:0:1" in _cbs(first)
+    second = await _tap(ctx, f"{DISCOVER_WEEK}:0:1")
     assert "Show 10" in second["text"] and "Show 09" not in second["text"]
-    assert f"{REQUESTS_WEEK}:0:0" in _cbs(second)
+    assert f"{DISCOVER_WEEK}:0:0" in _cbs(second)
 
 
 async def test_clients_ask_the_calendar_with_the_documented_params():
@@ -182,5 +182,5 @@ async def test_filter_matches_a_sonarr_v3_series_by_tvdb_id():
     ep["series"] = {"title": "Old Sonarr", "tvdbId": 77}
     ctx = _ctx(sonarr=_sonarr([ep, _ep("Other", 2, TODAY)]),
                follows=[(5, 77)])
-    edit = await _tap(ctx, f"{REQUESTS_WEEK}:1:0")
+    edit = await _tap(ctx, f"{DISCOVER_WEEK}:1:0")
     assert "Old Sonarr" in edit["text"] and "Other" not in edit["text"]

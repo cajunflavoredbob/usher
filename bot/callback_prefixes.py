@@ -170,7 +170,7 @@ ACCOUNT_UNLINK: Final = "accul"       # Account Hub "Unlink" button
 REQUESTS_NEW: Final = "rqhn"          # Requests Hub "New request" (request
                                       # conversation entry point)
 REQUESTS_MINE: Final = "rqhm"         # Requests Hub "My requests" (global handler)
-REQUESTS_TRENDING: Final = "rqht"     # Requests Hub "Trending" (global handler)
+REQUESTS_TRENDING: Final = "rqht"     # an old Requests Hub "Trending" (global handler)
 REQUESTS_SUBSCRIPTIONS: Final = "rqhs"  # Requests Hub "Subscriptions" (global
                                       # handler)
 REQUESTS_FOLLOWS: Final = "rqhf"      # Requests Hub "Follows" (global handler)
@@ -178,8 +178,15 @@ REQUESTS_BEHALF: Final = "rqhb"       # Requests Hub "Request for someone" (Admi
                                       # only; request conversation entry point)
 RQ_BEHALF_PAGE: Final = "rqbp"        # rqbp:<page> its Linked-user list paging
 RQ_BEHALF_PICK: Final = "rqbu"        # rqbu:<seerr_user_id> a Linked user picked
-REQUESTS_WEEK: Final = "rqhw"         # Requests Hub "Coming this week"; its
+REQUESTS_WEEK: Final = "rqhw"         # an old Requests Hub "Coming this week"; its
                                       # filter and paging use rqhw:<0|1>:<page>
+DISCOVER_SEARCH: Final = "dchs"       # Discover Hub "Search" (request conversation
+                                      # entry point)
+DISCOVER_TRENDING: Final = "dcht"     # Discover Hub "Trending" (global handler)
+DISCOVER_WEEK: Final = "dchw"         # Discover Hub "Coming this week"; its filter
+                                      # and paging use dchw:<0|1>:<page>
+DISCOVER_SUBS: Final = "dchb"         # Discover Hub "My subscriptions" (global
+                                      # handler)
 TICKETS_REPORT: Final = "tkhr"        # Tickets Hub "Report a problem" (new-Ticket
                                       # conversation entry point)
 TICKETS_LIST: Final = "tkhl"          # Tickets Hub list button and a detail

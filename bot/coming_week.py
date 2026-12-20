@@ -1,11 +1,12 @@
-"""The Requests Hub's "Coming this week": episodes airing (Sonarr) and
+"""The Discover Hub's "Coming this week": episodes airing (Sonarr) and
 movies releasing (Radarr) in the next 7 days, sorted by day, 10 to a page,
 with an "Only my subscriptions" filter, offered to anyone who may Subscribe
 (the Admin included), that keeps only the shows they are subscribed to and
 leaves movies out.
 
-The callback is `rqhw` from the Hub, then `rqhw:<only>:<page>` for the
-filter toggle and Prev/Next. A service that is not set up is left out; with
+The callback is `dchw` from the Hub, then `dchw:<only>:<page>` for the
+filter toggle and Prev/Next. An old Requests Hub button (`rqhw`, and
+`rqhw:<only>:<page>` on an older list) opens the same list. A service that is not set up is left out; with
 neither a clear message is shown. A service that errors is left out too and
 the list says so."""
 from __future__ import annotations
@@ -18,10 +19,10 @@ from typing import Optional
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
-from bot.callback_prefixes import REQUESTS_WEEK
+from bot.callback_prefixes import DISCOVER_WEEK
 from bot.follows import follow_state
 from bot.hub import back_button
-from bot.requests_hub import REQUESTS_HUB
+from bot.discover_hub import DISCOVER_HUB
 from bot.shared import (
     edit_or_send, force_end_flow_conversations, record_btn, zone_of)
 
@@ -131,22 +132,22 @@ def _keyboard(page: int, pages: int, only: bool,
     nav: list[InlineKeyboardButton] = []
     if page > 0:
         nav.append(InlineKeyboardButton(
-            "◀️ Prev", callback_data=f"{REQUESTS_WEEK}:{flag}:{page - 1}"))
+            "◀️ Prev", callback_data=f"{DISCOVER_WEEK}:{flag}:{page - 1}"))
     if page < pages - 1:
         nav.append(InlineKeyboardButton(
-            "Next ▶️", callback_data=f"{REQUESTS_WEEK}:{flag}:{page + 1}"))
+            "Next ▶️", callback_data=f"{DISCOVER_WEEK}:{flag}:{page + 1}"))
     if nav:
         rows.append(nav)
     if can_filter:
         rows.append([InlineKeyboardButton(
             "📺 Show everything" if only else "📺 Only my subscriptions",
-            callback_data=f"{REQUESTS_WEEK}:{0 if only else 1}:0")])
-    rows.append([back_button(REQUESTS_HUB)])
+            callback_data=f"{DISCOVER_WEEK}:{0 if only else 1}:0")])
+    rows.append([back_button(DISCOVER_HUB)])
     return InlineKeyboardMarkup(rows)
 
 
 async def coming_week_hub(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Requests Hub "Coming this week" button, its filter toggle and its
+    """Discover Hub "Coming this week" button, its filter toggle and its
     Prev/Next: the list, edited into the Hub message."""
     q = update.callback_query
     await q.answer()
@@ -166,7 +167,7 @@ async def coming_week_hub(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
                 "nothing to show.")
         sent = await edit_or_send(
             q, text, reply_markup=InlineKeyboardMarkup(
-                [[back_button(REQUESTS_HUB)]]))
+                [[back_button(DISCOVER_HUB)]]))
         record_btn(ctx.application, user_id, sent)
         return
 
@@ -194,7 +195,7 @@ async def coming_week_hub(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
                 "Try again in a moment.")
         sent = await edit_or_send(
             q, text, reply_markup=InlineKeyboardMarkup(
-                [[back_button(REQUESTS_HUB)]]))
+                [[back_button(DISCOVER_HUB)]]))
         record_btn(ctx.application, user_id, sent)
         return
 

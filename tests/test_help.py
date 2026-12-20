@@ -38,7 +38,8 @@ async def _help(ctx, user_id=USER_ID, **kw):
 
 async def test_linked_user_text_covers_each_hub_in_plain_words():
     text = await _help(_ctx())
-    assert text.index("(/request)") < text.index("(/tickets)") < text.index("(/account)")
+    assert (text.index("(/request)") < text.index("(/discover)")
+            < text.index("(/tickets)") < text.index("(/account)"))
     assert "Ask for a movie or show" in text
     for name in ("My requests", "Trending", "Coming this week"):
         assert name in text
@@ -207,7 +208,9 @@ def test_menu_descriptions_for_request_account_help_and_admin_match_the_hubs_and
     assert "status" not in menu["help"]
     assert "Digests" in menu["admin"] and "settings" in menu["admin"]
     assert "Seerr" not in menu["request"]
-    assert "this week" in menu["request"] and "ask for" in menu["request"]
+    assert "ask for" in menu["request"]
+    assert "trending" not in menu["request"]
+    assert "this week" in menu["discover"] and "Subscribe" in menu["discover"]
     for desc in menu.values():
         assert 0 < len(desc) < 256
 
@@ -235,3 +238,12 @@ async def test_admin_hub_text_leaves_out_downloads_without_the_downloader():
     ctx.bot_data["sabnzbd"] = None
     view = await render_admin_hub(SimpleNamespace(), ctx)
     assert "Downloads" not in view.text
+
+
+async def test_help_says_subscribe_belongs_to_discover_and_requests_does_not_mention_it():
+    text = await _help(_ctx())
+    requests, discover = text.index("(/request)"), text.index("(/discover)")
+    tickets = text.index("(/tickets)")
+    assert "Subscribe" not in text[requests:discover]
+    assert "Search for a movie or show" in text[discover:tickets]
+    assert "Subscribe" in text[discover:tickets]

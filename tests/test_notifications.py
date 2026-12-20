@@ -30,6 +30,7 @@ ADMIN_ID = 999
 USER = 1
 BACK_TO_ACCOUNT = ("⬅️ Account", f"{hub.HUB_OPEN}:account")
 BACK_TO_MENU = ("⬅️ Notifications", f"{hub.HUB_OPEN}:{NOTIFICATIONS_HUB}")
+DISCOVER_BUTTON = ("🔎 Discover", f"{hub.HUB_OPEN}:discover")
 
 
 @pytest.fixture(autouse=True)
@@ -195,9 +196,9 @@ async def test_subscriptions_page_has_the_automatic_switch_above_back(fresh_stor
     await _link(fresh_store)
     await fresh_store.add_subscription(USER, "movie", 550, "Fight Club (1999)")
     _, _, buttons = await _page(_ctx(fresh_store))
-    assert buttons[-2:] == [
+    assert buttons[-3:] == [
         ("➕ Automatic subscriptions: on", f"{NOTICE_TOGGLE}:auto"),
-        BACK_TO_MENU]
+        DISCOVER_BUTTON, BACK_TO_MENU]
 
 
 async def test_an_empty_subscriptions_page_still_has_the_switch_and_back(fresh_store):
@@ -206,7 +207,7 @@ async def test_an_empty_subscriptions_page_still_has_the_switch_and_back(fresh_s
     assert text.startswith("You have no Subscriptions.")
     assert buttons == [
         ("➕ Automatic subscriptions: on", f"{NOTICE_TOGGLE}:auto"),
-        BACK_TO_MENU]
+        DISCOVER_BUTTON, BACK_TO_MENU]
 
 
 async def test_removing_the_last_row_keeps_the_switch_and_back_buttons(fresh_store):
@@ -221,7 +222,7 @@ async def test_removing_the_last_row_keeps_the_switch_and_back_buttons(fresh_sto
     assert edit["text"].startswith("You have no Subscriptions.")
     assert _flat(edit["reply_markup"]) == [
         ("➕ Automatic subscriptions: on", f"{NOTICE_TOGGLE}:auto"),
-        BACK_TO_MENU]
+        DISCOVER_BUTTON, BACK_TO_MENU]
 
 
 async def test_removal_from_a_card_without_the_back_button_still_shows_the_page(
@@ -235,9 +236,9 @@ async def test_removal_from_a_card_without_the_back_button_still_shows_the_page(
     upd = make_update(callback_data=del_cb, user_id=USER)  # an old typed list
     await subscription_del(upd, ctx)
     shown = _flat(upd.callback_query.edits[-1]["reply_markup"])
-    assert shown[-2:] == [
+    assert shown[-3:] == [
         ("➕ Automatic subscriptions: on", f"{NOTICE_TOGGLE}:auto"),
-        BACK_TO_MENU]
+        DISCOVER_BUTTON, BACK_TO_MENU]
 
 
 async def test_the_switch_is_hidden_without_a_watch_stats_connection(fresh_store):
@@ -323,9 +324,9 @@ async def test_typed_subscriptions_shows_the_same_page_with_switch_and_back(
     _, page_text, page_buttons = await _page(ctx)
     assert reply["text"] == page_text
     assert _flat(reply["reply_markup"]) == page_buttons
-    assert page_buttons[-2:] == [
+    assert page_buttons[-3:] == [
         ("➕ Automatic subscriptions: on", f"{NOTICE_TOGGLE}:auto"),
-        BACK_TO_MENU]
+        DISCOVER_BUTTON, BACK_TO_MENU]
 
 
 async def test_typed_empty_subscriptions_keeps_the_switch_and_back(fresh_store):
@@ -336,7 +337,7 @@ async def test_typed_empty_subscriptions_keeps_the_switch_and_back(fresh_store):
     assert reply["text"].startswith("You have no Subscriptions.")
     assert _flat(reply["reply_markup"]) == [
         ("➕ Automatic subscriptions: on", f"{NOTICE_TOGGLE}:auto"),
-        BACK_TO_MENU]
+        DISCOVER_BUTTON, BACK_TO_MENU]
 
 
 @pytest.mark.parametrize("data", [REQUESTS_SUBSCRIPTIONS, REQUESTS_FOLLOWS])
@@ -347,9 +348,9 @@ async def test_old_requests_hub_buttons_open_the_full_page(fresh_store, data):
     _, text, buttons = await _page(ctx, data=data)
     _, page_text, page_buttons = await _page(ctx)
     assert (text, buttons) == (page_text, page_buttons)
-    assert buttons[-2:] == [
+    assert buttons[-3:] == [
         ("➕ Automatic subscriptions: on", f"{NOTICE_TOGGLE}:auto"),
-        BACK_TO_MENU]
+        DISCOVER_BUTTON, BACK_TO_MENU]
 
 
 def test_follows_typed_opens_the_same_handler_as_subscriptions():
@@ -363,9 +364,9 @@ def test_every_route_to_the_subscriptions_page_is_one_registration():
     src = Path("bot/app.py").read_text(encoding="utf-8")
     assert len(re.findall(r"CallbackQueryHandler\(\s*subscriptions_hub", src)) == 1
     assert re.search(
-        r'CallbackQueryHandler\(\s*subscriptions_hub,\s*pattern=fr"\^\('
-        r'\{NOTIFY_SUBS\}\|\{REQUESTS_SUBSCRIPTIONS\}\|\{REQUESTS_FOLLOWS\}'
-        r'\)\$"\)', src)
+        r'CallbackQueryHandler\(\s*subscriptions_hub,\s*pattern=\(fr"\^\('
+        r'\{NOTIFY_SUBS\}\|\{REQUESTS_SUBSCRIPTIONS\}\|\{REQUESTS_FOLLOWS\}"'
+        r'\s*fr"\|\{DISCOVER_SUBS\}\)\$"\)\)', src)
     assert REQUESTS_SUBSCRIPTIONS and REQUESTS_FOLLOWS
 
 

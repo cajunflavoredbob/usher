@@ -76,6 +76,9 @@ from bot.callback_prefixes import (
     STOP_GO,
     STOP_MSG,
     HUB_OPEN,
+    DISCOVER_SUBS,
+    DISCOVER_TRENDING,
+    DISCOVER_WEEK,
     REQUESTS_MINE,
     REQUESTS_SUBSCRIPTIONS,
     MYSTATS,
@@ -723,10 +726,12 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(CallbackQueryHandler(
         notice_toggle, pattern=fr"^{NOTICE_TOGGLE}:({'|'.join(('digest', *DIGEST_TICKS.values(), *COMING_SOON_TICKS.values(), 'auto', *CAP_TOGGLES, *COMING_SOON_CAP_TOGGLES))})$"))
     # The Notifications menu's Subscriptions button, and the old Requests Hub
-    # Subscriptions and Follows buttons (still in old chats): one page.
+    # Subscriptions and Follows buttons (still in old chats), and the Discover
+    # Hub's My subscriptions: one page.
     app.add_handler(CallbackQueryHandler(
         subscriptions_hub,
-        pattern=fr"^({NOTIFY_SUBS}|{REQUESTS_SUBSCRIPTIONS}|{REQUESTS_FOLLOWS})$"))
+        pattern=(fr"^({NOTIFY_SUBS}|{REQUESTS_SUBSCRIPTIONS}|{REQUESTS_FOLLOWS}"
+                 fr"|{DISCOVER_SUBS})$")))
     app.add_handler(CallbackQueryHandler(notify_open,
                                          pattern=fr"^{NOTIFY_OPEN}$"))
     app.add_handler(CallbackQueryHandler(notify_digest,
@@ -745,13 +750,16 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
                                          pattern=fr"^{SUBTITLE_NONE}$"))
     app.add_handler(CallbackQueryHandler(account_unlink,
                                          pattern=fr"^{ACCOUNT_UNLINK}$"))
-    # Requests Hub list buttons (New request is a request-conversation entry).
+    # Requests Hub list button (New request is a request-conversation entry).
     app.add_handler(CallbackQueryHandler(requests_hub_mine,
                                          pattern=fr"^{REQUESTS_MINE}$"))
-    app.add_handler(CallbackQueryHandler(trending_hub,
-                                         pattern=fr"^{REQUESTS_TRENDING}$"))
+    # Discover Hub list buttons (Search is a request-conversation entry), and
+    # the old Requests Hub Trending and Coming this week buttons.
     app.add_handler(CallbackQueryHandler(
-        coming_week_hub, pattern=fr"^{REQUESTS_WEEK}(:[01]:[0-9]+)?$"))
+        trending_hub, pattern=fr"^({DISCOVER_TRENDING}|{REQUESTS_TRENDING})$"))
+    app.add_handler(CallbackQueryHandler(
+        coming_week_hub,
+        pattern=fr"^({DISCOVER_WEEK}|{REQUESTS_WEEK})(:[01]:[0-9]+)?$"))
     # Tickets Hub list button, also a detail card's "⬅️ Tickets" (Report a
     # problem is a new-Ticket conversation entry).
     app.add_handler(CallbackQueryHandler(tickets_hub_list,
@@ -908,11 +916,12 @@ async def _prune_autofix_history_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
 # the code. Without this the menu is whatever was last typed into BotFather
 # by hand and silently goes stale when commands are added (0.15.0 shipped
 # /request with no menu entry).
-# Order: Admin (the Admin only), Requests, Issues (/tickets), Account, Help.
-# The /start and /help guide names Requests, Tickets and Account in that
+# Order: Admin (the Admin only), Requests, Discover, Issues (/tickets), Account, Help.
+# The /start and /help guide names Requests, Discover, Tickets and Account in that
 # order, then Admin last (the menu has Admin first).
 _BOT_COMMANDS = [
-    ("request", "ask for a movie or show, your requests, trending, this week"),
+    ("request", "ask for a movie or show, check your requests"),
+    ("discover", "find a title, trending, this week, Subscribe"),
     ("tickets", "report a problem or check on your tickets"),
     ("account", "your Plex link and your settings"),
     ("help", "what the bot can do"),
@@ -949,7 +958,7 @@ async def _register_commands(app: Application) -> None:
 _BOT_DESCRIPTION = (
     "Hi, I'm your Usher, the front desk for this Plex server.\n"
     "\n"
-    "• Ask for a movie or show and Subscribe to it from request to Watch now\n"
+    "• Ask for a movie or show, or find one in /discover and Subscribe to it\n"
     "• Get told when new episodes of your shows land\n"
     "• Report a bad file, and often fix it yourself\n"
     "• Ask the Admin for access if you're new\n"

@@ -133,8 +133,8 @@ async def test_post_init_registers_profile():
 def test_welcome_text_says_subscribe_in_its_first_bullet():
     from bot.app import _BOT_DESCRIPTION, _BOT_SHORT_DESCRIPTION
     assert _BOT_DESCRIPTION.split("\n")[2] == (
-        "• Ask for a movie or show and Subscribe to it from request to "
-        "Watch now")
+        "• Ask for a movie or show, or find one in /discover and Subscribe "
+        "to it")
     assert _BOT_SHORT_DESCRIPTION == (
         "Request movies and shows, subscribe to new episodes, and report "
         "problems on this Plex server.")

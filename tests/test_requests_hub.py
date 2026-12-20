@@ -1,5 +1,6 @@
 """Tests for the Requests Hub (/request with no title) and the flows its
-buttons start: request conversation, My requests, Trending, Coming this week, plus
+buttons start: request conversation and My requests, plus the Discover Hub's
+Trending list (the old Requests Hub Trending button still works), plus
 the separate Progress card a successful submit sends."""
 from __future__ import annotations
 
@@ -9,8 +10,9 @@ from types import SimpleNamespace
 from telegram.ext import ConversationHandler
 
 from bot import hub
-from bot.callback_prefixes import (HUB_OPEN, REQUESTS_MINE, REQUESTS_NEW,
-                                   REQUESTS_TRENDING, REQUESTS_WEEK)
+from bot.callback_prefixes import (DISCOVER_TRENDING, HUB_OPEN, REQUESTS_MINE,
+                                   REQUESTS_NEW, REQUESTS_TRENDING,
+                                   REQUESTS_WEEK)
 from bot.discover_cmd import (cmd_trending, dv_category, dv_page,
                               trending_hub)
 from bot.request_flow import (_request_conversation, _request_timeout,
@@ -29,6 +31,7 @@ from tests._handler_harness import make_ctx, make_link, make_update
 USER_ID = 42
 ADMIN_ID = 999
 BACK = ("⬅️ Requests", f"{HUB_OPEN}:requests")
+DBACK = ("⬅️ Discover", f"{HUB_OPEN}:discover")
 RETRY_NEW = ("🔁 Try again", REQUESTS_NEW)
 
 
@@ -104,7 +107,7 @@ def _fake_conv(key=(100, USER_ID)):
 
 # --- the Hub itself ------------------------------------------------------------
 
-async def test_request_without_title_shows_four_button_hub():
+async def test_request_without_title_shows_two_button_hub():
     ctx = make_ctx(admin_id=ADMIN_ID, link=None)  # no gate for the Hub
     ctx.args = []
     upd = make_update(text="/request", user_id=USER_ID)
@@ -114,9 +117,8 @@ async def test_request_without_title_shows_four_button_hub():
     assert reply["text"].startswith("🎬 <b>Requests</b>")
     assert reply["parse_mode"] == "HTML"
     assert _flat(reply["reply_markup"]) == [
-        ("➕ New request", REQUESTS_NEW), ("📥 My requests", REQUESTS_MINE),
-        ("🔥 Trending", REQUESTS_TRENDING),
-        ("🗓 Coming this week", REQUESTS_WEEK)]
+        ("➕ New request", REQUESTS_NEW), ("📥 My requests", REQUESTS_MINE)]
+    assert "Trending" not in reply["text"] and "week" not in reply["text"]
     ctx.bot_data["seerr"].get_my_permissions.assert_not_awaited()
 
 
@@ -135,7 +137,7 @@ async def test_request_with_title_searches_without_hub():
 async def test_requests_hub_rows_at_most_two():
     view = await render_requests_hub(None, None)
     rows = hub.hub_rows(view.buttons)
-    assert [len(r) for r in rows] == [2, 2]
+    assert [len(r) for r in rows] == [2]
 
 
 async def test_requests_back_button_shows_hub():
@@ -145,7 +147,7 @@ async def test_requests_back_button_shows_hub():
     edit = upd.callback_query.edits[0]
     assert edit["text"].startswith("🎬 <b>Requests</b>")
     assert [c for _, c in _flat(edit["reply_markup"])] == [
-        REQUESTS_NEW, REQUESTS_MINE, REQUESTS_TRENDING, REQUESTS_WEEK]
+        REQUESTS_NEW, REQUESTS_MINE]
 
 
 # --- Hub buttons reach the same result as the typed commands -------------------
@@ -185,7 +187,7 @@ async def test_hub_trending_matches_typed_list():
     # A fresh context: each load bumps the browse version stamped on buttons.
     ctx = _linked_ctx()
     ctx.bot_data["seerr"].discover.return_value = _results(7)
-    upd = make_update(callback_data=REQUESTS_TRENDING, user_id=USER_ID)
+    upd = make_update(callback_data=DISCOVER_TRENDING, user_id=USER_ID)
     await trending_hub(upd, ctx)
     edit = upd.callback_query.edits[0]
     assert upd.callback_query.message.reply_calls == []
@@ -233,13 +235,13 @@ async def test_hub_my_requests_list_ends_with_back():
 async def test_hub_trending_list_ends_with_back():
     ctx = _linked_ctx()
     ctx.bot_data["seerr"].discover.return_value = _results(7)
-    upd = make_update(callback_data=REQUESTS_TRENDING, user_id=USER_ID)
+    upd = make_update(callback_data=DISCOVER_TRENDING, user_id=USER_ID)
     await trending_hub(upd, ctx)
-    assert _flat(upd.callback_query.edits[0]["reply_markup"])[-1] == BACK
+    assert _flat(upd.callback_query.edits[0]["reply_markup"])[-1] == DBACK
     ctx.bot_data["seerr"].discover.return_value = []
-    empty = make_update(callback_data=REQUESTS_TRENDING, user_id=USER_ID)
+    empty = make_update(callback_data=DISCOVER_TRENDING, user_id=USER_ID)
     await trending_hub(empty, ctx)
-    assert _flat(empty.callback_query.edits[0]["reply_markup"]) == [BACK]
+    assert _flat(empty.callback_query.edits[0]["reply_markup"]) == [DBACK]
 
 
 # --- submit result and the separate Progress card ------------------------------
@@ -303,8 +305,8 @@ def test_menu_drops_requests_trending_subscriptions():
         assert "request" in names
         for gone in ("requests", "trending", "subscriptions"):
             assert gone not in names
-    assert ("request", "ask for a movie or show, your requests, "
-            "trending, this week") in _BOT_COMMANDS
+    assert ("request", "ask for a movie or show, check your requests"
+            ) in _BOT_COMMANDS
 
 
 def test_typed_list_commands_still_registered():
@@ -375,12 +377,12 @@ async def test_hub_my_requests_fetch_failure_offers_try_again_and_back():
 async def test_hub_trending_fetch_failure_offers_try_again_and_back():
     ctx = _linked_ctx()
     ctx.bot_data["seerr"].discover.side_effect = RuntimeError("boom")
-    upd = make_update(callback_data=REQUESTS_TRENDING, user_id=USER_ID)
+    upd = make_update(callback_data=DISCOVER_TRENDING, user_id=USER_ID)
     await trending_hub(upd, ctx)
     edit = upd.callback_query.edits[0]
     assert edit["text"].startswith("Couldn't fetch the list.")
     assert _flat(edit["reply_markup"]) == [
-        ("🔁 Try again", REQUESTS_TRENDING), BACK]
+        ("🔁 Try again", DISCOVER_TRENDING), DBACK]
 
 
 # --- refusals and guards carry back only ---------------------------------------
@@ -410,16 +412,16 @@ async def test_hub_new_request_unlinked_ends_with_back_only():
 
 
 async def test_hub_buttons_without_seerr_keep_setup_text_with_back():
-    for handler, data in ((request_hub_new, REQUESTS_NEW),
-                          (requests_hub_mine, REQUESTS_MINE),
-                          (trending_hub, REQUESTS_TRENDING)):
+    for handler, data, back in ((request_hub_new, REQUESTS_NEW, BACK),
+                                (requests_hub_mine, REQUESTS_MINE, BACK),
+                                (trending_hub, DISCOVER_TRENDING, DBACK)):
         ctx = _linked_ctx()
         ctx.bot_data["seerr"] = None
         upd = make_update(callback_data=data, user_id=USER_ID)
         await handler(upd, ctx)
         reply = upd.callback_query.message.reply_calls[0]
         assert "isn't set up yet" in reply["text"]
-        assert _flat(reply["reply_markup"]) == [BACK]
+        assert _flat(reply["reply_markup"]) == [back]
 
 
 # --- typed paths keep today's ends ---------------------------------------------
@@ -522,7 +524,7 @@ async def test_hub_trending_category_tap_keeps_back():
 async def test_hub_buttons_end_other_flows():
     for handler, data in ((request_hub_new, REQUESTS_NEW),
                           (requests_hub_mine, REQUESTS_MINE),
-                          (trending_hub, REQUESTS_TRENDING)):
+                          (trending_hub, DISCOVER_TRENDING)):
         ctx = _linked_ctx()
         conv = _fake_conv()
         ctx.bot_data["flow_convs"] = [conv]
@@ -543,13 +545,11 @@ def test_request_hub_list_buttons_registered():
     src = Path("bot/app.py").read_text(encoding="utf-8")
     import re
     last = src.index("CallbackQueryHandler(unmatched_callback)")
-    for handler, prefix in (("requests_hub_mine", "REQUESTS_MINE"),
-                            ("trending_hub", "REQUESTS_TRENDING")):
-        found = re.search(
-            r'CallbackQueryHandler\(' + handler + r',\s*pattern=fr"\^\{'
-            + prefix + r'\}\$"\)', src)
-        assert found, handler
-        assert found.start() < last
+    found = re.search(
+        r'CallbackQueryHandler\(requests_hub_mine,\s*pattern=fr"\^\{'
+        r'REQUESTS_MINE\}\$"\)', src)
+    assert found
+    assert found.start() < last
 
 
 # --- the relink prompt (revoked Plex token) ---------------------------------------

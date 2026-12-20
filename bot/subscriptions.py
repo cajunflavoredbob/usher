@@ -1,9 +1,10 @@
 """Subscriptions as users see them: the Subscribe button on a movie's detail
 card, the one Subscriptions page (typed /subscriptions or /follows, the
-Account, Notifications button and old Requests Hub buttons all show it, with
-the Automatic subscriptions switch when the server has a watch stats
-connection, and a back row), and the MEDIA_AVAILABLE
-fan-out consumer.
+Account, Notifications button, the Discover Hub's My subscriptions and old
+Requests Hub buttons all show it, with the Automatic subscriptions switch
+when the server has a watch stats connection, a button that opens Discover
+and a back row to the Hub it was opened from, Notifications for a typed
+command), and the MEDIA_AVAILABLE fan-out consumer.
 
 The list merges the two stores behind Subscribe (ADR 0010): availability
 rows and Follows, a show once. Strictly per-user: a user only ever sees their
@@ -22,9 +23,11 @@ from telegram.ext import ContextTypes
 from seerr import SeerrClient
 from store import UserStore
 
-from bot.callback_prefixes import FOLLOW_REMOVE, SUBSCRIPTION_DEL
+from bot.callback_prefixes import (DISCOVER_SUBS, FOLLOW_REMOVE, HUB_OPEN,
+                                   SUBSCRIPTION_DEL)
+from bot.discover_hub import DISCOVER_HUB
 from bot.follows import notice_markup, subscribe_show, swap_button
-from bot.hub import back_button, end_markup
+from bot.hub import back_button, came_from_hub, end_markup
 from bot.notifications import NOTIFICATIONS_HUB, auto_switch_buttons
 from bot.shared import (
     DECRYPT_FAILED_MSG,
@@ -121,20 +124,31 @@ async def cmd_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
 
 async def subscriptions_hub(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """The Notifications menu's Subscriptions button (also an old Requests
-    Hub Subscriptions or Follows button still in a chat): the merged list,
-    edited into the tapped message."""
+    Hub Subscriptions or Follows button still in a chat) or the Discover
+    Hub's My subscriptions: the merged list, edited into the tapped message,
+    with the way back to the Hub it was opened from."""
     q = update.callback_query
     await q.answer()
     force_end_flow_conversations(ctx, update)
-    if await require_seerr(update, ctx,
-                           reply_markup=end_markup(NOTIFICATIONS_HUB)) is None:
+    hub = DISCOVER_HUB if q.data == DISCOVER_SUBS else NOTIFICATIONS_HUB
+    if await require_seerr(update, ctx, reply_markup=end_markup(hub)) is None:
         return
 
     async def edit_into_hub(text, **kwargs):
         return await edit_or_send(q, text, **kwargs)
 
     await _render_subscriptions(update, ctx, edit_into_hub,
-                                user_id=update.effective_user.id)
+                                user_id=update.effective_user.id, hub=hub)
+
+
+def _page_hub(message) -> str:
+    """The Hub a Subscriptions page was opened from, read off the tapped
+    message: Discover when it carries Discover's back button and not
+    Notifications' (a Notifications page has Discover's open button too)."""
+    if (came_from_hub(message, DISCOVER_HUB)
+            and not came_from_hub(message, NOTIFICATIONS_HUB)):
+        return DISCOVER_HUB
+    return NOTIFICATIONS_HUB
 
 
 async def _merged_list(store: UserStore, user_id: int) -> list[tuple]:
@@ -160,28 +174,35 @@ async def _merged_list(store: UserStore, user_id: int) -> list[tuple]:
     return entries
 
 
-async def _hub_rows(ctx, user_id: int) -> list[list[InlineKeyboardButton]]:
+async def _hub_rows(ctx, user_id: int,
+                    hub: str) -> list[list[InlineKeyboardButton]]:
     """The rows under the list: the Automatic subscriptions switch when the
-    server can run it, then the back button to Notifications."""
+    server can run it, then the button that opens Discover (the back button
+    itself when the page came from Discover) and the back button to `hub`."""
     switch = await auto_switch_buttons(ctx, user_id)
-    return ([switch] if switch else []) + [[back_button(NOTIFICATIONS_HUB)]]
+    last = [back_button(hub)]
+    if hub != DISCOVER_HUB:
+        last.insert(0, InlineKeyboardButton(
+            "🔎 Discover", callback_data=f"{HUB_OPEN}:{DISCOVER_HUB}"))
+    return ([switch] if switch else []) + [last]
 
 
 async def _render_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
-                                reply_method, *, user_id: int) -> None:
+                                reply_method, *, user_id: int,
+                                hub: str = NOTIFICATIONS_HUB) -> None:
     """The one Subscriptions page, wherever it is opened from: the list (or
     the empty hint), the Automatic subscriptions switch when the server can
-    run it, and the back button to Notifications."""
+    run it, the button that opens Discover and the back button to `hub`."""
     store: UserStore = ctx.bot_data["store"]
     entries = await _merged_list(store, user_id)
     if not entries:
-        text = ("You have no Subscriptions. Tap Subscribe on a title's "
-                "page (a number in /request, or 🖼 in /trending) to get a DM "
-                "when it becomes available.")
+        text = ("You have no Subscriptions. Open a title's page from "
+                "Discover and tap Subscribe to get a DM when it becomes "
+                "available.")
         if subscription_dms_off(ctx.bot_data):
             text = f"You have no Subscriptions. {SUBSCRIPTION_DMS_OFF}"
         sent = await reply_method(text, reply_markup=InlineKeyboardMarkup(
-            await _hub_rows(ctx, user_id)))
+            await _hub_rows(ctx, user_id, hub)))
         record_btn(ctx.application, user_id, sent)
         return
     total = len(entries)
@@ -201,7 +222,7 @@ async def _render_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             row = []
     if row:
         rows.append(row)
-    rows += await _hub_rows(ctx, user_id)
+    rows += await _hub_rows(ctx, user_id, hub)
     lines.append("")
     if total > len(entries):
         lines.append(f"Showing the first {len(entries)}. Remove some "
@@ -219,9 +240,11 @@ async def _render_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
 async def render_subscriptions_again(update: Update,
                                      ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Re-render the page into the tapped message after a removal or a
-    switch tap."""
-    await _render_subscriptions(update, ctx, update.callback_query.edit_message_text,
-                                user_id=update.effective_user.id)
+    switch tap, keeping its way back to the Hub it was opened from."""
+    q = update.callback_query
+    await _render_subscriptions(update, ctx, q.edit_message_text,
+                                user_id=update.effective_user.id,
+                                hub=_page_hub(q.message))
 
 
 async def subscription_del(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:

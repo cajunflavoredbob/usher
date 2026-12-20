@@ -1,5 +1,6 @@
-"""The Requests Hub (/request with no title): New request, My requests,
-Trending and Coming this week, plus Request for someone for the Admin only. See ADR 0009 and the Hub entry in GLOSSARY.md.
+"""The Requests Hub (/request with no title): New request and My requests,
+plus Request for someone for the Admin only. See ADR 0009 and the Hub entry
+in GLOSSARY.md.
 
 Holds only the Hub's render function and registration. Each button's handler
 lives in the module that owns its flow, and each of those modules imports
@@ -12,8 +13,6 @@ from bot.callback_prefixes import (
     REQUESTS_BEHALF,
     REQUESTS_MINE,
     REQUESTS_NEW,
-    REQUESTS_TRENDING,
-    REQUESTS_WEEK,
 )
 from bot.hub import HubView, register_hub
 from bot.shared import admin_view
@@ -25,12 +24,9 @@ async def render_requests_hub(update, ctx) -> HubView:
     buttons = [
         InlineKeyboardButton("➕ New request", callback_data=REQUESTS_NEW),
         InlineKeyboardButton("📥 My requests", callback_data=REQUESTS_MINE),
-        InlineKeyboardButton("🔥 Trending", callback_data=REQUESTS_TRENDING),
-        InlineKeyboardButton("🗓 Coming this week",
-                             callback_data=REQUESTS_WEEK),
     ]
-    text = ("🎬 <b>Requests</b>\nAsk for a movie or show, check on your "
-            "requests, browse what's trending, or see what's coming this week.")
+    text = ("🎬 <b>Requests</b>\nAsk for a movie or show, or check on your "
+            "requests.")
     user = getattr(update, "effective_user", None)
     if user is not None and admin_view(update, ctx):
         buttons.append(InlineKeyboardButton("👥 Request for someone",

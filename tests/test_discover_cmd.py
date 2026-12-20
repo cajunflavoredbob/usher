@@ -1,5 +1,5 @@
 """Tests for /trending browse: rendering, category switching, paging,
-detail cards, and the request-jump pick buttons."""
+title pages, and the number buttons that open them."""
 from __future__ import annotations
 
 from seerr import MEDIA_STATUS_AVAILABLE, MediaResult
@@ -26,7 +26,7 @@ def _callbacks(markup):
     return [b.callback_data for row in markup.inline_keyboard for b in row]
 
 
-async def test_trending_renders_list_with_request_jump_buttons():
+async def test_trending_numbers_open_the_title_page_and_the_picture_row_is_gone():
     ctx = make_ctx(link=make_link(telegram_id=USER_ID))
     ctx.args = []
     ctx.bot_data["seerr"].discover.return_value = _results(7)
@@ -38,10 +38,15 @@ async def test_trending_renders_list_with_request_jump_buttons():
     assert "1. " in text and "5. " in text and "6. " not in text
     assert "✅ available" in text  # availability annotation
     callbacks = _callbacks(call["reply_markup"])
-    # number buttons jump into the request conversation
-    assert "rqfi:movie:100" in callbacks
-    # detail cards + paging + category switch present
-    assert any(cb.startswith("dvi:1:") for cb in callbacks)
+    # each number opens the title's page; no request jump, no picture row
+    assert callbacks[:5] == ["dvi:1:movie:100", "dvi:1:tv:101",
+                             "dvi:1:movie:102", "dvi:1:tv:103",
+                             "dvi:1:movie:104"]
+    assert not any(cb.startswith("rqfi") for cb in callbacks)
+    assert "tap a number to open its page" in text
+    assert "🖼" not in text
+    assert not any("🖼" in b.text for row in call["reply_markup"].inline_keyboard
+                   for b in row)
     assert "dvp:1:1" in callbacks
     assert "dvc:movies" in callbacks and "dvc:trending" not in callbacks
 
@@ -176,8 +181,8 @@ async def test_picking_a_genre_calls_genre_path_and_renders_cards():
     assert "🎭 Action (Movies)" in edit["text"]
     flat = _flat(edit["reply_markup"])
     callbacks = [c for _, c in flat]
-    assert "rqfi:movie:100" in callbacks
-    assert any(c.startswith("dvi:5:") for c in callbacks)
+    assert callbacks[0] == "dvi:5:movie:100"
+    assert not any(c.startswith("rqfi") for c in callbacks)
     assert ("Page 2 ➡️", "dvp:5:1") in flat
     assert ("🎭 Genres", "dvc:genres") in flat
     assert flat[-1] == ("⬅️ Requests", "hubo:requests")
@@ -265,8 +270,8 @@ async def test_more_like_this_lists_titles_like_trending():
     assert "🔁 More like this" in sent["text"]
     assert "1. " in sent["text"] and "5. " in sent["text"]
     cbs = _callbacks(sent["reply_markup"])
-    assert "rqfi:movie:100" in cbs
     assert "dvi:3:movie:100" in cbs and "dvp:3:1" in cbs
+    assert not any(c.startswith("rqfi") for c in cbs)
     assert ctx.user_data["dv_version"] == 3
 
 

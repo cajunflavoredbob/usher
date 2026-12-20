@@ -1,12 +1,11 @@
 """/trending: text-forward discovery browsing (trending / popular /
-upcoming), reusing the /request pick-list idiom. The Requests Hub's
-"Trending" button opens the same list edited into the Hub message, with a
-back row (trending_hub). Every result is
-immediately requestable via the request conversation's jump entry point,
-and its 🖼 buttons open a title page like the one a number in /request
-search results opens, but without the remaining-limit line, and its
-Request opens the season picker for a show or the confirm step for a
-movie.
+upcoming), reusing the /request pick-list idiom. The Discover Hub's
+"Trending" button (and an old Requests Hub one) opens the same list edited
+into the Hub message, with a back row (trending_hub). A number on a list
+opens the title's page like a number in /request search results does, but
+without the remaining-limit line, and its Request opens the season picker
+for a show or the confirm step for a movie. A list drawn before numbers
+opened the page keeps its request-jump numbers and picture buttons working.
 
 The rule for these lists: no other user's identifiable activity. The TMDB
 lists show none; "Popular here this week" (only with Tautulli linked) shows
@@ -31,11 +30,11 @@ from bot.callback_prefixes import (
     DV_GENRE_TYPE,
     DV_INFO,
     DV_PAGE,
+    DISCOVER_TRENDING,
     MYSTATS,
-    REQUESTS_TRENDING,
-    RQ_FROM_TICKET,
 )
 from bot.digest import is_linked
+from bot.discover_hub import DISCOVER_HUB
 from bot.hub import back_button, came_from_hub, end_markup, reply_end
 from bot.media_card import STATUS_NOTES, send_detail_card
 from bot.requests_hub import REQUESTS_HUB
@@ -80,6 +79,15 @@ POPULAR_PER_STAT = 10
 _STALE_BROWSE_TOAST = "That browse list is stale: run /trending again."
 _POPULAR_GONE_TOAST = "Popular here isn't available now: run /trending again."
 
+
+
+def _browse_hub(message):
+    """The Hub a browse message was opened from: Discover, or the Requests
+    Hub for a list drawn by an older version, or None for a typed command."""
+    for hub in (DISCOVER_HUB, REQUESTS_HUB):
+        if came_from_hub(message, hub):
+            return hub
+    return None
 
 
 async def _may_browse(ctx: ContextTypes.DEFAULT_TYPE, user_id: int) -> bool:
@@ -172,11 +180,9 @@ def _render(ctx: ContextTypes.DEFAULT_TYPE,
         title = SIMILAR_LABEL
     else:
         title = _labels(ctx).get(category, POPULAR_LABEL)
-    lines = [f"{title} - tap a number to request:", ""]
+    lines = [f"{title} - tap a number to open its page:", ""]
     for offset, r in enumerate(chunk):
         lines.append(_result_line(start + offset + 1, r))
-    lines.append("")
-    lines.append("🖼 = poster + details")
 
     rows: list[list[InlineKeyboardButton]] = []
     btn_row: list[InlineKeyboardButton] = []
@@ -185,25 +191,14 @@ def _render(ctx: ContextTypes.DEFAULT_TYPE,
             continue  # a Popular title with no TMDb guid: listed, no buttons
         n = start + offset
         keycap = KEYCAP_DIGITS[n] if n < len(KEYCAP_DIGITS) else str(n + 1)
-        # Picking enters the request conversation via its jump entry point
-        # (same one the /issue dead-end uses): gate, seasons, 4K, confirm
-        # all come along for free.
         btn_row.append(InlineKeyboardButton(
             keycap,
-            callback_data=f"{RQ_FROM_TICKET}:{r.media_type}:{r.tmdb_id}"))
+            callback_data=f"{DV_INFO}:{version}:{r.media_type}:{r.tmdb_id}"))
         if len(btn_row) == KB_BUTTONS_PER_ROW:
             rows.append(btn_row)
             btn_row = []
     if btn_row:
         rows.append(btn_row)
-    info_row = [
-        InlineKeyboardButton(
-            f"🖼 {start + offset + 1}",
-            callback_data=f"{DV_INFO}:{version}:{r.media_type}:{r.tmdb_id}")
-        for offset, r in enumerate(chunk) if r.tmdb_id
-    ]
-    if info_row:
-        rows.append(info_row)
     if last_screen > 0:
         nav: list[InlineKeyboardButton] = []
         if screen > 0:
@@ -262,7 +257,7 @@ async def _load_and_render(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         if genre:
             retry = f"{DV_GENRE}:{_current_version(ctx)}:{genre[0]}:{genre[1]}"
         else:
-            retry = REQUESTS_TRENDING
+            retry = DISCOVER_TRENDING
         await reply_end(ctx, reply_method, text, hub, retry,
                         user_id=user_id)
         return
@@ -286,18 +281,18 @@ async def _load_and_render(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
 
 
 async def trending_hub(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Requests Hub "Trending" button: the mixed trending list, edited into
-    the tapped Hub message."""
+    """Discover Hub "Trending" button (also an old Requests Hub one): the
+    mixed trending list, edited into the tapped Hub message."""
     q = update.callback_query
     await q.answer()
     force_end_flow_conversations(ctx, update)
     if not await _may_browse(ctx, update.effective_user.id):
         sent = await edit_or_send(q, NOT_LINKED_MSG,
-                                  reply_markup=end_markup(REQUESTS_HUB))
+                                  reply_markup=end_markup(DISCOVER_HUB))
         record_btn(ctx.application, update.effective_user.id, sent)
         return
     if await require_seerr(update, ctx,
-                           reply_markup=end_markup(REQUESTS_HUB)) is None:
+                           reply_markup=end_markup(DISCOVER_HUB)) is None:
         return
     await send_typing(update, ctx)
 
@@ -305,7 +300,7 @@ async def trending_hub(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         return await edit_or_send(q, text, **kwargs)
 
     await _load_and_render(update, ctx, edit_into_hub, "trending",
-                           user_id=update.effective_user.id, hub=REQUESTS_HUB)
+                           user_id=update.effective_user.id, hub=DISCOVER_HUB)
 
 
 async def cmd_trending(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -342,7 +337,7 @@ async def dv_category(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             await q.answer()
         return
     await q.answer()
-    hub = REQUESTS_HUB if came_from_hub(q.message, REQUESTS_HUB) else None
+    hub = _browse_hub(q.message)
     if category == GENRES_CATEGORY:
         # Not a list: opens the movie-or-show picker. Entering bumps the
         # version so older browse messages go stale.
@@ -389,7 +384,7 @@ async def dv_genre_type(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await q.answer(_STALE_BROWSE_TOAST, show_alert=True)
         return
     await q.answer()
-    hub = REQUESTS_HUB if came_from_hub(q.message, REQUESTS_HUB) else None
+    hub = _browse_hub(q.message)
     await send_typing(update, ctx)
     seerr: SeerrClient = ctx.bot_data["seerr"]
     try:
@@ -450,7 +445,7 @@ async def dv_genre(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         return
     await q.answer()
     await send_typing(update, ctx)
-    hub = REQUESTS_HUB if came_from_hub(q.message, REQUESTS_HUB) else None
+    hub = _browse_hub(q.message)
     await _load_and_render(update, ctx, q.edit_message_text, GENRES_CATEGORY,
                            user_id=user_id, hub=hub,
                            genre=(media_type, genre_id, names[genre_id]))
@@ -473,7 +468,7 @@ async def dv_page(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         return
     await q.answer()
     ctx.user_data["dv_screen"] = screen
-    hub = REQUESTS_HUB if came_from_hub(q.message, REQUESTS_HUB) else None
+    hub = _browse_hub(q.message)
     text, markup = _render(ctx, hub)
     sent = await q.edit_message_text(text, reply_markup=markup)
     record_btn(ctx.application, update.effective_user.id, sent)
