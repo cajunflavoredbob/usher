@@ -643,7 +643,7 @@ async def test_submit_reports_seasons_seerr_actually_granted():
     assert "skipped" in text
 
 
-# --- trending tap runs the same availability checks as a search pick ----------
+# --- trending tap runs the availability checks a title page's Request runs ---
 
 def _trending_ctx(result, perms=0):
     ctx = _linked_ctx(user_data={"dv_results": [result]})

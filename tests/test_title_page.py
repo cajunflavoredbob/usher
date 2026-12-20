@@ -186,6 +186,20 @@ async def test_a_movie_here_offers_4k_to_a_viewer_allowed_it_while_4k_is_not_cov
     assert _main(ctx) == expected
 
 
+@pytest.mark.parametrize("status", [MEDIA_STATUS_PENDING, MEDIA_STATUS_PROCESSING])
+@pytest.mark.parametrize("perms,status_4k,expected", [
+    (PERMISSION_REQUEST_4K, None, ["✨ Request in 4K", "🔔 Subscribe"]),
+    (PERMISSION_REQUEST_4K, MEDIA_STATUS_PENDING, ["🔔 Subscribe"]),
+    (0, None, ["🔔 Subscribe"]),
+])
+async def test_a_movie_on_its_way_offers_4k_to_a_viewer_allowed_it_while_4k_is_not_covered(
+        fresh_store, status, perms, status_4k, expected):
+    ctx = await _ctx(fresh_store)
+    ctx.bot_data["seerr"].get_my_permissions.return_value = perms
+    await send_detail_card(ctx, USER_ID, _result("movie", status, status_4k))
+    assert _main(ctx) == expected
+
+
 async def test_watch_now_opens_the_titles_link(fresh_store):
     ctx = await _ctx(fresh_store)
     ctx.bot_data["seerr"].get_media_url.return_value = URL

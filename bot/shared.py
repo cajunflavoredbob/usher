@@ -928,8 +928,9 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     #  - Request and Request in 4K on a title page opened from a /request
     #    search file the Request themselves. Each carries the search's
     #    version and acts only inside the open /request whose search drew it
-    #    (an older one says the menu is out of date), and the submit's
-    #    double-tap guard files it once.
+    #    (an older one sends nothing and says the menu is from an older
+    #    search while a /request is open, or out of date once none is), and
+    #    the submit's double-tap guard files it once.
     #  - A Digest entry's detail-card button: read-only, and a Digest DM is
     #    not recorded (it can be a day old when tapped).
     #  - Approve/Decline/Retry sit on the Admin's Request DMs. They are

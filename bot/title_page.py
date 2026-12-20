@@ -7,7 +7,8 @@ them; `read_viewer` gathers the viewer's side. bot.media_card draws the page.
   pending, processing or available.
 - On its way (pending or processing): Subscribe. A movie the viewer
   holds a standard (not 4K) Request of, with Request updates to requesters
-  on, gets no Subscribe.
+  on, gets no Subscribe. A movie also gets Request in 4K when the viewer
+  may request 4K and the 4K copy is not pending, processing or available.
 - Here (available or partly available), a show: Subscribe.
 - Here, a movie: Watch now when there is a link, and Request in 4K when the
   viewer may request 4K and the 4K copy is not pending, processing or
@@ -19,8 +20,9 @@ is left to request. Unsubscribe replaces Subscribe, in every state, while the
 viewer is subscribed.
 
 For someone (the Admin's Request for someone) the page keeps only its Request
-buttons: Request remaining seasons becomes Request, and there is no Subscribe,
-Unsubscribe or Watch now."""
+buttons: Request remaining seasons becomes Request, a movie on its way or here
+keeps only Request in 4K, and there is no Subscribe, Unsubscribe or Watch
+now."""
 from __future__ import annotations
 
 import logging
@@ -98,7 +100,7 @@ def title_buttons(r: MediaResult, viewer: Viewer, *,
         if state == NOT_REQUESTED or (
                 tv and viewer.seasons_left and state in (ON_ITS_WAY, HERE)):
             return (REQUEST, REQUEST_4K) if may_4k else (REQUEST,)
-        return (REQUEST_4K,) if may_4k and state == HERE else ()
+        return (REQUEST_4K,) if may_4k and state in (ON_ITS_WAY, HERE) else ()
     out: list[str] = []
     offer_subscribe = False
     if state == NOT_REQUESTED:
@@ -106,6 +108,8 @@ def title_buttons(r: MediaResult, viewer: Viewer, *,
         if may_4k:
             out.append(REQUEST_4K)
     elif state == ON_ITS_WAY:
+        if may_4k:
+            out.append(REQUEST_4K)
         offer_subscribe = tv or not viewer.told_on_arrival
     elif state == HERE:
         if tv:
@@ -180,4 +184,6 @@ async def read_viewer(ctx, viewer_id: int, r: MediaResult) -> Viewer:
     elif state == ON_ITS_WAY and may_act:
         viewer = replace(viewer, told_on_arrival=await _told_on_arrival(
             ctx.bot_data, viewer_id, r.tmdb_id))
+        viewer = replace(viewer, may_request_4k=await _may_request_4k(
+            ctx, viewer_id))
     return viewer

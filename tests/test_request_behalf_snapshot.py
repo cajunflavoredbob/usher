@@ -10,12 +10,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 from telegram import Update, User
-from telegram.ext import Application, TypeHandler
+from telegram.ext import Application, CallbackQueryHandler, TypeHandler
 
 from bot.callback_prefixes import (REQUESTS_BEHALF, REQUESTS_NEW,
-                                   RQ_BEHALF_PICK, RQ_MEDIA, TITLE_GO,
-                                   TITLE_REQUEST)
-from bot.request_flow import _request_conversation
+                                   RQ_BEHALF_PICK, RQ_MEDIA, RQ_REMAINING,
+                                   RQ_REMAINING_GO, TITLE_GO, TITLE_REQUEST)
+from bot.request_flow import (_request_conversation, remaining_seasons_ask,
+                              remaining_seasons_send)
 from bot.shared import (global_btn_gate, guard_flow_steps, record_btn,
                         reset_stale_flows)
 from seerr import CreatedRequest, MediaResult, REQUEST_STATUS_APPROVED
@@ -195,6 +196,30 @@ async def test_another_title_entry_during_request_for_someone_keeps_the_person(
     record_btn(h.app, USER_ID, SimpleNamespace(message_id=5001, chat_id=CHAT_ID))
     await h.tap(data, 5001)
     assert h.sent[-1] == "Finish or /cancel the open request first."
+    assert h.user_data["rq_for"]["seerr_id"] == 21
+    version = h.user_data["rq_search_version"] if at_page else await _to_page(h)
+    await h.tap(f"{TITLE_GO}:{version}:movie:444", _last_menu(h))
+    assert _filed_user_ids(h) == [21]
+
+
+@pytest.mark.parametrize("data", [
+    f"{RQ_REMAINING}:9",  # Request remaining seasons on a page
+    f"{RQ_REMAINING_GO}:9",  # Send on its confirm
+])
+@pytest.mark.parametrize("at_page", [False, True])
+async def test_request_remaining_seasons_during_request_for_someone_files_nothing(
+        h, data, at_page):
+    h.app.add_handler(CallbackQueryHandler(remaining_seasons_ask,
+                                           pattern=fr"^{RQ_REMAINING}:\d+$"))
+    h.app.add_handler(CallbackQueryHandler(remaining_seasons_send,
+                                           pattern=fr"^{RQ_REMAINING_GO}:\d+$"))
+    await _pick_person_1(h)
+    if at_page:
+        await _to_page(h)
+    record_btn(h.app, USER_ID, SimpleNamespace(message_id=5001, chat_id=CHAT_ID))
+    await h.tap(data, 5001)
+    assert h.sent[-1] == "Finish or /cancel the open request first."
+    assert _filed_user_ids(h) == []
     assert h.user_data["rq_for"]["seerr_id"] == 21
     version = h.user_data["rq_search_version"] if at_page else await _to_page(h)
     await h.tap(f"{TITLE_GO}:{version}:movie:444", _last_menu(h))

@@ -263,16 +263,26 @@ def _request_conversation() -> ConversationHandler:
                 CallbackQueryHandler(request_page, pattern=fr"^{RQ_PAGE}:"),
                 CallbackQueryHandler(
                     request_page_go,
-                    pattern=fr"^({TITLE_GO}|{TITLE_GO_4K}):[0-9]+:(movie|tv):[0-9]+$"),
+                    pattern=(fr"^{TITLE_GO}:[0-9]+:(movie|tv):[0-9]+$"
+                             fr"|^{TITLE_GO_4K}:[0-9]+:movie:[0-9]+$")),
             ],
             RQ_PICK_SEASONS: [
                 CallbackQueryHandler(request_toggle_season, pattern=fr"^{RQ_SEASON}:"),
                 CallbackQueryHandler(request_season_na, pattern=fr"^{RQ_SEASON_NA}:"),
                 CallbackQueryHandler(request_select_all, pattern=fr"^{RQ_SEASON_ALL}:"),
                 CallbackQueryHandler(request_seasons_done, pattern=fr"^{RQ_SEASON_DONE}:"),
+                # The search list under a show's page still takes its taps.
+                CallbackQueryHandler(
+                    request_back_to_list,
+                    pattern=fr"^({RQ_MEDIA}|{RQ_INFO}|{RQ_PAGE}):"),
             ],
-            RQ_CONFIRM: [CallbackQueryHandler(
-                request_submit, pattern=fr"^({RQ_GO}|{RQ_GO_4K}):")],
+            RQ_CONFIRM: [
+                CallbackQueryHandler(
+                    request_submit, pattern=fr"^({RQ_GO}|{RQ_GO_4K}):"),
+                CallbackQueryHandler(
+                    request_back_to_list,
+                    pattern=fr"^({RQ_MEDIA}|{RQ_INFO}|{RQ_PAGE}):"),
+            ],
             # TypeHandler, not MessageHandler: message filters reject
             # callback-query updates and the timeout would never fire for a
             # flow abandoned at a button step (same as /issue).
@@ -730,7 +740,8 @@ async def request_from_ticket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
 async def request_from_title_page(update: Update,
                                   ctx: ContextTypes.DEFAULT_TYPE):
     """A title page's Request or Request in 4K. Re-reads the title, runs the
-    same availability checks as a search pick, then sends the season picker
+    same availability checks (`_coverage_verdict`) as a /trending number tap,
+    then sends the season picker
     (a show) or the confirm step (a movie) as a new message under the page,
     which stays. A refusal leaves any open /request where it is, and an open
     Request for someone refuses the tap."""
@@ -988,6 +999,29 @@ async def request_pick_media(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     return RQ_PICK_MEDIA
 
 
+async def request_back_to_list(update: Update,
+                               ctx: ContextTypes.DEFAULT_TYPE):
+    """A number, picture button or page arrow on the open search's list while
+    its season picker or confirm step is open: drops the half-made season
+    pick and acts as at the results step. A button from an older list toasts
+    and leaves the step where it is."""
+    q = update.callback_query
+    try:
+        version = int(q.data.split(":")[1])
+    except (ValueError, IndexError, AttributeError):
+        await q.answer()
+        return None
+    current = ctx.user_data.get("rq_search_results") or {}
+    if version != _current_version(ctx) or current.get("version") != version:
+        await q.answer(_STALE_MENU_TOAST, show_alert=True)
+        return None
+    for key in ("rq_seasons", "rq_selected", "rq_media", "rq_is4k"):
+        ctx.user_data.pop(key, None)
+    if q.data.startswith(f"{RQ_PAGE}:"):
+        return await request_page(update, ctx)
+    return await request_pick_media(update, ctx)
+
+
 async def request_page_go(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     """Request or Request in 4K on a title page this search opened. A show
     opens the season picker under the page. A movie files at once, with the
@@ -1037,10 +1071,19 @@ async def request_page_go(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def title_page_request_ended(update: Update,
                                    ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """A search page's Request the open /request does not take: its search
-    ended, or the request moved on to a later step. Files nothing and leaves
-    the page's buttons."""
+    ended, the button is from an older search, or a /request is open at a
+    step that does not take it (anything but the results list). Files
+    nothing and leaves the page's buttons."""
     q = update.callback_query
     if user_in_conversation(ctx, update, "request"):
+        try:
+            version = int(q.data.split(":")[1])
+        except (ValueError, IndexError, AttributeError):
+            version = None
+        current = ctx.user_data.get("rq_search_results") or {}
+        if version != _current_version(ctx) or current.get("version") != version:
+            await q.answer(_STALE_MENU_TOAST, show_alert=True)
+            return
         await q.answer(_FINISH_OPEN_TEXT, show_alert=True)
         return
     await q.answer("That menu is out of date. /request to search again.",
@@ -1687,13 +1730,17 @@ def _tmdb_from_data(q) -> Optional[int]:
 async def remaining_seasons_ask(update: Update,
                                 ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Tap on "Request remaining seasons": re-read the seasons (they may have
-    changed since the card was sent) and send a confirm naming them."""
+    changed since the card was sent) and send a confirm naming them. An open
+    Request for someone refuses the tap."""
     q = update.callback_query
     tmdb_id = _tmdb_from_data(q)
     if tmdb_id is None:
         await q.answer()
         return
     await q.answer()
+    if _behalf_flow_open(update, ctx):
+        await q.message.reply_text(_FINISH_OPEN_TEXT)
+        return
     if await require_seerr(update, ctx) is None:
         return
     user_id = update.effective_user.id
@@ -1733,13 +1780,17 @@ async def remaining_seasons_ask(update: Update,
 async def remaining_seasons_send(update: Update,
                                  ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Send on the remaining-seasons confirm: POST /request with seasons
-    "all" as the user. Seerr skips seasons already available or requested."""
+    "all" as the user. Seerr skips seasons already available or requested.
+    An open Request for someone refuses the tap."""
     q = update.callback_query
     tmdb_id = _tmdb_from_data(q)
     if tmdb_id is None:
         await q.answer()
         return
     await q.answer()
+    if _behalf_flow_open(update, ctx):
+        await q.message.reply_text(_FINISH_OPEN_TEXT)
+        return
     busy: set = ctx.user_data.setdefault("rq_remaining_busy", set())
     if tmdb_id in busy:
         return  # a second tap while the first is in flight

@@ -31,7 +31,7 @@ from bot.request_flow import (
     request_submit,
     title_page_request_ended,
 )
-from bot.shared import RQ_PICK_MEDIA, RQ_PICK_SEASONS
+from bot.shared import RQ_OWNER_KEY, RQ_PICK_MEDIA, RQ_PICK_SEASONS, begin_submit
 
 from tests._handler_harness import make_ctx, make_link, make_update
 
@@ -117,7 +117,7 @@ async def test_a_number_opens_the_title_page_and_the_lists_other_numbers_still_w
     assert "<b>Second Movie</b> (2026)" in _page(ctx)[0]
 
 
-async def test_an_already_requested_movie_opens_its_page_with_subscribe():
+async def test_a_movie_requested_by_someone_else_opens_its_page_with_subscribe():
     ctx = _ctx(_movie(status=MEDIA_STATUS_PENDING))
     upd = await _open(ctx)
     assert upd.callback_query.answers == [("", False)]  # no alert
@@ -172,7 +172,10 @@ async def test_a_movie_page_without_a_request_shows_no_limit_line():
      [("✨ Request in 4K", "tpgo4k:1:movie:1")]),
     (PERMISSION_REQUEST_4K, MEDIA_STATUS_AVAILABLE, MEDIA_STATUS_AVAILABLE, []),
     (0, MEDIA_STATUS_AVAILABLE, None, []),
-    (PERMISSION_REQUEST_4K, MEDIA_STATUS_PENDING, None, []),
+    (PERMISSION_REQUEST_4K, MEDIA_STATUS_PENDING, None,
+     [("✨ Request in 4K", "tpgo4k:1:movie:1")]),
+    (PERMISSION_REQUEST_4K, MEDIA_STATUS_PENDING, MEDIA_STATUS_PENDING, []),
+    (0, MEDIA_STATUS_PENDING, None, []),
     (PERMISSION_REQUEST_4K, MEDIA_STATUS_BLOCKLISTED, None, []),
 ])
 async def test_a_movie_pages_request_buttons_follow_the_4k_permission_and_state(
@@ -182,7 +185,7 @@ async def test_a_movie_pages_request_buttons_follow_the_4k_permission_and_state(
     assert _requests(ctx) == expected
 
 
-async def test_a_show_that_cannot_be_requested_offers_no_request():
+async def test_a_blocklisted_show_offers_no_request():
     ctx = _ctx(_show(status=MEDIA_STATUS_BLOCKLISTED))
     await _open(ctx, "rqm:1:tv:9")
     assert _requests(ctx) == []
@@ -245,8 +248,7 @@ async def test_the_result_under_a_movie_page_reads_as_the_confirm_steps_does():
     assert (card["tmdb_id"], card["status"]) == (1, "grabbing")
 
 
-async def test_a_second_request_tap_while_the_first_is_filed_files_nothing():
-    from bot.shared import RQ_OWNER_KEY, begin_submit
+async def test_a_second_request_tap_while_the_first_is_being_filed_files_nothing():
     ctx = _ctx(_movie())
     await _open(ctx)
     begin_submit(ctx, "rq_submitting", RQ_OWNER_KEY)  # the first tap's
@@ -283,6 +285,16 @@ async def test_a_request_button_while_the_request_is_at_a_later_step_says_to_fin
     await title_page_request_ended(upd, ctx)
     assert upd.callback_query.answers == [
         ("Finish or /cancel the open request first.", True)]
+
+
+async def test_an_older_searchs_request_button_while_the_request_is_at_a_later_step_says_so():
+    ctx = _ctx(version=2)
+    upd = _tap("tpgo:1:movie:1")
+    ctx.bot_data["conversations"] = {"request": SimpleNamespace(
+        _conversations={(upd.effective_chat.id, USER_ID): RQ_PICK_SEASONS})}
+    await title_page_request_ended(upd, ctx)
+    assert upd.callback_query.answers == [(STALE, True)]
+    ctx.bot_data["seerr"].create_request.assert_not_awaited()
 
 
 # --- A show's page ------------------------------------------------------------
@@ -339,10 +351,16 @@ async def test_a_show_page_for_someone_offers_request_for_seasons_left(
     assert _page(ctx)[1] == expected
 
 
-async def test_a_movie_on_its_way_for_someone_offers_no_subscribe():
-    ctx = _behalf_ctx(_movie(status=MEDIA_STATUS_PENDING))
+@pytest.mark.parametrize("perms,expected", [
+    (0, [("🗑 Dismiss", "rqx")]),
+    (PERMISSION_REQUEST_4K,
+     [("✨ Request in 4K", "tpgo4k:1:movie:1"), ("🗑 Dismiss", "rqx")]),
+])
+async def test_a_movie_on_its_way_for_someone_offers_request_in_4k_when_allowed_and_no_subscribe(
+        perms, expected):
+    ctx = _behalf_ctx(_movie(status=MEDIA_STATUS_PENDING), perms=perms)
     await _open(ctx)
-    assert _page(ctx)[1] == [("🗑 Dismiss", "rqx")]
+    assert _page(ctx)[1] == expected
 
 
 async def test_request_on_a_page_for_someone_files_as_that_person():
@@ -378,7 +396,7 @@ async def test_a_page_for_someone_after_its_chats_flows_were_reset_files_nothing
     assert CLEARED in upd.callback_query.message.reply_calls[-1]["text"]
 
 
-async def test_an_admins_page_request_without_this_searchs_snapshot_files_nothing():
+async def test_an_admins_page_request_with_another_searchs_snapshot_files_nothing():
     ctx = _behalf_ctx(_movie())
     await _open(ctx)
     ctx.user_data["rq_confirm_for"]["version"] = 0
