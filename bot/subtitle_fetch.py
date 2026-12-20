@@ -379,33 +379,36 @@ class _Pass:
             raise _EpisodesFailed(failed)
 
 
-async def _user_requests(seerr, seerr_id: int) -> list:
-    """A user's Seerr Requests, any status, paged. A page with nothing new
-    ends the paging (a server that ignores `skip` sends the same page), and
-    only requests that name this user are kept."""
+async def _user_requests(seerr, seerr_id: int) -> tuple[list, bool]:
+    """(a user's Seerr Requests, any status, paged; whether the list is
+    complete). A page with nothing new ends the paging (a server that
+    ignores `skip` sends the same page), and only requests that name this
+    user are kept. The list is incomplete when REQUEST_MAX_PAGES full pages
+    ended the paging, or a repeated page came before the reported total."""
     seen: set[int] = set()
     out: list = []
     for page in range(REQUEST_MAX_PAGES):
-        items, _total = await _other(seerr.list_requests(
+        items, total = await _other(seerr.list_requests(
             filter="all", take=REQUEST_PAGE, requested_by=seerr_id,
             skip=page * REQUEST_PAGE))
         fresh = [i for i in items if i.id not in seen]
         if not fresh:
-            break
+            return out, len(seen) >= total
         for i in fresh:
             seen.add(i.id)
             if i.requested_by_id == seerr_id:
                 out.append(i)
         if len(items) < REQUEST_PAGE:
-            break
-    return out
+            return out, True
+    return out, False
 
 
 async def _tracked(store, seerr, by_user: dict[int, list[str]]):
     """({(media_type, tmdb_id): wanted languages}, {tmdb_id: tvdb_id},
     complete) with media_type "movie" or "tv". A source that fails for one
     user is logged and skipped, and `complete` is then False; the rest still
-    count."""
+    count. `complete` is also False for a user with a Seerr id when there is
+    no Seerr client, or a Request list was cut off."""
     tracked: dict[tuple[str, int], set[str]] = {}
     tvdb: dict[int, int] = {}
     complete = True
@@ -431,10 +434,16 @@ async def _tracked(store, seerr, by_user: dict[int, list[str]]):
                            "subscriptions (telegram_id=%d)", telegram_id,
                            exc_info=True)
         seerr_id = seerr_ids.get(telegram_id)
-        if seerr is None or seerr_id is None:
+        if seerr_id is None:
+            continue
+        if seerr is None:
+            complete = False
             continue
         try:
-            for req in await _user_requests(seerr, seerr_id):
+            reqs, listed = await _user_requests(seerr, seerr_id)
+            if not listed:
+                complete = False
+            for req in reqs:
                 add(req.media_type, req.tmdb_id, langs)
         except Exception:
             complete = False
@@ -445,9 +454,9 @@ async def _tracked(store, seerr, by_user: dict[int, list[str]]):
 
 async def _prune_attempts(store, seen: dict[str, set[int]]) -> None:
     """Delete the attempt rows of items this pass did not find under a
-    tracked title. Only called after a pass that listed every tracked title
-    in full, so a row that records giving up on a file is never dropped for a
-    title that is still tracked."""
+    tracked title. Only called after a pass that read every title tracked for
+    Users who chose languages, and listed each one's files, in full, so a row
+    of a file that a tracked title still has is never deleted."""
     try:
         await store.prune_subtitle_attempts(seen)
     except Exception:
@@ -518,7 +527,8 @@ async def run_subtitle_fetch(app, now: Optional[float] = None) -> PassResult:
                                        consecutive_failures)
                         break
             if (complete and not run.unlisted
-                    and not result.failed_titles):
+                    and not result.failed_titles
+                    and not run.clients_swapped()):
                 await _prune_attempts(store, run.seen)
     except _BazarrDown:
         result.bazarr_down = True

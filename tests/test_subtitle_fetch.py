@@ -825,3 +825,44 @@ async def test_nothing_is_pruned_when_a_title_failed(rig):
     assert result.failed_titles == 1
     assert (MOVIE_ID, "fr") in await rig.store.get_subtitle_attempts(
         "movie", [MOVIE_ID])
+
+
+async def test_nothing_is_pruned_when_a_users_request_list_was_cut_off(rig):
+    await rig.user(ALICE, 1, "fr")
+    async def endless(**kw):
+        skip = kw.get("skip", 0)
+        return [request(skip + n + 1, 9000 + skip + n, 1, media_type="movie")
+                for n in range(kw["take"])], 10 ** 6
+    rig.seerr.list_requests = AsyncMock(side_effect=endless)
+    await rig.store.record_subtitle_attempt("episode", 999, "fr", 5, NOW)
+    await rig.run()
+    assert (999, "fr") in await rig.store.get_subtitle_attempts(
+        "episode", [999])
+
+
+async def test_nothing_is_pruned_when_a_user_with_a_seerr_id_has_no_seerr_client(rig):
+    await rig.user(ALICE, 1, "fr")
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+    rig.app.bot_data["seerr"] = None
+    await rig.store.record_subtitle_attempt("episode", 999, "fr", 5, NOW)
+    await rig.run()
+    assert (999, "fr") in await rig.store.get_subtitle_attempts(
+        "episode", [999])
+
+
+async def test_nothing_is_pruned_when_the_clients_were_swapped_after_the_last_title(rig):
+    await rig.user(ALICE, 1, "fr")
+    await rig.store.add_subscription(ALICE, "movie", MOVIE_TMDB, "M")
+    rig.bazarr.movies = {MOVIE_ID: (1, [sub("fr", path="/m.fr.srt")])}
+    await rig.store.record_subtitle_attempt("episode", 999, "fr", 5, NOW)
+    swap = rig.radarr.get_movie_by_tmdb.side_effect
+
+    async def swapped(tmdb):
+        movie = await swap(tmdb)
+        rig.app.bot_data["radarr"] = SimpleNamespace()
+        return movie
+    rig.radarr.get_movie_by_tmdb = AsyncMock(side_effect=swapped)
+    result = await rig.run()
+    assert result.failed_titles == 0
+    assert (999, "fr") in await rig.store.get_subtitle_attempts(
+        "episode", [999])
