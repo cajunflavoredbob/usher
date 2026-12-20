@@ -36,7 +36,7 @@ def _bot_data(languages=EN_JA, subtitles=None, tv=False, bazarr=True):
     sonarr = SimpleNamespace(
         get_series_by_tvdb=AsyncMock(return_value=SimpleNamespace(id=3)),
         get_episodes=AsyncMock(return_value=[SimpleNamespace(
-            id=11, episode=2, has_file=True)]),
+            id=11, season=1, episode=2, has_file=True)]),
         read_languages=AsyncMock(return_value=languages))
     seerr = SimpleNamespace(get_tv_seasons=AsyncMock(return_value=([], 4000)))
     if subtitles is None:
