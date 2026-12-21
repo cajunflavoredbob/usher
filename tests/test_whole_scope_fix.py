@@ -588,7 +588,7 @@ async def test_blocklist_on_repeat_still_refuses_a_whole_season_ticket():
     autofix_poll._inflight.clear()
     ran = await _blocklist_on_repeat(
         ctx, ctx.bot_data["store"], fix, Repeat(release=FP(release_name="x")))
-    assert ran is False
+    assert ran.searching is False
     _no_arr_call(ctx)
 
 

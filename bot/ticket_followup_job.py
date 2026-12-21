@@ -215,7 +215,9 @@ async def _ask_reporter(app, store: UserStore, row: TicketFollowup,
     claim back, so the next run asks again. A refused send (the Reporter
     blocked the bot) is not retried and ends the follow-up for the Ticket, so
     it is never auto-closed for silence. A timed-out or unknown failure may
-    have arrived: the claim stays and the question is not sent twice."""
+    or may not have arrived: it is not sent again, and the follow-up ends
+    the same way. The Yes and Still broken buttons of a question that did
+    arrive still work after that mark."""
     if not await store.claim_ticket_followup_step(
             row.ticket_id, FOLLOWUP_ASKED, db_time(now)):
         return
@@ -234,7 +236,9 @@ async def _ask_reporter(app, store: UserStore, row: TicketFollowup,
         return
     except telegram.error.TimedOut:
         logger.warning("ticket #%d follow-up question not confirmed (it may "
-                       "have gone out); not sent again", row.ticket_id)
+                       "have gone out); not sent again, not auto-closed",
+                       row.ticket_id)
+        await mark_followup(app.bot_data, row.ticket_id)
         return
     except (telegram.error.RetryAfter, telegram.error.NetworkError):
         logger.warning("ticket #%d follow-up question not sent; will retry",
@@ -242,8 +246,9 @@ async def _ask_reporter(app, store: UserStore, row: TicketFollowup,
         await store.release_ticket_followup_step(row.ticket_id, FOLLOWUP_ASKED)
         return
     except Exception:
-        logger.exception("ticket #%d follow-up question failed (not retried)",
-                         row.ticket_id)
+        logger.exception("ticket #%d follow-up question failed (not retried); "
+                         "not auto-closed)", row.ticket_id)
+        await mark_followup(app.bot_data, row.ticket_id)
         return
     record_btn(app, row.user_id, sent)
 

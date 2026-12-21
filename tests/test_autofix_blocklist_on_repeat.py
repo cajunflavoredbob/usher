@@ -292,7 +292,7 @@ async def test_on_an_error_before_mark_failed_tells_the_admin():
     assert len(_sent(ctx, 100)) == 1
 
 
-async def test_on_an_error_after_mark_failed_ran_sends_no_skip_dm():
+async def test_on_an_error_after_mark_failed_ran_sends_no_skip_dm_but_tells_the_admin_what_it_did():
     fix = _fix()
     fix.is_complete = AsyncMock(return_value=(True, ""))  # type: ignore[method-assign]
     ctx = make_ctx(admin_id=ADMIN)
@@ -315,5 +315,8 @@ async def test_on_an_error_after_mark_failed_ran_sends_no_skip_dm():
     ctx.bot.edit_message_text = AsyncMock()
     await poll_pending_autofixes(ctx)
     radarr.mark_failed.assert_awaited_once()
-    assert _sent(ctx, ADMIN) == []
+    admin_dms = _sent(ctx, ADMIN)
+    assert len(admin_dms) == 1
+    assert "blocklisted a release" in admin_dms[0]["text"]
+    assert "could not blocklist" not in admin_dms[0]["text"]
     assert len(_sent(ctx, 100)) == 1

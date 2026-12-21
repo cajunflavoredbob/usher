@@ -11,7 +11,7 @@ from __future__ import annotations
 import html
 import json
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -156,19 +156,17 @@ async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                     else:
                         await _paint_progress(ctx, store, fix,
                                               final="🎉 Replacement downloaded.")
-                    outcome: dict = {}
-                    retrying = (repeat is not None
-                                and await _blocklist_on_repeat(
-                                    ctx, store, fix, repeat, outcome))
+                    run = (await _blocklist_on_repeat(ctx, store, fix, repeat)
+                           if repeat is not None else NOT_RUN)
+                    retrying = run.searching
                     reporter = await _read_reporter(ctx, fix)
-                    emptied = bool(outcome.get("file_deleted_no_search"))
                     await _notify_complete(
                         ctx, fix, extra, repeat=repeat,
                         refunded=refunded and _limit_enforced(ctx),
                         retrying=retrying, reporter=reporter,
-                        blocklisted=outcome.get("blocklisted", True),
-                        file_deleted_no_search=emptied)
-                    if not emptied:
+                        blocklisted=run.blocklisted,
+                        deleted_not_followed=run.deleted_not_followed)
+                    if not run.deleted_not_followed:
                         await _ask_reporter_on_ticket(ctx, fix, reporter)
                 elif not waiting_on_plex:
                     await _paint_progress(ctx, store, fix)
@@ -320,35 +318,51 @@ def _is_subtitles_language_only(fix, repeat: Repeat) -> bool:
             and repeat.release is None)
 
 
+@dataclass(frozen=True)
+class BlocklistRun:
+    """What the bot's own Mark Failed did, read from its result: `searching`
+    when a new download is tracked, `blocklisted` when a release was
+    blocklisted, `file_deleted` when the file was deleted. All False when
+    Mark Failed did not run."""
+    searching: bool = False
+    blocklisted: bool = False
+    file_deleted: bool = False
+
+    @property
+    def deleted_not_followed(self) -> bool:
+        return self.file_deleted and not self.searching
+
+
+NOT_RUN = BlocklistRun()
+
+
 async def _blocklist_on_repeat(ctx, store: UserStore, fix,
-                               repeat: Repeat,
-                               outcome: Optional[dict] = None) -> bool:
+                               repeat: Repeat) -> BlocklistRun:
     """With the "Auto-fix blocklists on a repeat" switch on, run Mark Failed
     once for a Reporter's repeat: the same workflow and per-title
     serialization as an Admin's Mark Failed, enqueued as a new Fix row marked
     so its own repeat never comes back here. The Admin is DMed what was
-    blocklisted. Returns True when a search for a different release is
-    running (the Reporter is told). Never raises: the completion DM must go
-    out whatever happens here. `outcome`, when given, is filled with
-    "blocklisted" (a release was blocklisted) and "file_deleted_no_search"
-    (the file was deleted but no search started) once Mark Failed ran."""
+    blocklisted. Returns what Mark Failed did (`searching` is True when a new
+    download is tracked, and the Reporter is told). Never raises: the
+    completion DM must go out whatever happens here, and once Mark Failed ran
+    the Admin is DMed even when a later step fails."""
     cfg = ctx.bot_data["settings_store"].settings
     admin_id = ctx.bot_data.get("admin_id")
     if (not getattr(cfg, "autofix_blocklist_on_repeat", False)
             or fix.user_id == admin_id or fix.auto_blocklisted):
-        return False
+        return NOT_RUN
     if _is_subtitles_language_only(fix, repeat):
         # The subtitle service may simply not have fetched yet: Mark Failed
         # would delete a good file and blocklist a good release.
-        return False
-    blocklisted = False  # Mark Failed ran: a later error is not a skip.
+        return NOT_RUN
+    run: Optional[BlocklistRun] = None  # set once Mark Failed ran
     try:
         fix_ctx, err = await resolve_fix_context(
             ctx.bot_data["seerr"], fix.ticket_id, action_name="Mark Failed")
         if err is not None:
             logger.info("blocklist on repeat skipped for #%d: %s", fix.ticket_id, err)
             await _notify_admin_skipped(ctx, fix, repeat, err)
-            return False
+            return NOT_RUN
         assert fix_ctx is not None
         key = media_action_key(fix_ctx.media)
         if not try_begin_action(ctx, key):
@@ -356,7 +370,7 @@ async def _blocklist_on_repeat(ctx, store: UserStore, fix,
                         fix.ticket_id)
             await _notify_admin_skipped(ctx, fix, repeat,
                                         "another fix is running for this title.")
-            return False
+            return NOT_RUN
         try:
             plex_target = await read_plex_target(
                 ctx.bot_data.get("plex_server"),
@@ -372,20 +386,16 @@ async def _blocklist_on_repeat(ctx, store: UserStore, fix,
                                fix.ticket_id, result.message)
                 await _notify_admin_skipped(
                     ctx, fix, repeat, f"Mark Failed failed: {result.message}")
-                return False
-            blocklisted = True
-            did_blocklist = "blocklist" in result.steps_done
-            if outcome is not None:
-                outcome["blocklisted"] = did_blocklist
-                outcome["file_deleted_no_search"] = (
-                    "delete" in result.steps_done and not result.should_poll)
+                return NOT_RUN
+            run = BlocklistRun(
+                blocklisted="blocklist" in result.steps_done,
+                file_deleted="delete" in result.steps_done)
             # Logged as the Admin's Fix (not counted against anyone's limit,
             # and the retry warning still sees it).
             event_id = await store.log_autofix(
                 admin_id, fix_ctx.media["type"], fix_ctx.media["tmdb_id"],
                 season=fix_ctx.season, episode=fix_ctx.episode,
                 kind=KIND_MARK_FAILED)
-            searching = False
             if result.should_poll:
                 try:
                     await enqueue_fix_completion(
@@ -393,22 +403,23 @@ async def _blocklist_on_repeat(ctx, store: UserStore, fix,
                         user_id=fix.user_id, ticket_url=fix.ticket_url,
                         event_id=event_id, auto_blocklisted=True,
                         plex=plex_target)
-                    searching = True
+                    run = replace(run, searching=True)
                 except Exception:
                     logger.exception("couldn't enqueue the blocklist-on-repeat "
                                      "fix for #%d", fix.ticket_id)
         finally:
             end_action(ctx, key)
-        await _notify_admin_blocklisted(ctx, fix, repeat, result.message,
-                                        blocklisted=did_blocklist,
-                                        searching=searching)
-        return searching
+        await _notify_admin_blocklisted(ctx, fix, repeat, result.message, run)
+        return run
     except Exception as exc:
         logger.exception("blocklist on repeat failed for #%d", fix.ticket_id)
-        if not blocklisted:
+        if run is None:
             await _notify_admin_skipped(
                 ctx, fix, repeat, f"an error came up ({type(exc).__name__}).")
-        return False
+            return NOT_RUN
+        # Mark Failed ran: say what it did, whatever failed after it.
+        await _notify_admin_blocklisted(ctx, fix, repeat, result.message, run)
+        return run
 
 
 async def _notify_admin_skipped(ctx, fix, repeat: Repeat,
@@ -431,21 +442,24 @@ async def _notify_admin_skipped(ctx, fix, repeat: Repeat,
                          fix.id, exc_info=exc)
 
 
-async def _notify_admin_blocklisted(ctx, fix, repeat: Repeat,
-                                    message: str, *, blocklisted: bool = True,
-                                    searching: bool = True) -> None:
-    head = ("🚫 Auto-fix blocklisted a release on its own" if blocklisted
-            else "⚠️ Auto-fix replaced a file on its own, without blocklisting")
+async def _notify_admin_blocklisted(ctx, fix, repeat: Repeat, message: str,
+                                    run: BlocklistRun) -> None:
+    if run.blocklisted:
+        head = "🚫 Auto-fix blocklisted a release on its own"
+    elif run.file_deleted:
+        head = "⚠️ Auto-fix deleted a file on its own, without blocklisting"
+    else:
+        head = "⚠️ Auto-fix ran Mark Failed on its own, without blocklisting"
     lines = [
         f"{head}: <b>{html.escape(fix.label)}</b>",
         f"A Reporter's Auto-fix brought back {_admin_what(repeat)}.",
         html.escape(message),
         *_ticket_line(fix),
     ]
-    if not searching:
-        lines.append("No new search is running: use Mark Failed or search "
-                     "from the Ticket.")
-    if blocklisted:
+    if not run.searching:
+        lines.append("Usher is not following a new download: use Mark Failed "
+                     "or search from the Ticket.")
+    if run.blocklisted:
         lines.append("If it was a good release, remove it from the blocklist "
                      "in Sonarr or Radarr.")
     try:
@@ -630,7 +644,7 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
                            retrying: bool = False,
                            reporter: Optional[TicketReporter] = None,
                            blocklisted: bool = True,
-                           file_deleted_no_search: bool = False) -> None:
+                           deleted_not_followed: bool = False) -> None:
     """The completion DM. When the Admin's Fix is on a Ticket the Admin did
     not file, or when whose Ticket it is can't be told, the Admin is asked as
     the fixer: close it, or add a note for the Reporter. `reporter` is None
@@ -638,11 +652,16 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
     words = completion_words(reporter)
 
     def build_head(by_dm: bool) -> list[str]:
-        if file_deleted_no_search:
-            return [f"⚠️ {_fix_name(fix)}: <b>{html.escape(fix.label)}</b> "
-                    "came back the same, and the replacement attempt removed "
-                    "the file but could not start a new search.",
-                    "The Admin has been told."]
+        if deleted_not_followed:
+            head = [f"⚠️ {_fix_name(fix)}: the copy of "
+                    f"<b>{html.escape(fix.label)}</b> that came back was the "
+                    "same one, so it was removed.",
+                    "I can't follow a new download for it. Ask the Admin for "
+                    "a new copy."]
+            if refunded:
+                head.append("That use was given back, so it doesn't count "
+                            "against your daily limit.")
+            return head
         if repeat is None:
             return [f"🎉 {_fix_name(fix)} complete: <b>{html.escape(fix.label)}</b> downloaded{extra}."]
         head = [f"🔁 {_fix_name(fix)} complete: <b>{html.escape(fix.label)}</b> "
@@ -657,7 +676,7 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
         return head
 
     tail = [*_ticket_line(fix)]
-    if not file_deleted_no_search:
+    if not deleted_not_followed:
         tail += ["", words.question]
     extra_lines: list[str] = []
     row = [InlineKeyboardButton(words.no_label,
@@ -668,7 +687,13 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
         row.insert(0, InlineKeyboardButton(words.yes_label,
                                            callback_data=f"{RESOLVE}:{fix.ticket_id}:yes"))
     keyboard = [row]
-    if repeat is not None and not retrying and not file_deleted_no_search:
+    if deleted_not_followed:
+        # No Yes/No: the file is gone. Only the ask-the-Admin button.
+        keyboard = [[ask_admin_button(
+            fix.ticket_id,
+            SUBTITLE_ASK_LABEL if await is_subtitle_ticket(
+                ctx, fix.ticket_id, fix.issue_type) else DEFAULT_ASK_LABEL)]]
+    elif repeat is not None and not retrying:
         # The Admin's own repeat offers Mark Failed, except for a missing
         # subtitle language (the auto path refuses that too); a Reporter asks
         # the Admin (not while the bot is already trying a different release).
@@ -689,8 +714,7 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
             ctx, chat_id=fix.chat_id, user_id=fix.user_id,
             text="\n".join([*build_head(True), *tail, *extra_lines]),
             group_text="\n".join([*build_head(False), *tail, *extra_lines]),
-            reply_markup=(None if file_deleted_no_search
-                          else InlineKeyboardMarkup(keyboard)))
+            reply_markup=InlineKeyboardMarkup(keyboard))
     except Exception as exc:
         logger.exception("notify_complete send_message failed for fix %d", fix.id, exc_info=exc)
 

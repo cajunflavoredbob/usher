@@ -526,9 +526,9 @@ async def test_a_blocklist_on_repeat_retry_row_is_watched(fresh_store):
         poll_info={"movie_id": 7})
     original = await _movie_fix(fresh_store)
     (orig,) = await fresh_store.list_pending_autofixes()
-    assert await _blocklist_on_repeat(
+    assert (await _blocklist_on_repeat(
         ctx, fresh_store, orig,
-        Repeat(release=ReleaseFingerprint(release_name="A"))) is True
+        Repeat(release=ReleaseFingerprint(release_name="A")))).searching is True
     (retry,) = [f for f in await fresh_store.list_pending_autofixes()
                 if f.id != original]
     assert retry.auto_blocklisted == 1
