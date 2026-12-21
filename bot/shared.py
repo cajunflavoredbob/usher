@@ -38,6 +38,7 @@ from bot.callback_prefixes import (
     WHATS_NEW_SKIP,
     FOLLOWUP_ANSWER,
     DIGEST_INFO,
+    NOTIFY_OPEN,
     RELINK,
     SHARE_EXTEND,
     SHARE_KEEP,
@@ -828,7 +829,7 @@ _GATE_EXEMPT_PREFIXES: Final = frozenset({
     SUBSCRIPTION_UNDO, FOLLOW_ADD, FOLLOW_DEL, DIGEST_INFO,
     RQ_REMAINING, TITLE_REQUEST, TITLE_GO, TITLE_GO_4K, RQ_ADMIN_APPROVE, RQ_ADMIN_DECLINE, RQ_ADMIN_RETRY,
     ACCESS_APPROVE, ACCESS_IGNORE, WHATS_NEW_SEND, WHATS_NEW_SKIP,
-    WHATS_NEW_VIEW,
+    WHATS_NEW_VIEW, NOTIFY_OPEN,
     ASK_ADMIN, FOLLOWUP_ANSWER, STUCK_PING,
     STUCK_IMPORT,
     STUCK_REMOVE,
@@ -949,6 +950,11 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     #    check below still applies.
     #  - Approve/Ignore on an Access ask DM: Admin-only, and each ask is acted
     #    on once (the ask's status is re-read before anything happens).
+    #  - Notification settings (ntop) sits on a first Digest or Coming soon,
+    #    which are not recorded and can be a day old when tapped. Its handler
+    #    acts as the tapper and only sends the tapper's own Notifications
+    #    menu (recorded, with its own gated buttons) as a new message; the
+    #    Digest stays as it is. In a group the owner check below still applies.
     #  - More like this sits on detail cards, which are not in the history. It
     #    is read-only: it only sends a new list.
     #  - Plex watchlist sits on detail cards too. It only adds to the tapper's

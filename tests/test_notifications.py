@@ -530,6 +530,17 @@ async def test_the_intro_settings_button_opens_the_menu_as_a_new_message(
     assert ("📰 Digest", NOTIFY_DIGEST) in _flat(sent["reply_markup"])
 
 
+async def test_the_menu_the_settings_button_opens_is_recorded_for_its_buttons(
+        fresh_store):
+    await _link(fresh_store)
+    ctx = _ctx(fresh_store)
+    upd = make_update(callback_data=NOTIFY_OPEN, user_id=USER)
+    await notify_open(upd, ctx)
+    tapped = upd.callback_query.message
+    recorded = ctx.application.bot_data["btn_msgs"][USER]
+    assert [e["message_id"] for e in recorded] == [tapped.message_id + 1]
+
+
 async def test_the_intro_settings_button_asks_an_unlinked_user_to_link(
         fresh_store):
     upd = make_update(callback_data=NOTIFY_OPEN, user_id=USER)
