@@ -62,7 +62,7 @@ from bot.tickets_hub import TICKETS_HUB
 from bot.title_languages import default_language
 from bot.shared import (
     DECRYPT_FAILED_MSG,
-    KEYCAP_DIGITS,
+    keycap_label,
     AUTOFIX_ELIGIBLE_TYPES,
     CONFIRM_AUTOFIX,
     DESCRIPTION,
@@ -458,9 +458,8 @@ async def _show_search_results(
     rows: list[list[InlineKeyboardButton]] = []
     btn_row: list[InlineKeyboardButton] = []
     for i, r in enumerate(results):
-        keycap = KEYCAP_DIGITS[i] if i < len(KEYCAP_DIGITS) else str(i + 1)
         btn_row.append(InlineKeyboardButton(
-            keycap, callback_data=f"{TICKET_MEDIA}:{version}:{r.media_type}:{r.tmdb_id}",
+            keycap_label(i), callback_data=f"{TICKET_MEDIA}:{version}:{r.media_type}:{r.tmdb_id}",
         ))
         if len(btn_row) == KB_BUTTONS_PER_ROW:
             rows.append(btn_row)

@@ -107,8 +107,8 @@ from bot.remaining import requestable_seasons
 from bot.requests_hub import REQUESTS_HUB
 from bot.shared import (
     DECRYPT_FAILED_MSG,
-    KEYCAP_DIGITS,
     NOT_LINKED_MSG,
+    keycap_label,
     admin_view,
     day_count,
     RQ_CONFIRM,
@@ -953,9 +953,8 @@ async def _render_results_screen(
     btn_row: list[InlineKeyboardButton] = []
     for offset, r in enumerate(chunk):
         n = start + offset
-        keycap = KEYCAP_DIGITS[n] if n < len(KEYCAP_DIGITS) else str(n + 1)
         btn_row.append(InlineKeyboardButton(
-            keycap, callback_data=f"{RQ_MEDIA}:{version}:{r.media_type}:{r.tmdb_id}",
+            keycap_label(n), callback_data=f"{RQ_MEDIA}:{version}:{r.media_type}:{r.tmdb_id}",
         ))
         if len(btn_row) == KB_BUTTONS_PER_ROW:
             rows.append(btn_row)

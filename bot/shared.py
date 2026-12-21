@@ -1569,6 +1569,12 @@ KEYCAP_DIGITS: Final = ["1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣",
                         "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟"]
 
 
+def keycap_label(n: int) -> str:
+    """Button label for the 0-based pick `n`: a keycap, or plain digits past
+    the keycap set."""
+    return KEYCAP_DIGITS[n] if n < len(KEYCAP_DIGITS) else str(n + 1)
+
+
 _HTML_TAG_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9-]*)[^>]*>")
 _TRUNCATION_NOTE = "\n…(truncated)"
 

@@ -39,8 +39,8 @@ from bot.hub import back_button, end_markup, message_hub, reply_end
 from bot.media_card import STATUS_NOTES, send_detail_card
 from bot.requests_hub import REQUESTS_HUB
 from bot.shared import (
-    KEYCAP_DIGITS,
     NOT_LINKED_MSG,
+    keycap_label,
     edit_or_send,
     force_end_flow_conversations,
     record_btn,
@@ -186,9 +186,8 @@ def _render(ctx: ContextTypes.DEFAULT_TYPE,
         if not r.tmdb_id:
             continue  # a Popular title with no TMDb guid: listed, no buttons
         n = start + offset
-        keycap = KEYCAP_DIGITS[n] if n < len(KEYCAP_DIGITS) else str(n + 1)
         btn_row.append(InlineKeyboardButton(
-            keycap,
+            keycap_label(n),
             callback_data=f"{DV_INFO}:{version}:{r.media_type}:{r.tmdb_id}"))
         if len(btn_row) == KB_BUTTONS_PER_ROW:
             rows.append(btn_row)

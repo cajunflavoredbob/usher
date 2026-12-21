@@ -9,6 +9,9 @@ from unittest.mock import AsyncMock
 
 from bot.callback_prefixes import DISCOVER_WEEK
 from bot.coming_week import WEEK_PAGE_SIZE, coming_week_hub
+from bot.discover_hub import DISCOVER_HUB
+from bot.hub import back_button
+from seerr import MediaResult
 
 from tests._handler_harness import make_ctx, make_link, make_update
 
@@ -192,7 +195,7 @@ def _open_cbs(edit):
     return [c for c in _cbs(edit) if c.startswith("dgi:")]
 
 
-async def test_each_entry_is_numbered_and_its_number_opens_the_title_page():
+async def test_each_entry_is_numbered_and_its_number_carries_the_title_page_callback():
     d = lambda n: TODAY + timedelta(days=n)  # noqa: E731
     sonarr = _sonarr([_ep("Early Show", 1, d(1))])
     radarr = _radarr([_movie("Film A", 10, inCinemas=_iso(d(2)))])
@@ -229,21 +232,66 @@ async def test_an_entry_without_a_movie_database_id_is_listed_without_a_button()
     assert _open_cbs(edit) == ["dgi:tv:5"]
 
 
-async def test_nav_filter_and_back_buttons_stay_beside_the_number_buttons():
+async def test_next_filter_and_back_buttons_stay_beside_the_number_buttons():
     eps = [_ep(f"Show {i:02d}", 100 + i, TODAY + timedelta(days=1))
            for i in range(WEEK_PAGE_SIZE + 1)]
     edit = await _tap(_ctx(sonarr=_sonarr(eps)))
     cbs = _cbs(edit)
     assert f"{DISCOVER_WEEK}:0:1" in cbs and f"{DISCOVER_WEEK}:1:0" in cbs
+    assert back_button(DISCOVER_HUB).callback_data in cbs
     assert len(_open_cbs(edit)) == WEEK_PAGE_SIZE
 
 
-async def test_the_page_opens_as_a_new_message_and_a_failed_lookup_says_so():
+async def test_prev_and_back_buttons_stay_beside_the_number_buttons_on_a_later_page():
+    eps = [_ep(f"Show {i:02d}", 100 + i, TODAY + timedelta(days=1))
+           for i in range(WEEK_PAGE_SIZE + 1)]
+    edit = await _tap(_ctx(sonarr=_sonarr(eps)), f"{DISCOVER_WEEK}:0:1")
+    cbs = _cbs(edit)
+    assert f"{DISCOVER_WEEK}:0:0" in cbs
+    assert back_button(DISCOVER_HUB).callback_data in cbs
+    assert len(_open_cbs(edit)) == 1
+
+
+async def _tap_number(ctx, edit, index=0):
+    """Tap the `index`th number button of a list through the real handler."""
     from bot.digest import digest_info
-    ctx = _ctx(linked=True)
+    upd = make_update(callback_data=_open_cbs(edit)[index], user_id=USER_ID)
+    await digest_info(upd, ctx)
+    return upd
+
+
+async def test_tapping_a_number_sends_the_title_page_as_a_new_message_and_keeps_the_list():
+    ctx = _ctx(sonarr=_sonarr([_ep("Early Show", 1, TODAY)]))
+    ctx.bot_data["seerr"].get_media_result = AsyncMock(
+        return_value=MediaResult("tv", 1, "Early Show", "2008", None))
+    upd = make_update(callback_data=DISCOVER_WEEK, user_id=USER_ID)
+    await coming_week_hub(upd, ctx)
+    edit = upd.callback_query.edits[-1]
+    sent_before = ctx.bot.send_message.call_count
+    tap = await _tap_number(ctx, edit)
+    ctx.bot_data["seerr"].get_media_result.assert_awaited_once_with("tv", 1)
+    assert ctx.bot.send_message.call_count == sent_before + 1
+    assert "Early Show" in ctx.bot.send_message.call_args.kwargs["text"]
+    assert len(upd.callback_query.edits) == 1
+    assert tap.callback_query.edits == []
+
+
+async def test_an_unlinked_user_tapping_a_number_is_told_to_link_first():
+    ctx = _ctx(sonarr=_sonarr([_ep("Early Show", 1, TODAY)]), linked=False)
+    ctx.bot_data["seerr"].get_media_result = AsyncMock()
+    edit = await _tap(ctx)
+    tap = await _tap_number(ctx, edit)
+    assert any("/link first" in text and alert
+               for text, alert in tap.callback_query.answers)
+    ctx.bot_data["seerr"].get_media_result.assert_not_awaited()
+    ctx.bot.send_message.assert_not_called()
+
+
+async def test_a_failed_title_lookup_says_it_couldnt_load_the_title():
+    ctx = _ctx(sonarr=_sonarr([_ep("Early Show", 1, TODAY)]))
     ctx.bot_data["seerr"].get_media_result = AsyncMock(
         side_effect=RuntimeError("down"))
-    upd = make_update(callback_data="dgi:tv:1", user_id=USER_ID)
-    await digest_info(upd, ctx)
+    edit = await _tap(ctx)
+    await _tap_number(ctx, edit)
     assert "Couldn't load that title" in \
         ctx.bot.send_message.call_args.kwargs["text"]

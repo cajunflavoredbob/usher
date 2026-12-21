@@ -11,8 +11,8 @@ page has one button and an entry with no TMDb id has none.
 The callback is `dchw` from the Hub, then `dchw:<only>:<page>` for the
 filter toggle and Prev/Next. An old Requests Hub button (`rqhw`, and
 `rqhw:<only>:<page>` on an older list) opens the same list. A service that
-is not set up is left out; with neither a clear message is shown. A service that errors is left out too and
-the list says so."""
+is not set up is left out; with neither a clear message is shown. A service
+that errors is left out too and the list says so."""
 from __future__ import annotations
 
 import html
@@ -28,7 +28,7 @@ from bot.discover_hub import DISCOVER_HUB
 from bot.follows import follow_state
 from bot.hub import back_button
 from bot.shared import (
-    KEYCAP_DIGITS, edit_or_send, force_end_flow_conversations, record_btn,
+    edit_or_send, force_end_flow_conversations, keycap_label, record_btn,
     zone_of)
 from const import KB_BUTTONS_PER_ROW
 
@@ -144,11 +144,9 @@ def _number_rows(chunk: list[dict], first: int
             continue
         seen.add(key)
         n = first + offset
-        keycap = KEYCAP_DIGITS[n] if n < len(KEYCAP_DIGITS) else str(n + 1)
-        media_type = "tv" if e["kind"] == "tv" else "movie"
         row.append(InlineKeyboardButton(
-            keycap,
-            callback_data=f"{DIGEST_INFO}:{media_type}:{e['tmdb_id']}"))
+            keycap_label(n),
+            callback_data=f"{DIGEST_INFO}:{e['kind']}:{e['tmdb_id']}"))
         if len(row) == KB_BUTTONS_PER_ROW:
             rows.append(row)
             row = []

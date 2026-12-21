@@ -20,7 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### For users
 
-- In Coming this week, each title now has a number. Tap it to open the title's page and Subscribe from the calendar.
+- In Coming this week, each title now has a number. Tap it to open the title's page, where you can Subscribe or Request.
 
 - There is a new /discover in the menu, right after /request. It opens Discover: Search, Trending, Coming this week and My subscriptions. Type /discover and a title to search at once. Tap a title's number in a search or Trending list to open its page, where you can Subscribe. Trending and Coming this week are no longer in /request, which keeps New request and My requests. Your Subscriptions page has a button to open Discover and goes back to the menu you opened it from.
 
