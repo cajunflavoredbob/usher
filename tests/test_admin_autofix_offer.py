@@ -85,7 +85,7 @@ async def test_admin_subtitles_ticket_with_the_subtitle_service_has_no_report_to
     ctx.bot_data["store"].log_autofix.assert_not_called()
 
 
-async def test_admin_never_logs_an_auto_fix_or_writes_requested_by_reporter():
+async def test_admin_filing_a_ticket_with_autofix_true_runs_no_fix_logs_no_auto_fix_and_adds_no_comment():
     ctx = _ctx(allowlist={ADMIN})
     ctx.bot_data["store"].log_autofix = AsyncMock(return_value=1)
     run = AsyncMock(return_value=FixResult.success("ok", steps_done=["delete"]))

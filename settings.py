@@ -261,7 +261,7 @@ class Settings:
     low_disk_gb: int = DEFAULT_LOW_DISK_GB
     allowed_autofix_telegram_ids: list[int] = field(default_factory=list)
     # When True, every linked user may auto-fix regardless of the allowlist
-    # (the admin is always allowed). The list above is retained either way.
+    # (the Admin has no Auto-fix). The list above is retained either way.
     autofix_allow_all: bool = False
     # When True, a person who completes a new Link is put on the Auto-fix
     # list. Unlike autofix_allow_all it only fills the list at link time, so

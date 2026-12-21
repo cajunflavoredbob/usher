@@ -1972,7 +1972,7 @@ def _form_autofix(c: _Ctx) -> str:
     Allow all users
   </label>
   {_autofix_people_html(c)}
-  <div class="note">Tick the Linked users who can use Auto-fix. Nobody ticked means the Admin only. Allow all users lets everyone use it and keeps the list as it is. A name marked no longer Linked stays on the list until you untick it.</div>
+  <div class="note">Tick the Linked users who can use Auto-fix. Nobody ticked means nobody can use it. Allow all users lets everyone use it and keeps the list as it is. A name marked no longer Linked stays on the list until you untick it.</div>
   <label class="inline-check" for="autofix-add-new-linked">
     <input type="checkbox" id="autofix-add-new-linked" name="autofix_add_new_linked"{v.checked("autofix_add_new_linked")}>
     Add new Linked users to the Auto-fix list
@@ -1985,7 +1985,7 @@ def _form_autofix(c: _Ctx) -> str:
     Unlimited
   </label>
   <input type="text" id="daily-limit" name="daily_autofix_limit" value="{_esc(v.text("daily_autofix_limit"))}" inputmode="numeric" pattern="[0-9]+" required{limit_lock}>
-  <div class="note">Per non-admin user per 24 hours. Default {DEFAULT_DAILY_AUTOFIX_LIMIT}. Admin is exempt.</div>
+  <div class="note">Per non-admin user per 24 hours. Default {DEFAULT_DAILY_AUTOFIX_LIMIT}. The Admin has no Auto-fix.</div>
 
   <label>Repeats</label>
   <label class="inline-check" for="autofix-blocklist-on-repeat">

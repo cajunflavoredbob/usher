@@ -143,9 +143,9 @@ RETRIES = Page(
 AUTOFIX = Page(
     "autofix", "Auto-fix", "🛠",
     "On a Video, Audio or Subtitles Ticket, Auto-fix deletes the file and "
-    "searches for a replacement. The Admin is always allowed and has no "
-    "limit. Unlimited keeps the daily number for later, and the Auto-fix "
-    "list is kept while Allow all users is on.",
+    "searches for a replacement. The Admin has no Auto-fix and fixes a "
+    "Ticket from its Fix menu. Unlimited keeps the daily number for "
+    "later, and the Auto-fix list is kept while Allow all users is on.",
     (Field("autofix_allow_all", "Allow all users"),
      Field("allowed_autofix_telegram_ids", "Auto-fix list", "users"),
      Field("autofix_add_new_linked",

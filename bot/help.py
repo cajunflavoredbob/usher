@@ -131,8 +131,6 @@ async def build_help(ctx, user_id: int, *, in_group: bool = False,
              if bot_data.get("tautulli") is not None else "")
     autofix = ""
     if can_autofix(bot_data, user_id):
-        # Ask the Admin is offered only to a non-Admin who can use
-        # Auto-fix; a subtitle fix runs on the same gate.
         autofix = _AUTOFIX_LINE + _ASK_ADMIN_LINE
     blocks.append(_REQUESTS)
     blocks.append(_DISCOVER.format(stats=stats))
