@@ -150,6 +150,7 @@ from bot.broadcast import (_BC_KEYS, _broadcast_conversation,
                            resume_broadcasts)
 from bot.digest_admin import PATTERN as DIGESTS_PATTERN, digests_card
 from bot.settings_admin import PATTERN as SETTINGS_PATTERN, settings_card
+from bot.settings_save import refresh_autofix
 from bot.downloads import downloads
 from bot.nowplaying import now_playing_section, stop_ask, stop_confirmed
 from bot.auto_retry import (AUTO_RETRY_FIRST_DELAY_S, AUTO_RETRY_INTERVAL_S,
@@ -160,7 +161,6 @@ from bot.access_asks import (access_ask_cancel, access_ask_ignore,
                             access_ask_send, access_ask_start)
 from bot.help import build_help
 from bot.hub import end_markup, hub_open_callback
-from bot.settings_save import refresh_autofix
 from bot.link_flow import (_link_conversation, account_unlink, cmd_account,
                            cmd_link_didnt_work, cmd_unlink)
 from bot.mystats_cmd import cmd_mystats, mystats_button

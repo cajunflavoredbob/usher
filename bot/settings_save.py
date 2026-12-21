@@ -27,9 +27,9 @@ def refresh_autofix(bot_data: dict) -> None:
 
 
 async def save_setting(q, store, key: str, value, card: str,
-                       bot_data: dict | None = None) -> bool:
+                       *, bot_data: dict) -> bool:
     """Set `key` to `value` and save. Returns True when saved, and then
-    refreshes the Auto-fix values in `bot_data` when it is given. When not
+    refreshes the Auto-fix values in `bot_data`. When not
     saved, the value is put back and the Admin gets a toast on `q`; the
     put-back happens only while the value is still the one this tap set, so a
     tap that changed it meanwhile keeps its change."""
@@ -42,8 +42,7 @@ async def save_setting(q, store, key: str, value, card: str,
         logger.exception("%s: saving the settings failed", card)
         saved = None
     if saved:
-        if bot_data is not None:
-            refresh_autofix(bot_data)
+        refresh_autofix(bot_data)
         return True
     if getattr(cfg, key) == value:
         setattr(cfg, key, old)

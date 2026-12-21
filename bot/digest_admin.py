@@ -100,7 +100,8 @@ async def digests_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     _, name, step = (q.data.split(":") + ["", ""])[:3]
     change = _changed(cfg, name, step)
     if change:
-        if not await save_setting(q, store, *change, "Digests card"):
+        if not await save_setting(q, store, *change, "Digests card",
+                                  bot_data=ctx.bot_data):
             return
     try:
         await q.answer()

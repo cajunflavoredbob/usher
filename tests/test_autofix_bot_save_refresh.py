@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from bot import app as app_mod
 from bot import ticket_flow
 from bot.callback_prefixes import ADMIN_SETTINGS, SHARE_AUTOFIX
 from bot.help import can_autofix
@@ -167,8 +168,30 @@ async def test_an_empty_list_after_a_bot_save_still_means_the_admin_alone(store)
     assert ctx.bot_data["allowlist"] == {ADMIN}
 
 
-async def test_a_save_that_fails_leaves_the_values_as_they_were(store, monkeypatch):
+async def test_a_failed_save_in_the_settings_card_leaves_the_values_as_they_were(store, monkeypatch):
     ctx = _ctx(store, listed=[USER])
     monkeypatch.setattr(store, "save_async", AsyncMock(return_value=False))
     await _picker(ctx, "r")
     assert await _all_three(ctx) == (True, True, True)
+
+
+async def test_a_failed_save_at_link_time_leaves_the_values_as_they_were(store, monkeypatch):
+    ctx = _ctx(store, listed=[OTHER])
+    store.settings.autofix_add_new_linked = True
+    monkeypatch.setattr(store, "save_async", AsyncMock(return_value=False))
+    ctx.bot_data["store"].get = AsyncMock(return_value=None)
+    await _finalize_link(make_update(text="", user_id=USER), ctx, "tok")
+    assert store.settings.allowed_autofix_telegram_ids == [OTHER]
+    assert ctx.bot_data["allowlist"] == {OTHER}
+    assert ctx.bot_data["autofix_allow_all"] is False
+
+
+def test_the_panel_reload_refreshes_the_list_and_allow_all_users(store):
+    ctx = _ctx(store, listed=[OTHER])
+    assert ctx.bot_data["allowlist"] == {OTHER}
+    store.settings.allowed_autofix_telegram_ids = [USER]
+    store.settings.autofix_allow_all = True
+    app_mod._build_clients_from_settings(
+        SimpleNamespace(bot_data=ctx.bot_data))
+    assert ctx.bot_data["allowlist"] == {USER}
+    assert ctx.bot_data["autofix_allow_all"] is True

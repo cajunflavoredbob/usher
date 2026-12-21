@@ -42,7 +42,6 @@ from bot.callback_prefixes import (
     LINK_PLATFORM,
     RELINK,
 )
-from bot.settings_save import refresh_autofix
 from bot.hub import (
     HubView,
     end_flow,
@@ -52,6 +51,7 @@ from bot.hub import (
     send_hub,
     set_hub_origin,
 )
+from bot.settings_save import refresh_autofix
 from bot.shared import (
     AWAIT_LINK_CONSENT,
     AWAIT_PLATFORM_CHOICE,
