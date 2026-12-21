@@ -105,7 +105,7 @@ async def test_confirm_for_a_show_asks_about_the_series_4k_setup():
     ctx.bot_data["seerr"].four_k_set_up.assert_awaited_once_with("tv")
 
 
-async def test_a_4k_only_confirm_reads_no_permissions_or_4k_setup():
+async def test_a_4k_only_confirm_does_not_read_the_4k_setup():
     ctx = _admin_ctx(behalf=False)
     ctx.user_data["rq_media"]["force_4k"] = True
     assert await _confirm_buttons(ctx) == ["✨ Request in 4K", "🛑 Cancel"]

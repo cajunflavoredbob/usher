@@ -642,9 +642,9 @@ def _unlink_yes_button() -> InlineKeyboardButton:
 
 
 async def cmd_unlink(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Typed /unlink: ask first. The confirm is recorded with record_btn; in
-    a group the gate's owner check lets only the person it replies to tap Yes
-    or Keep."""
+    """Typed /unlink: ask first. In a group the gate's owner check lets only
+    the person the confirm replies to, or failing that the person it was
+    recorded for with record_btn, tap Yes or Keep."""
     store: UserStore = ctx.bot_data["store"]
     user_id = update.effective_user.id
     if await store.get(user_id) is None:
