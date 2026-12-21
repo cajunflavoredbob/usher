@@ -746,7 +746,8 @@ def test_the_ping_prefix_is_registered_with_the_gate_and_the_app():
 
 # --- Requests made in Usher ---------------------------------------------------
 
-from bot.progress_card import _poll_one
+from bot.progress_card import (LOOKING_LINE, PART_IMPORTED_LINE,
+                               PLEX_WAIT_LINE, _poll_one)
 from bot.stuck_downloads import (STUCK_CARD_LINE_ADMIN, belongs_to_request,
                                  request_card_state)
 from fix_result import QueueProgress
@@ -1014,9 +1015,151 @@ async def test_request_card_repaints_when_the_download_leaves_the_queue(fresh_st
     ctx, cid = await _stuck_request(fresh_store)
     ctx.bot_data["sonarr"].get_queue_records.return_value = []
     await check_stuck(ctx, NOW + 5 * MIN)
+    _after_exit(ctx, [])
     (call,) = await _poll_card(ctx, fresh_store, cid, None, last=STUCK_CARD_LINE)
     assert "Looking for another release" in call.kwargs["text"]
     assert _buttons(call) == []
+
+
+# --- a stuck download that leaves the queue: imported or removed ---------------
+
+def _import_rec(season=2, did="D1", series=10):
+    return {"seriesId": series, "episodeId": 900 + season, "downloadId": did,
+            "episode": {"seasonNumber": season}}
+
+
+def _ep(season, has_file, n=1):
+    return SimpleNamespace(season=season, episode=n, has_file=has_file)
+
+
+def _after_exit(ctx, history, episodes=None):
+    """The download is gone from the queue; what the history and the series'
+    episodes then say."""
+    sonarr = ctx.bot_data["sonarr"]
+    sonarr.get_history_imports_since = (
+        AsyncMock(side_effect=history) if isinstance(history, Exception)
+        else AsyncMock(return_value=history))
+    sonarr.get_series_episodes = (
+        AsyncMock(side_effect=episodes) if isinstance(episodes, Exception)
+        else AsyncMock(return_value=episodes or []))
+    return sonarr
+
+
+@pytest.mark.parametrize("user,line", [(REPORTER, STUCK_CARD_LINE),
+                                       (ADMIN, STUCK_CARD_LINE_ADMIN)])
+async def test_an_imported_season_does_not_say_looking_for_another_release(
+        fresh_store, user, line):
+    ctx, cid = await _stuck_request(fresh_store, user=user)
+    ctx.bot_data["sonarr"].get_queue_records.return_value = []
+    await check_stuck(ctx, NOW + 5 * MIN)
+    sonarr = _after_exit(ctx, [_import_rec()],
+                         [_ep(2, True), _ep(2, True, 2), _ep(1, False)])
+    (call,) = await _poll_card(ctx, fresh_store, cid, None, last=line)
+    assert call.kwargs["text"].split("\n")[1] == PLEX_WAIT_LINE
+    assert _buttons(call) == []
+    assert "Looking for another" not in call.kwargs["text"]
+    (card,) = await fresh_store.list_progress_cards()
+    assert card["last_progress"] == PLEX_WAIT_LINE
+    assert sonarr.get_history_imports_since.await_args.args[0].endswith("Z")
+
+
+async def test_a_partly_imported_season_says_so_and_not_removed(fresh_store):
+    ctx, cid = await _stuck_request(fresh_store)
+    ctx.bot_data["sonarr"].get_queue_records.return_value = []
+    await check_stuck(ctx, NOW + 5 * MIN)
+    _after_exit(ctx, [_import_rec()], [_ep(2, True), _ep(2, False, 2)])
+    (call,) = await _poll_card(ctx, fresh_store, cid, None, last=STUCK_CARD_LINE)
+    assert call.kwargs["text"].split("\n")[1] == PART_IMPORTED_LINE
+
+
+async def test_an_import_whose_episodes_cannot_be_read_is_not_called_complete(
+        fresh_store):
+    ctx, cid = await _stuck_request(fresh_store)
+    ctx.bot_data["sonarr"].get_queue_records.return_value = []
+    await check_stuck(ctx, NOW + 5 * MIN)
+    _after_exit(ctx, [_import_rec()], httpx.ConnectError("down"))
+    (call,) = await _poll_card(ctx, fresh_store, cid, None, last=STUCK_CARD_LINE)
+    assert call.kwargs["text"].split("\n")[1] == PART_IMPORTED_LINE
+
+
+async def test_a_removed_download_still_says_looking_for_another_release(
+        fresh_store):
+    ctx, cid = await _stuck_request(fresh_store)
+    ctx.bot_data["sonarr"].get_queue_records.return_value = []
+    await check_stuck(ctx, NOW + 5 * MIN)
+    _after_exit(ctx, [])
+    (call,) = await _poll_card(ctx, fresh_store, cid, None, last=STUCK_CARD_LINE)
+    assert call.kwargs["text"].split("\n")[1] == LOOKING_LINE
+
+
+@pytest.mark.parametrize("record", [_import_rec(season=1),
+                                    _import_rec(series=11),
+                                    {"seriesId": 10, "episodeId": 3,
+                                     "downloadId": "D1"}])
+async def test_an_import_of_another_season_or_title_is_not_this_import(
+        fresh_store, record):
+    ctx, cid = await _stuck_request(fresh_store)
+    ctx.bot_data["sonarr"].get_queue_records.return_value = []
+    await check_stuck(ctx, NOW + 5 * MIN)
+    _after_exit(ctx, [record], [_ep(2, True)])
+    (call,) = await _poll_card(ctx, fresh_store, cid, None, last=STUCK_CARD_LINE)
+    assert call.kwargs["text"].split("\n")[1] == LOOKING_LINE
+
+
+async def test_an_import_of_another_download_is_not_the_stuck_one(fresh_store):
+    # The Stuck download's row is still stored (its cleared DM not yet sent):
+    # an upgrade import of the same season from another download is not it.
+    ctx, cid = await _stuck_request(fresh_store)
+    (row,) = await fresh_store.list_stuck_downloads()
+    assert row.download_id == "D1"
+    _after_exit(ctx, [_import_rec(did="OTHER")], [_ep(2, True)])
+    (call,) = await _poll_card(ctx, fresh_store, cid, None, last=STUCK_CARD_LINE)
+    assert call.kwargs["text"].split("\n")[1] == LOOKING_LINE
+
+
+@pytest.mark.parametrize("history", [httpx.ConnectError("down"),
+                                     ValueError("bad reply")])
+async def test_an_unreadable_history_claims_neither_import_nor_remove(
+        fresh_store, history):
+    ctx, cid = await _stuck_request(fresh_store)
+    ctx.bot_data["sonarr"].get_queue_records.return_value = []
+    await check_stuck(ctx, NOW + 5 * MIN)
+    _after_exit(ctx, history)
+    assert await _poll_card(ctx, fresh_store, cid, None,
+                            last=STUCK_CARD_LINE) == []
+    (card,) = await fresh_store.list_progress_cards()
+    assert card["last_progress"] == ""        # nothing painted or stored
+
+
+async def test_an_imported_movie_does_not_say_looking_for_another_release(
+        fresh_store):
+    cid = await _request_card(fresh_store, media="movie", arr=7)
+    radarr = SimpleNamespace(
+        get_queue_progress=AsyncMock(return_value=None),
+        get_history_imports_since=AsyncMock(return_value=[
+            {"movieId": 7, "downloadId": "M1"}]))
+    ctx = _ctx(fresh_store, radarr=radarr)
+    ctx.bot.edit_message_text = AsyncMock()
+    card = next(c for c in await fresh_store.list_progress_cards())
+    card["last_progress"] = STUCK_CARD_LINE
+    await _poll_one(ctx, fresh_store, card)
+    (call,) = ctx.bot.edit_message_text.await_args_list
+    assert call.kwargs["text"].split("\n")[1] == PLEX_WAIT_LINE
+
+
+async def test_a_movie_import_of_another_movie_is_not_this_one(fresh_store):
+    await _request_card(fresh_store, media="movie", arr=7)
+    radarr = SimpleNamespace(
+        get_queue_progress=AsyncMock(return_value=None),
+        get_history_imports_since=AsyncMock(return_value=[
+            {"movieId": 8, "downloadId": "M1"}]))
+    ctx = _ctx(fresh_store, radarr=radarr)
+    ctx.bot.edit_message_text = AsyncMock()
+    card = next(c for c in await fresh_store.list_progress_cards())
+    card["last_progress"] = STUCK_CARD_LINE
+    await _poll_one(ctx, fresh_store, card)
+    (call,) = ctx.bot.edit_message_text.await_args_list
+    assert call.kwargs["text"].split("\n")[1] == LOOKING_LINE
 
 
 async def test_a_download_the_admin_was_not_told_about_leaves_the_request_card(

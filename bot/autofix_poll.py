@@ -32,7 +32,8 @@ from bot.ask_admin import (ask_admin_button, mark_failed_button,
 from bot.callback_prefixes import RESOLVE
 from bot.file_languages import language_gap
 from bot.plex_wait import plex_lists_new_files, read_plex_target
-from bot.progress_card import (maybe_bump_priority, prune_set_floor,
+from bot.progress_card import (PLEX_WAIT_LINE, maybe_bump_priority,
+                               prune_set_floor,
                                refresh_arr_downloads, resolve_progress_line,
                                resolve_set_progress_line)
 from bot.stuck_downloads import card_state
@@ -176,9 +177,6 @@ async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 logger.exception("poll failed for fix %d", fix.id, exc_info=exc)
         finally:
             _inflight.discard(fix.id)
-
-
-PLEX_WAIT_LINE = "📥 Downloaded, waiting for Plex to add it…"
 
 
 def _awaiting_plex(fix) -> bool:

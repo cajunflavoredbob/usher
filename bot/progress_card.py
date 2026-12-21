@@ -25,7 +25,7 @@ from seerr import SeerrClient
 from store import UserStore
 
 from bot.stuck_downloads import (STUCK_CARD_LINE, STUCK_CARD_LINE_ADMIN,
-                                 request_card_state)
+                                 belongs_to_request, request_card_state)
 from const import PROGRESS_CARD_TIMEOUT_HOURS
 
 logger = logging.getLogger("usher")
@@ -363,6 +363,78 @@ def _past_waiting_backstop(card: dict) -> bool:
         days=WAITING_CARD_MAX_DAYS)
 
 
+LOOKING_LINE = "🔎 Looking for another release…"
+# The same words the Fix card uses once the download has landed.
+PLEX_WAIT_LINE = "📥 Downloaded, waiting for Plex to add it…"
+PART_IMPORTED_LINE = ("📥 Part of it is imported. This card updates when the "
+                      "rest arrives.")
+
+
+def _grab_start(card: dict) -> Optional[datetime]:
+    """When the card started grabbing (its timeout is that plus the timeout
+    hours), None when the stored time is unreadable."""
+    try:
+        timeout_at = datetime.fromisoformat(
+            card["timeout_at"].replace(" ", "T")).replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
+    return timeout_at - timedelta(hours=PROGRESS_CARD_TIMEOUT_HOURS)
+
+
+async def _imported_state(ctx, store: UserStore, card: dict, arr_id: int
+                          ) -> Optional[str]:
+    """What the app's history says about a card whose stuck download left the
+    queue: "all" (imported, and no requested episode is left without a file),
+    "part" (imported, but a requested episode has no file or that is not
+    known), "none" (the history was read and holds no import of it), None
+    when it could not be read.
+
+    Only an import recorded since the card started grabbing counts, so a file
+    from before the Request is not this import; when the Stuck download's own
+    row is still stored its download id must match too."""
+    since = _grab_start(card)
+    if since is None:
+        return None
+    movie = card["media_type"] == "movie"
+    app = "radarr" if movie else "sonarr"
+    client = ctx.bot_data.get(app)
+    if client is None:
+        return None
+    try:
+        ids = {r.download_id for r in await store.list_stuck_downloads()
+               if r.card_id == card["id"] and r.app == app}
+        records = await client.get_history_imports_since(
+            since.strftime("%Y-%m-%dT%H:%M:%SZ"))
+    except Exception:
+        logger.debug("import check failed for card %d", card["id"],
+                     exc_info=True)
+        return None
+    mine = [r for r in records
+            if isinstance(r, dict) and (not ids or r.get("downloadId") in ids)
+            and belongs_to_request(app, r, {**card, "arr_id": arr_id})]
+    if not mine:
+        return "none"
+    if movie:
+        return "all"
+    try:
+        episodes = await client.get_series_episodes(arr_id)
+    except Exception:
+        return "part"
+    wanted = card.get("seasons")
+    scope = [e for e in episodes
+             if (e.season in wanted if wanted else e.season)]
+    return "all" if scope and all(e.has_file for e in scope) else "part"
+
+
+async def _line_after_stuck_exit(ctx, store: UserStore, card: dict,
+                                 arr_id: int) -> Optional[str]:
+    """The line for a card that showed the stuck line once its download left
+    the queue; None leaves the card as it is (the history was unreadable)."""
+    state = await _imported_state(ctx, store, card, arr_id)
+    return {"all": PLEX_WAIT_LINE, "part": PART_IMPORTED_LINE,
+            "none": LOOKING_LINE}.get(state)
+
+
 async def _poll_one(ctx, store: UserStore, card: dict) -> None:
     # Timeout: one final honest edit, then drop the row.
     try:
@@ -409,12 +481,16 @@ async def _poll_one(ctx, store: UserStore, card: dict) -> None:
         # would sit on the failure line until the timeout edit contradicted
         # it.
         # The same when the card showed the stuck line and the download left
-        # the queue (the Admin removed it): the stuck line and its Ping the
-        # Admin button must not stay.
-        if (card["last_progress"].startswith("⚠️")
-                or card["last_progress"] in (STUCK_CARD_LINE,
-                                             STUCK_CARD_LINE_ADMIN)):
-            line = "🔎 Looking for another release…"
+        # the queue: the stuck line and its Ping the Admin button must not
+        # stay. Imported (the Admin's Import, or in the app) is told from
+        # removed first; a read that fails claims neither.
+        if card["last_progress"] in (STUCK_CARD_LINE, STUCK_CARD_LINE_ADMIN):
+            line = await _line_after_stuck_exit(ctx, store, card, arr_id)
+        elif card["last_progress"].startswith("⚠️"):
+            line = LOOKING_LINE
+        else:
+            line = None
+        if line is not None:
             if await store.update_progress_card(card["id"],
                                                 last_progress=line):
                 if not await _edit_card(ctx, card, line):
