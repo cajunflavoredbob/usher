@@ -16,11 +16,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **No message about a Ticket close or comment you just made in the bot**: the person who closed or commented gets no "resolved" or "New comment" message about it. One made outside the bot still sends it.
 - **A group no longer shows the admin panel address when Seerr is not set up**.
 - **The Subscriptions page checks the Link**: a person who is not Linked and has no Subscriptions is told to link Plex first. One who still has Subscriptions keeps the list to Unsubscribe from, without the Automatic subscriptions switch. /help leaves Notifications out of the Account line for someone who is not Linked.
+- **Auto-fix messages on rare paths say what happened**: when the bot's own Mark Failed on a repeat deletes the file but no new download is tracked, the Reporter is told the copy was removed and to ask the Admin for a new copy, and the Admin DM says Usher is not tracking a new download. When Mark Failed blocklisted nothing, the Admin DM no longer says a release was blocklisted and the Reporter reads "searching again". A failure after Mark Failed ran still sends the Admin its DM. A Subtitles Ticket without the subtitle service, whose Auto-fix deleted the file, gets the release wording and Mark Failed when the Reporter asks the Admin.
+- **The "Is it working now?" question is not followed by an auto-close it never asked**: a flood wait or a network error other than a timeout asks again on the next run. A refused, timed-out or otherwise failed send is not sent again, and the Ticket is then not auto-closed for silence.
+- **The Admin's request list says it is everyone's, and acting on another User's pending Request declines it**: the Requests Hub shows "All requests" for the Admin. A pending Request someone else made has 🚫, which declines it as the Decline button on the new-Request DM does and paints that User's Progress card as declined. The Admin's own, or one whose requester isn't known, keeps ❌ Cancel.
+- **The Auto-fix list leaves the Admin out**: the bot's picker, its count and the admin panel's list no longer show the Admin, and "Add new Linked users to the Auto-fix list" no longer adds the Admin. An Admin id already on the list is kept when the picker is used on others.
+- **A former Admin's command menu is cleared**: when the Admin Telegram ID changes, the old Admin's chat loses its /admin menu entry. An ID changed while Usher was down is not covered.
+- **The Admin Hub opens only for the Admin**: a forged Hub button from a User no longer draws it.
+- **Flow steps have a Cancel and a way back**: the title prompts of New request, Request for someone and Discover search, and the Admin Hub Invite prompt, have a 🛑 Cancel button and mention /cancel. The Link platform and sign-in steps have the Cancel button too. Cancel ends the flow with the way back to the Hub it started from.
+- **Tickets keep their way back**: a Reply resumed after signing in to Plex again, and "Request it instead" from the Tickets Hub, end with a way back. History on a comment DM with an expired Plex sign-in sends the sign-in prompt as a new message, keeps the comment and opens History after signing in. The Close, Comment timeout names Close, Comment.
+- **What's new keeps its headlines**: after Send to users or Don't send, and under the final report, the Admin's message keeps the headlines, cut by whole lines to fit, and loses its Send to users and Don't send buttons.
+- **Wording that was wrong in some states**: "you've used your 1 auto-fix today" when the limit is one. The Admin's pending-request DM says "waiting for approval". The Admin Hub and /help name Now playing only with the watch stats connection. Settings, Auto-fix says what Auto-fix does per Ticket type, with and without the subtitle service. /help describes Subscribe from the Admin's two notice switches. The Access ask preview says the Admin also sees the @username. Link consent and success name requests as well as tickets. /help tells a User whose Link is stored but unusable to open /account, tap Unlink, then Link.
+- **One message per arrival for a show Subscribed before it arrives**: if "Now available" came first, the episode message leaves out the episodes recorded up to an hour after it, and any before it. If the episode message came first, "Now available" does not follow. Later episodes still send their own message.
+
 
 ### For users
 
 - When you close your own Ticket in the bot, you no longer get a second "resolved" message.
 - If you have not linked your Plex account, the Subscriptions page now tells you to link it first.
+- If a fix removed a file and no new download is being tracked, you are told so and to ask the Admin for a new copy.
+- A Ticket is no longer closed for not answering "Is it working now?" when that question could not be confirmed as sent.
+- If the Admin declines a request of yours from the request list, its progress message now says it was declined.
+- Starting a request or sign-in from a menu now has a Cancel button that takes you back to that menu.
+- If your Plex sign-in has expired, tapping History on a ticket message keeps the message and opens the history once you sign in again.
+- Link now says it tags your requests and tickets as you, and the success message lists /request and /requests as well as /issue and /tickets.
+- The Auto-fix limit message reads "1 auto-fix today" when your limit is one.
+- /help only describes Subscribe messages the Admin has switched on, and tells you how to sign in again when your Link no longer works.
+- Asking for access now says the Admin also sees your @username.
+- Subscribing to a show before it arrives no longer sends you two messages for the same arrival.
 
 ## [0.31.1] - 2026-12-21
 

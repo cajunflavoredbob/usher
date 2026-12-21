@@ -1470,9 +1470,10 @@ class UserStore:
     async def consume_subscription(self, telegram_id: int, media_type: str,
                                    tmdb_id: int) -> bool:
         """Like pop_subscribers for one person, without its Link check: delete
-        their availability row for the title and record availability_pinged
-        (marked as made by an episode DM), in one transaction. False when they
-        had no row (nothing is recorded then)."""
+        their availability row for the title and, when they have no
+        availability_pinged row yet, add one marked as made by an episode DM
+        (an existing one is left as it is), in one transaction. False when
+        they had no row (nothing is recorded then)."""
 
         def _do() -> bool:
             with self._conn() as c:
