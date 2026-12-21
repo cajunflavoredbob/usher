@@ -1716,7 +1716,8 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                 "Waiting for approval."
                 + (f" I'll DM {dm_to} when it moves." if dms_on else ""))
     # The result stays on the flow message (or goes under the title page),
-    # with the way back to the flow's Hub (Requests for a typed flow).
+    # with the way back to the flow's Hub (Discover for a Discover search,
+    # Requests otherwise).
     back = hub or (DISCOVER_HUB if _via_discover(ctx) else REQUESTS_HUB)
     if reply:
         sent = await q.message.reply_text(
