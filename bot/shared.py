@@ -808,6 +808,24 @@ def take_own_action(bot_data, kind: str, ticket_id: int,
     return None
 
 
+@contextlib.contextmanager
+def own_action(bot_data, kind: str, ticket_id: int, actor_id: int,
+               text: Optional[str] = None):
+    """Mark the action for the block around the Seerr call; a call that
+    raises takes its mark back, so a later action by someone else still DMs."""
+    mark_own_action(bot_data, kind, ticket_id, actor_id, text=text)
+    try:
+        yield
+    except BaseException:
+        marks = bot_data.get(_OWN_ACTION_KEY, [])
+        want = None if text is None else _same_text(text)
+        for m in reversed(marks):
+            if m[1:] == (kind, ticket_id, actor_id, want):
+                marks.remove(m)
+                break
+        raise
+
+
 def try_begin_action(ctx: ContextTypes.DEFAULT_TYPE, key: str) -> bool:
     """Claim the in-flight slot for key; False if already claimed. Safe under
     concurrent_updates: one event loop, and no await between check and add."""

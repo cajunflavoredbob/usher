@@ -84,7 +84,7 @@ from bot.title_languages import default_language
 from bot.shared import (
     filed_by_link,
     mark_followup,
-    mark_own_action,
+    own_action,
     REPLACED_PROMPT_TEXT,
     REPLY_CHAT_KEY,
     REPLY_DRAFT_KEY,
@@ -1477,10 +1477,10 @@ async def tk_close_direct(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         return
     try:
         await edit_or_send(q, f"⏳ Closing #{ticket_id}...")
-        mark_own_action(ctx.bot_data, "resolve", ticket_id,
-                        update.effective_user.id)
         try:
-            await seerr.resolve_issue(ticket_id, as_plex_token=None)
+            with own_action(ctx.bot_data, "resolve", ticket_id,
+                            update.effective_user.id):
+                await seerr.resolve_issue(ticket_id, as_plex_token=None)
         except Exception as exc:
             logger.exception("resolve_issue failed for #%d", ticket_id)
             await _edit_result(
@@ -1703,10 +1703,10 @@ async def _post_reply(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         clear()
         return ConversationHandler.END
     seerr: SeerrClient = ctx.bot_data["seerr"]
-    mark_own_action(ctx.bot_data, "comment", ticket_id,
-                    update.effective_user.id, text=text)
     try:
-        await seerr.add_issue_comment(ticket_id, text, as_plex_token=token)
+        with own_action(ctx.bot_data, "comment", ticket_id,
+                        update.effective_user.id, text=text):
+            await seerr.add_issue_comment(ticket_id, text, as_plex_token=token)
     except PlexTokenInvalidError:
         # Carry the typed reply for the post-relink resume. close_after isn't
         # carried: close-with-comment is admin-only, and the admin (admin-key
@@ -1752,10 +1752,10 @@ async def _post_reply(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         return (None if newer_active and not moved_chat
                 else ConversationHandler.END)
     if close_after:
-        mark_own_action(ctx.bot_data, "resolve", ticket_id,
-                        update.effective_user.id)
         try:
-            await seerr.resolve_issue(ticket_id, as_plex_token=None)
+            with own_action(ctx.bot_data, "resolve", ticket_id,
+                            update.effective_user.id):
+                await seerr.resolve_issue(ticket_id, as_plex_token=None)
         except Exception as exc:
             logger.exception("resolve_issue failed for #%d", ticket_id)
             await _reply_result(
@@ -1845,10 +1845,10 @@ async def _resume_ticket_reply(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     if not is_admin and token is None:
         return  # can't happen right after a successful link; guard anyway
     seerr: SeerrClient = ctx.bot_data["seerr"]
-    mark_own_action(ctx.bot_data, "comment", ticket_id,
-                    update.effective_user.id, text=text)
     try:
-        await seerr.add_issue_comment(ticket_id, text, as_plex_token=token)
+        with own_action(ctx.bot_data, "comment", ticket_id,
+                        update.effective_user.id, text=text):
+            await seerr.add_issue_comment(ticket_id, text, as_plex_token=token)
     except Exception as exc:
         logger.exception("resumed add_issue_comment failed for #%d", ticket_id)
         await update.effective_message.reply_text(

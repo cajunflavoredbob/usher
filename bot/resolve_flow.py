@@ -33,6 +33,7 @@ from bot.shared import (
     end_action,
     filed_by_link,
     mark_followup,
+    own_action,
     record_btn,
     reporter_close_data,
     prompt_plex_relink,
@@ -202,7 +203,9 @@ async def close_as_reporter(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         as_fixer = reporter is not None and reporter.as_fixer
         seerr: SeerrClient = ctx.bot_data["seerr"]
         try:
-            await seerr.resolve_issue(ticket_id, as_plex_token=token)
+            with own_action(ctx.bot_data, "resolve", ticket_id,
+                            update.effective_user.id):
+                await seerr.resolve_issue(ticket_id, as_plex_token=token)
         except PlexTokenInvalidError:
             await prompt_plex_relink(update, ctx, resume_kind="resolve_close",
                                      resume_payload={"ticket_id": ticket_id})
@@ -451,7 +454,9 @@ async def resolve_comment(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int
         _clear_comment_prompt(ctx, update)
         return ConversationHandler.END
     try:
-        await seerr.add_issue_comment(ticket_id, comment, as_plex_token=token)
+        with own_action(ctx.bot_data, "comment", ticket_id,
+                        update.effective_user.id, text=comment):
+            await seerr.add_issue_comment(ticket_id, comment, as_plex_token=token)
     except PlexTokenInvalidError:
         # Carry the typed comment so the resume posts what they already wrote.
         await prompt_plex_relink(update, ctx, resume_kind="resolve_comment",
@@ -481,7 +486,9 @@ async def _resume_resolve_close(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         return  # can't happen right after a successful link; guard anyway
     seerr: SeerrClient = ctx.bot_data["seerr"]
     try:
-        await seerr.resolve_issue(ticket_id, as_plex_token=token)
+        with own_action(ctx.bot_data, "resolve", ticket_id,
+                        update.effective_user.id):
+            await seerr.resolve_issue(ticket_id, as_plex_token=token)
     except Exception as exc:
         logger.exception("resumed resolve_issue failed for #%d", ticket_id)
         await update.effective_message.reply_text(
@@ -502,7 +509,9 @@ async def _resume_resolve_comment(update: Update, ctx: ContextTypes.DEFAULT_TYPE
         return
     seerr: SeerrClient = ctx.bot_data["seerr"]
     try:
-        await seerr.add_issue_comment(ticket_id, comment, as_plex_token=token)
+        with own_action(ctx.bot_data, "comment", ticket_id,
+                        update.effective_user.id, text=comment):
+            await seerr.add_issue_comment(ticket_id, comment, as_plex_token=token)
     except Exception as exc:
         logger.exception("resumed add_issue_comment failed for #%d", ticket_id)
         await update.effective_message.reply_text(

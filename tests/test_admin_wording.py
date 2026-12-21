@@ -237,3 +237,67 @@ async def test_the_admins_reply_marks_its_text_before_the_comment_call():
     await _post_reply(make_update(text="hi there", user_id=ADMIN), ctx, 42,
                       "hi there", False, Origin.LIST)
     assert seen == [ADMIN]
+
+
+# --- resolve_flow marks, and a failed call takes its mark back ---------------
+
+
+async def test_the_reporters_close_marks_the_ticket_before_the_close_call():
+    from bot.resolve_flow import close_as_reporter
+    ctx = make_ctx(admin_id=ADMIN, link=make_link(telegram_id=REPORTER_TG))
+    seen = []
+
+    async def resolve(ticket_id, as_plex_token=None):
+        seen.append(take_own_action(ctx.bot_data, "resolve", ticket_id))
+
+    ctx.bot_data["seerr"].resolve_issue = resolve
+    upd = make_update(callback_data="x", user_id=REPORTER_TG)
+    await close_as_reporter(upd, ctx, 42, "tok")
+    assert seen == [REPORTER_TG]
+
+
+async def test_the_resumed_close_and_comment_mark_before_their_calls():
+    from bot.resolve_flow import _resume_resolve_close, _resume_resolve_comment
+    ctx = make_ctx(admin_id=ADMIN, link=make_link(telegram_id=REPORTER_TG))
+    seen = []
+
+    async def resolve(ticket_id, as_plex_token=None):
+        seen.append(take_own_action(ctx.bot_data, "resolve", ticket_id))
+
+    async def comment(ticket_id, text, as_plex_token=None):
+        seen.append(take_own_action(ctx.bot_data, "comment", ticket_id,
+                                    text=text))
+
+    ctx.bot_data["seerr"].resolve_issue = resolve
+    ctx.bot_data["seerr"].add_issue_comment = comment
+    upd = make_update(text="x", user_id=REPORTER_TG)
+    await _resume_resolve_close(upd, ctx, {"ticket_id": 42})
+    await _resume_resolve_comment(upd, ctx, {"ticket_id": 42, "comment": "c"})
+    assert seen == [REPORTER_TG, REPORTER_TG]
+
+
+async def test_a_failed_close_takes_its_mark_back_so_a_later_close_still_dms():
+    ctx = make_ctx(admin_id=ADMIN, link=make_link(telegram_id=REPORTER_TG))
+    ctx.bot_data["seerr"].resolve_issue = AsyncMock(side_effect=RuntimeError("x"))
+    from bot.resolve_flow import _resume_resolve_close
+    await _resume_resolve_close(make_update(text="x", user_id=REPORTER_TG),
+                                ctx, {"ticket_id": 42})
+    assert take_own_action(ctx.bot_data, "resolve", 42) is None
+
+
+async def test_a_failed_comment_takes_its_mark_back():
+    from bot.resolve_flow import _resume_resolve_comment
+    ctx = make_ctx(admin_id=ADMIN, link=make_link(telegram_id=REPORTER_TG))
+    ctx.bot_data["seerr"].add_issue_comment = AsyncMock(
+        side_effect=RuntimeError("x"))
+    await _resume_resolve_comment(make_update(text="x", user_id=REPORTER_TG),
+                                  ctx, {"ticket_id": 42, "comment": "c"})
+    assert take_own_action(ctx.bot_data, "comment", 42, text="c") is None
+
+
+async def test_a_failed_admin_close_in_tickets_takes_its_mark_back():
+    ctx = make_ctx(admin_id=ADMIN)
+    ctx.bot_data["seerr"].resolve_issue = AsyncMock(side_effect=RuntimeError("x"))
+    await tk_close_direct(make_update(callback_data="tkcd:42", user_id=ADMIN),
+                          ctx)
+    assert take_own_action(ctx.bot_data, "resolve", 42) is None
