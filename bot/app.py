@@ -911,6 +911,19 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     return app
 
 
+async def _restart_link_line(store, admin_id) -> str:
+    """The restart DM's Link hint: nothing for a linked Admin."""
+    try:
+        link = await store.get(admin_id)
+    except Exception:
+        logger.exception("couldn't read the Admin's Link for the restart DM")
+        link = None
+    if link is not None and getattr(link, "plex_token", None):
+        return ""
+    return ("\nTickets, Invite and Shares need your Link. "
+            "Run /link to link Plex.")
+
+
 async def _prune_autofix_history_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     store: UserStore = ctx.application.bot_data["store"]
     try:
@@ -937,7 +950,8 @@ _BOT_COMMANDS = [
 ]
 _ADMIN_BOT_COMMANDS = [
     ("admin", "invite, Shares, status, Broadcast, Digests, settings"),
-] + _BOT_COMMANDS
+] + [(c, "report a problem or see every open ticket") if c == "tickets"
+     else (c, d) for c, d in _BOT_COMMANDS]
 
 
 async def _register_commands(app: Application) -> None:
@@ -1116,8 +1130,8 @@ async def _post_init(app: Application) -> None:
     msg = (
         f"👋 Bot is online (v{html.escape(USHER_VERSION)}).\n\n"
         f"{format_status(summary)}\n\n"
-        f"Admin UI: {html.escape(admin_url)}\n"
-        "Run /link to authorize with Plex (per-user ticket attribution)."
+        f"Admin UI: {html.escape(admin_url)}"
+        f"{await _restart_link_line(store, admin_id)}"
     )
     try:
         await app.bot.send_message(chat_id=admin_id, text=msg, parse_mode="HTML")

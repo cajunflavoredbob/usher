@@ -256,13 +256,15 @@ async def _auto_close(app, store: UserStore, row: TicketFollowup,
             row.ticket_id, FOLLOWUP_AUTO_CLOSED)
         return
     await store.mark_ticket_followup_closed(row.ticket_id)
+    again = ("If it's still not working, open a new ticket from /tickets."
+             if row.user_id == app.bot_data.get("admin_id")
+             else "If it's still not working, report it again with /issue.")
     try:
         await app.bot.send_message(
             chat_id=row.user_id, parse_mode="HTML",
             text=truncate_message(
                 f"🔒 I closed ticket #{row.ticket_id} ({_title(row)}) "
-                f"because I didn't hear back after {days} days.\n"
-                "If it's still not working, report it again with /issue."))
+                f"because I didn't hear back after {days} days.\n{again}"))
     except Exception:
         logger.exception("ticket #%d: auto-close notice failed (not retried)",
                          row.ticket_id)

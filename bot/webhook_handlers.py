@@ -31,6 +31,7 @@ from bot.shared import (
     new_ticket_dm_kb,
     record_btn,
     reporter_close_button,
+    take_own_action,
     truncate_message,
     watch_now_button,
 )
@@ -164,6 +165,9 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
     # for it, so it is not announced as well.
     if reminder_marks.use_up_live_mark(app.bot_data, ticket_id, comment_text):
         return
+    # Who just posted this text through the bot, if anyone: no DM to them.
+    own_actor = take_own_action(app.bot_data, "comment", ticket_id,
+                                text=comment_text)
 
     issue = await _fetch_issue(app, ticket_id)
     reporter_sid = issue_party_ids(issue)[0] if issue is not None else None
@@ -281,11 +285,13 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
             )
         else:
             reporter_tid = link.telegram_id
-            await _notify(link.telegram_id, "reporter")
+            if own_actor != link.telegram_id:
+                await _notify(link.telegram_id, "reporter")
 
     # Notify the admin unless they wrote the comment or are the reporter
     # (already notified just above).
-    if admin_id and not commenter_is_admin and admin_id != reporter_tid:
+    if (admin_id and not commenter_is_admin and admin_id != reporter_tid
+            and own_actor != admin_id):
         await _notify(admin_id, "admin")
 
 
@@ -301,6 +307,8 @@ async def handle_seerr_resolved(app: Application, payload: dict) -> None:
         if app.bot_data["settings_store"].settings.tg_notify_issues:
             logger.warning("Webhook resolved: missing/invalid ticket_id; dropping")
         return
+    # Who just closed it through the bot, if anyone: no DM to them.
+    own_actor = take_own_action(app.bot_data, "resolve", ticket_id)
     # Whatever the DM setting, a closed Ticket gets no follow-up. A Ticket
     # the follow-up job closed for want of a reply already told the Reporter.
     auto_closed = False
@@ -344,7 +352,8 @@ async def handle_seerr_resolved(app: Application, payload: dict) -> None:
     admin_id = app.bot_data.get("admin_id")
 
     # DM the reporter (if they're linked)
-    if link is not None and not auto_closed:
+    if (link is not None and not auto_closed
+            and own_actor != link.telegram_id):
         reporter_lines = [f"✅ Your ticket #{ticket_id} was resolved."]
         if safe_title:
             reporter_lines.append(safe_title)
@@ -366,7 +375,8 @@ async def handle_seerr_resolved(app: Application, payload: dict) -> None:
             )
 
     # Also DM the admin (unless admin IS the reporter)
-    if admin_id and (link is None or link.telegram_id != admin_id):
+    if (admin_id and (link is None or link.telegram_id != admin_id)
+            and own_actor != admin_id):
         admin_lines = [f"✅ Ticket #{ticket_id} resolved"]
         if safe_title:
             admin_lines.append(safe_title)

@@ -235,7 +235,7 @@ async def plex_state(ctx) -> tuple[Optional[bool], str]:
     link = await bd["store"].get(bd["admin_id"])
     token = getattr(link, "plex_token", None) if link else None
     if plex is None or not token:
-        return None, "skipped, the Admin has no Plex token (link Plex with /link)"
+        return None, "skipped, you have no Plex token (link Plex with /link)"
     answers: list[bool] = []
     errors: list[str] = []
     try:
@@ -244,7 +244,7 @@ async def plex_state(ctx) -> tuple[Optional[bool], str]:
             answers.append(seen)
     except LookupError:
         errors.append("the linked Plex account owns no server "
-                      "(check which Plex account the Admin linked with /link)")
+                      "(check which Plex account you linked with /link)")
     except Exception as exc:
         logger.warning("Plex presence check failed: %s", exc)
         errors.append(user_friendly_message(exc, admin=True))
