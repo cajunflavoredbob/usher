@@ -426,7 +426,7 @@ def _build_clients_from_settings(app: Application) -> None:
         "yes" if sabnzbd else "no",
         "yes" if tautulli else "no",
         "yes" if plex_server else "no",
-        len(allowlist),
+        len(app.bot_data["allowlist"]),
     )
     # The Subtitle fetch job runs only while Bazarr is set up (the switch
     # gates only its fetch pass); a settings change adds or removes it here.

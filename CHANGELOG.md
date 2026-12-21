@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### For users
 
-- When the Admin turns Auto-fix on or off for you in the bot, the "Try to auto-fix?" offer and /help follow it straight away.
+- When the Admin turns Auto-fix on or off for you in the bot, the "Try to auto-fix?" offer and /help change straight away.
 
 ## [0.31.0] - 2026-12-20
 
