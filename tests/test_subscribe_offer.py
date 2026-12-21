@@ -3,8 +3,8 @@ episodes: when it shows, when it does not, and what the tap does."""
 from __future__ import annotations
 
 from bot.follows import follow_add
-from bot.request_flow import (_resume_submit_request, remaining_seasons_send,
-                              request_submit)
+from bot.request_flow import (_resume_submit_request, _submit_request,
+                              remaining_seasons_send, request_submit)
 from seerr import (REQUEST_STATUS_APPROVED, REQUEST_STATUS_PENDING,
                    CreatedRequest)
 
@@ -55,6 +55,17 @@ async def test_the_offer_keeps_the_way_back_to_the_hub():
     edit = await _submit(_ctx(SHOW_MEDIA))
     assert any(c and c.startswith("hubo:") for c in _cbs(edit["reply_markup"]))
     assert len(_cbs(edit["reply_markup"])) == 2
+
+
+async def test_a_title_page_request_offers_subscribe_and_keeps_the_way_back():
+    ctx = _ctx(SHOW_MEDIA)
+    upd = make_update(callback_data="rqgo:1", user_id=USER_ID)
+    await _submit_request(upd, ctx, confirm=None, reply=True)
+    sent = upd.callback_query.message.reply_calls[0]
+    cbs = _cbs(sent["reply_markup"])
+    assert cbs[0] == f"folad:{SHOW}"
+    assert any(c and c.startswith("hubo:") for c in cbs)
+    assert "Subscribe to hear about new episodes" in sent["text"]
 
 
 async def test_a_subscribed_requester_gets_no_offer():
