@@ -532,8 +532,10 @@ async def _arrival_times(store, tmdb_id: int, show: dict,
     if not followers:
         return {}, {}
     try:
-        return (await store.list_availability_pinged("tv", tmdb_id),
-                await store.list_new_content_times(show["ids"]))
+        told = await store.list_availability_pinged("tv", tmdb_id)
+        if not any(chat_id in told for chat_id in followers):
+            return {}, {}
+        return told, await store.list_new_content_times(show["ids"])
     except Exception:
         logger.warning("Arrival check failed (tmdb=%s)", tmdb_id,
                        exc_info=True)

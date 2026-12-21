@@ -558,6 +558,7 @@ class UserStore:
                     media_type TEXT NOT NULL,
                     tmdb_id INTEGER NOT NULL,
                     pinged_at TEXT NOT NULL DEFAULT (datetime('now')),
+                    by_episode INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (telegram_id, media_type, tmdb_id)
                 )
                 """
@@ -942,7 +943,7 @@ class UserStore:
     # schema; 0 = any pre-stamp database (CREATE TABLE IF NOT
     # EXISTS never reconciles an existing old-shape table, and a missing
     # column is a permanent poller kill).
-    SCHEMA_VERSION = 7
+    SCHEMA_VERSION = 8
 
     # Full expected column sets, table -> (column, ADD COLUMN ddl). ALTER
     # TABLE ADD COLUMN needs a default for NOT NULL adds, so nullable/
@@ -1033,6 +1034,12 @@ class UserStore:
             # 1 once the webhook handled the final failure (its messages go
             # out as the switches allow); a row made before this column reads as not told.
             ("told", "ALTER TABLE failed_retries ADD COLUMN told INTEGER NOT NULL DEFAULT 0"),
+        ],
+        "availability_pinged": [
+            # 1 when an episode DM made the row (consume_subscription), 0
+            # when a "Now available" DM did. A row made before this column
+            # is a "Now available" one.
+            ("by_episode", "ALTER TABLE availability_pinged ADD COLUMN by_episode INTEGER NOT NULL DEFAULT 0"),
         ],
         "broadcasts": [
             # A row made before this column is a typed Broadcast, so one that
@@ -1445,8 +1452,10 @@ class UserStore:
                     (media_type, tmdb_id, admin_id),
                 ).fetchall()
                 c.executemany(
-                    "INSERT OR IGNORE INTO availability_pinged "
-                    "(telegram_id, media_type, tmdb_id) VALUES (?, ?, ?)",
+                    "INSERT INTO availability_pinged "
+                    "(telegram_id, media_type, tmdb_id) VALUES (?, ?, ?) "
+                    "ON CONFLICT (telegram_id, media_type, tmdb_id) DO UPDATE "
+                    "SET pinged_at = datetime('now'), by_episode = 0",
                     [(r[0], media_type, tmdb_id) for r in rows],
                 )
                 c.executemany(
@@ -1460,9 +1469,10 @@ class UserStore:
 
     async def consume_subscription(self, telegram_id: int, media_type: str,
                                    tmdb_id: int) -> bool:
-        """pop_subscribers for one person: delete their availability row for
-        the title and record availability_pinged, in one transaction. False
-        when they had no row (nothing is recorded then)."""
+        """Like pop_subscribers for one person, without its Link check: delete
+        their availability row for the title and record availability_pinged
+        (marked as made by an episode DM), in one transaction. False when they
+        had no row (nothing is recorded then)."""
 
         def _do() -> bool:
             with self._conn() as c:
@@ -1474,7 +1484,8 @@ class UserStore:
                     return False
                 c.execute(
                     "INSERT OR IGNORE INTO availability_pinged "
-                    "(telegram_id, media_type, tmdb_id) VALUES (?, ?, ?)",
+                    "(telegram_id, media_type, tmdb_id, by_episode) "
+                    "VALUES (?, ?, ?, 1)",
                     (telegram_id, media_type, tmdb_id))
                 return True
 
@@ -1483,13 +1494,14 @@ class UserStore:
     async def list_availability_pinged(self, media_type: str,
                                        tmdb_id: int) -> dict[int, str]:
         """{telegram_id: pinged_at} of the people whose 'Now available' DM for
-        the title went out (UTC 'YYYY-MM-DD HH:MM:SS')."""
+        the title went out (UTC 'YYYY-MM-DD HH:MM:SS'); a row an episode DM
+        consumed is not one."""
 
         def _do() -> dict[int, str]:
             with self._conn() as c:
                 return {r[0]: r[1] for r in c.execute(
                     "SELECT telegram_id, pinged_at FROM availability_pinged "
-                    "WHERE media_type = ? AND tmdb_id = ?",
+                    "WHERE media_type = ? AND tmdb_id = ? AND by_episode = 0",
                     (media_type, tmdb_id)).fetchall()}
 
         return await self._run(_do)

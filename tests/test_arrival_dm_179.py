@@ -211,3 +211,65 @@ async def test_the_window_is_one_hour_after_the_dm(fresh_store):
     await send_follow_pings(app)
     [(_, text)] = _sent(app)
     assert "S01E02" in text and "S01E01" not in text
+
+
+async def test_a_row_consumed_by_an_episode_dm_is_not_a_now_available(
+        fresh_store):
+    # A season pack split over two polls: poll one DMs E01 and consumes the
+    # row, poll two records E02 inside the hour. That consume is not a "Now
+    # available" DM, so E02 still gets its DM.
+    await _subscribe(fresh_store, 42)
+    await _episode(fresh_store, 1, 1, 1, EARLY)
+    app = _app(fresh_store)
+    await send_follow_pings(app)
+    await _episode(fresh_store, 2, 1, 2, "2026-12-01 10:10:00")
+    with fresh_store._conn() as c:
+        c.execute("UPDATE availability_pinged SET pinged_at = ?", (T0,))
+    await send_follow_pings(app)
+    assert [t for _, t in _sent(app)][-1].count("S01E02") == 1
+    assert len(_sent(app)) == 2
+
+
+async def test_only_now_available_rows_are_listed_for_the_window(fresh_store):
+    await _subscribe(fresh_store, 42)
+    await _subscribe(fresh_store, 43)
+    await fresh_store.consume_subscription(42, "tv", SHOW)
+    await fresh_store.pop_subscribers("tv", SHOW, ADMIN_ID)
+    assert set(await fresh_store.list_availability_pinged("tv", SHOW)) == {43}
+
+
+async def test_a_new_now_available_after_resubscribing_resets_the_time(
+        fresh_store):
+    await _subscribe(fresh_store, 42)
+    await _told(fresh_store, 42, "2026-01-01 00:00:00")
+    await fresh_store.add_subscription(42, "tv", SHOW, "Show")
+    await fresh_store.pop_subscribers("tv", SHOW, ADMIN_ID)
+    pinged = (await fresh_store.list_availability_pinged("tv", SHOW))[42]
+    assert pinged > "2026-12-01"
+
+
+async def test_the_added_times_are_not_read_without_a_now_available_row(
+        fresh_store, monkeypatch):
+    await _subscribe(fresh_store, 42)
+    await _episode(fresh_store, 1, 1, 1, EARLY)
+    app = _app(fresh_store)
+    read = AsyncMock(return_value={})
+    monkeypatch.setattr(fresh_store, "list_new_content_times", read)
+    await send_follow_pings(app)
+    read.assert_not_awaited()
+    assert [chat for chat, _ in _sent(app)] == [42]
+
+
+async def test_an_old_database_gets_the_by_episode_column(
+        tmp_db_path, fresh_token_crypto):
+    import sqlite3
+    from store import UserStore
+    UserStore(tmp_db_path, crypto=fresh_token_crypto)
+    with sqlite3.connect(tmp_db_path) as c:
+        c.execute("ALTER TABLE availability_pinged DROP COLUMN by_episode")
+        c.execute("PRAGMA user_version = 7")
+    UserStore(tmp_db_path, crypto=fresh_token_crypto)
+    with sqlite3.connect(tmp_db_path) as c:
+        cols = {r[1] for r in c.execute(
+            "PRAGMA table_info(availability_pinged)")}
+    assert "by_episode" in cols
