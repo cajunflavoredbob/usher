@@ -3108,14 +3108,17 @@ class UserStore:
         await self._run(_do)
 
     async def set_stuck_owner(self, app: str, download_id: str, fix_id: int,
-                              card_id: int) -> None:
+                              card_id: int, *, label: Optional[str] = None,
+                              who: Optional[str] = None) -> None:
         """Hand a row to another watch (a Fix row id or a card id; the other
-        is 0) when its owner's watch ended but another still flags it."""
+        is 0) when its owner's watch ended but another still flags it. The
+        new holder's label and who replace the old ones when given."""
         def _do():
             with self._conn() as c:
-                c.execute("UPDATE stuck_downloads SET fix_id = ?, card_id = ? "
+                c.execute("UPDATE stuck_downloads SET fix_id = ?, card_id = ?, "
+                          "label = COALESCE(?, label), who = COALESCE(?, who) "
                           "WHERE app = ? AND download_id = ?",
-                          (fix_id, card_id, app, download_id))
+                          (fix_id, card_id, label, who, app, download_id))
         await self._run(_do)
 
     async def mark_stuck_cleared(self, app: str, download_id: str) -> None:

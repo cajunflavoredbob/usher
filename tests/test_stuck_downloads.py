@@ -376,7 +376,7 @@ async def test_ended_fix_stops_the_watch_with_a_note(fresh_store):
     await check_stuck(ctx, NOW)
     await fresh_store.mark_autofix_status(fid, "timeout")
     await check_stuck(ctx, NOW + 5 * MIN)
-    assert "(no longer watched, its Fix ended)" in _sent(ctx)[1].kwargs["text"]
+    assert "(its Fix ended). It may still be stuck." in _sent(ctx)[1].kwargs["text"]
     assert await fresh_store.list_stuck_downloads() == []
 
 
@@ -907,7 +907,7 @@ async def test_a_card_that_ends_stops_the_watch_with_a_note(fresh_store):
     await fresh_store.delete_progress_card(cid)     # finished or timed out
     await check_stuck(ctx, NOW + 5 * MIN)
     (call,) = _sent(ctx)
-    assert "(no longer watched, its Request ended)" in call.kwargs["text"]
+    assert "(its Request ended). It may still be stuck." in call.kwargs["text"]
     assert await fresh_store.list_stuck_downloads() == []
 
 
@@ -1271,7 +1271,7 @@ async def test_a_row_moves_to_the_live_card_when_its_owner_card_ends(
     ctx.bot_data["sonarr"].get_queue_records.return_value = []
     await check_stuck(ctx, NOW + 10 * MIN)
     (call,) = _sent(ctx)
-    assert "Cleared" in call.kwargs["text"] and "no longer watched" not in call.kwargs["text"]
+    assert "Cleared" in call.kwargs["text"] and "No longer watched" not in call.kwargs["text"]
 
 
 # --- Remove, block and search again ------------------------------------------

@@ -255,13 +255,15 @@ def stuck_text(app: str, label: str, who: str, release: str,
 
 def cleared_text(row, ended: bool) -> str:
     """The cleared DM. An ended row's watch (a Fix, or a Request's Progress
-    card) is gone, so the wording names which."""
+    card) is gone, so nothing says the download cleared: the wording names
+    which watch ended and that it may still be stuck."""
     what = f"<b>{html.escape(clip(row.label))}</b>"
     if row.release:
         what += f" ({html.escape(clip(row.release))})"
     if ended:
-        return (f"✅ Cleared: stuck download {what} "
-                f"(no longer watched, its {'Request' if row.card_id else 'Fix'} ended)")
+        return (f"⚠️ No longer watched: stuck download {what} "
+                f"(its {'Request' if row.card_id else 'Fix'} ended). "
+                "It may still be stuck.")
     return f"✅ Cleared: stuck download {what}"
 
 
@@ -465,8 +467,11 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
                 heir = flagged[key]["watch"]
                 fix_id = heir.id if heir.kind == "fix" else 0
                 card_id = heir.id if heir.kind == "request" else 0
-                await store.set_stuck_owner(key[0], key[1], fix_id, card_id)
+                who = await _who(ctx, heir.user_id)
+                await store.set_stuck_owner(key[0], key[1], fix_id, card_id,
+                                            label=heir.label, who=who)
                 row.fix_id, row.card_id = fix_id, card_id
+                row.label, row.who = heir.label, who
             continue
         scope = (row.app, row.arr_item_id)
         if scope in failed:
@@ -934,6 +939,13 @@ async def _do_remove(tap: _Tap) -> None:
                     "gone from the queue", exc, tap.app, tap.download_id)
     logger.info("Admin removed and blocklisted stuck download %s %s",
                 tap.app, tap.download_id)
+    # The DM says it is removed: forget the row so the next check sends no
+    # "Cleared" about the Admin's own tap.
+    try:
+        await tap.ctx.bot_data["store"].delete_stuck_download(
+            tap.app, tap.download_id)
+    except Exception:
+        logger.exception("Couldn't forget the removed Stuck download")
     await tap.edit("🗑 Removed it, blocked that release and started a search "
                    "for another.", tap.done)
 

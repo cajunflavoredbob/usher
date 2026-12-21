@@ -35,8 +35,12 @@ from bot.tickets import require_admin
 logger = logging.getLogger("usher")
 
 OPEN_IN_SEERR_LABEL = "Open on the web"
-# Start of every failure line; _base_text strips one before adding the next.
+# Start of every failure line; _base_text strips it before adding the next note.
 _FAILURE_MARK = "⚠️ Couldn't "
+# Starts of the other notes a Stuck download DM keeps its buttons under.
+_BUSY_MARK = "⏳ A fix for "
+_CHANGED_MARK = "ℹ️ The files changed"
+_NOTE_MARKS = (_FAILURE_MARK, _BUSY_MARK, _CHANGED_MARK)
 
 # prefix -> (status the Request must have, Seerr client method, outcome line,
 #            verb for the failure line)
@@ -111,17 +115,19 @@ def _link_only(markup) -> Optional[InlineKeyboardMarkup]:
 
 
 def _base_text(message) -> str:
-    """The DM's text, as HTML, without an earlier failure line this module
-    added. Only a failure keeps the action buttons, so a failure line is the
-    only note a later tap can find; it is the last paragraph and starts with
-    _FAILURE_MARK. The rest is kept as sent, blank lines included."""
+    """The DM's text, as HTML, without earlier notes a tap added. Only a
+    failure, a busy or a changed-files note keeps the action buttons, so
+    those are the notes a later tap can find; each is a last paragraph that
+    starts with one of _NOTE_MARKS. The rest is kept as sent, blank lines
+    included."""
     text = getattr(message, "text_html", None)
     if not text:
         text = html.escape(getattr(message, "text", "") or "")
-    head, sep, last = text.rpartition("\n\n")
-    if sep and last.startswith(_FAILURE_MARK):
-        return head
-    return text
+    while True:
+        head, sep, last = text.rpartition("\n\n")
+        if not (sep and last.startswith(_NOTE_MARKS)):
+            return text
+        text = head
 
 
 async def _edit_dm(q, text: str, markup) -> None:
