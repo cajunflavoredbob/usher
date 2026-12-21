@@ -160,6 +160,7 @@ from bot.access_asks import (access_ask_cancel, access_ask_ignore,
                             access_ask_send, access_ask_start)
 from bot.help import build_help
 from bot.hub import end_markup, hub_open_callback
+from bot.settings_save import refresh_autofix
 from bot.link_flow import (_link_conversation, account_unlink, cmd_account,
                            cmd_link_didnt_work, cmd_unlink)
 from bot.mystats_cmd import cmd_mystats, mystats_button
@@ -321,7 +322,6 @@ def _build_clients_from_settings(app: Application) -> None:
     """
     settings_store: SettingsStore = app.bot_data["settings_store"]
     s = settings_store.settings
-    admin_id: int = app.bot_data["admin_id"]
 
     # Capture references to the OLD clients BEFORE swapping. If we scheduled
     # a close-task that read bot_data lazily, it would see the NEW clients by
@@ -366,10 +366,6 @@ def _build_clients_from_settings(app: Application) -> None:
             s.plex_server_url, s.plex_server_token),
         s.plex_server_url, s.plex_server_token)
 
-    allowlist = set(s.allowed_autofix_telegram_ids)
-    if not allowlist:
-        allowlist = {admin_id}
-
     app.bot_data["seerr"] = seerr
     app.bot_data["radarr"] = radarr
     app.bot_data["sonarr"] = sonarr
@@ -377,8 +373,7 @@ def _build_clients_from_settings(app: Application) -> None:
     app.bot_data["sabnzbd"] = sabnzbd
     app.bot_data["tautulli"] = tautulli
     app.bot_data["plex_server"] = plex_server
-    app.bot_data["allowlist"] = allowlist
-    app.bot_data["autofix_allow_all"] = s.autofix_allow_all
+    refresh_autofix(app.bot_data)
 
     if old_clients:
         async def _close_old() -> None:

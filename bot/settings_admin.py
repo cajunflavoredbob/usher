@@ -430,7 +430,8 @@ async def settings_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             await q.answer(refusal, show_alert=True)
             return
     if value is not None:
-        if not await save_setting(q, store, field.key, value, "Settings card"):
+        if not await save_setting(q, store, field.key, value, "Settings card",
+                                  ctx.bot_data):
             return
     try:
         await q.answer()

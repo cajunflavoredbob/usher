@@ -42,6 +42,7 @@ from bot.callback_prefixes import (
     LINK_PLATFORM,
     RELINK,
 )
+from bot.settings_save import refresh_autofix
 from bot.hub import (
     HubView,
     end_flow,
@@ -307,6 +308,8 @@ async def _add_to_autofix_list(ctx: ContextTypes.DEFAULT_TYPE,
     if (not saved and cfg.allowed_autofix_telegram_ids is mine
             and mine == [*before, tg_id]):
         cfg.allowed_autofix_telegram_ids = before
+    if saved:
+        refresh_autofix(ctx.bot_data)
 
 
 async def _finalize_link(update: Update, ctx: ContextTypes.DEFAULT_TYPE,

@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Auto-fix changes made in the bot take effect at once** (#183): a tick or untick on the Auto-fix list or Allow all users in Settings, Auto-fix, the Auto-fix button on a Share card, and "Add new Linked users to the Auto-fix list" at Link time now refresh the same values the admin panel's save refreshes (`bot_data["allowlist"]` and `bot_data["autofix_allow_all"]`), through one `refresh_autofix` helper that startup and the panel reload use too. Before, the offer, the run-time re-check and /help followed the old list until a restart or a panel save.
+
+### For users
+
+- When the Admin turns Auto-fix on or off for you in the bot, the "Try to auto-fix?" offer and /help follow it straight away.
+
 ## [0.31.0] - 2026-12-20
 
 ### Added

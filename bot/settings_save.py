@@ -16,11 +16,23 @@ SAVE_FAILED = "Couldn't save that. Try again."
 logger = logging.getLogger("usher")
 
 
-async def save_setting(q, store, key: str, value, card: str) -> bool:
-    """Set `key` to `value` and save. Returns True when saved. When not, the
-    value is put back and the Admin gets a toast on `q`; the put-back happens
-    only while the value is still the one this tap set, so a tap that changed
-    it meanwhile keeps its change."""
+def refresh_autofix(bot_data: dict) -> None:
+    """Copy the live Auto-fix list and Allow all users into the values the
+    offer, the run-time re-check and /help read. An empty list means the
+    Admin alone."""
+    s = bot_data["settings_store"].settings
+    bot_data["allowlist"] = (set(s.allowed_autofix_telegram_ids)
+                             or {bot_data["admin_id"]})
+    bot_data["autofix_allow_all"] = s.autofix_allow_all
+
+
+async def save_setting(q, store, key: str, value, card: str,
+                       bot_data: dict | None = None) -> bool:
+    """Set `key` to `value` and save. Returns True when saved, and then
+    refreshes the Auto-fix values in `bot_data` when it is given. When not
+    saved, the value is put back and the Admin gets a toast on `q`; the
+    put-back happens only while the value is still the one this tap set, so a
+    tap that changed it meanwhile keeps its change."""
     cfg = store.settings
     old = getattr(cfg, key)
     setattr(cfg, key, value)
@@ -30,6 +42,8 @@ async def save_setting(q, store, key: str, value, card: str) -> bool:
         logger.exception("%s: saving the settings failed", card)
         saved = None
     if saved:
+        if bot_data is not None:
+            refresh_autofix(bot_data)
         return True
     if getattr(cfg, key) == value:
         setattr(cfg, key, old)

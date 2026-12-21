@@ -1125,7 +1125,8 @@ async def share_autofix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             verb, link.telegram_id)
         # The failed-save alert is this tap's one answer.
         if ids is not None and not await save_setting(
-                q, settings_store, AUTOFIX_LIST.key, ids, "Share card"):
+                q, settings_store, AUTOFIX_LIST.key, ids, "Share card",
+                ctx.bot_data):
             return
     await _answer_quietly(q)
     await _edit_recorded(update, ctx, *await _share_view_for(ctx, share))
