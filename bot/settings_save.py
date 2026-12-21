@@ -18,8 +18,9 @@ logger = logging.getLogger("usher")
 
 def refresh_autofix(bot_data: dict) -> None:
     """Copy the live Auto-fix list and Allow all users into the values the
-    offer, the run-time re-check and /help read. An empty list means the
-    Admin alone."""
+    offer, the run-time re-check and /help read. An empty list
+    leaves the Admin's ID in `bot_data["allowlist"]`, which has no effect
+    because the Admin has no Auto-fix."""
     s = bot_data["settings_store"].settings
     bot_data["allowlist"] = (set(s.allowed_autofix_telegram_ids)
                              or {bot_data["admin_id"]})
