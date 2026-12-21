@@ -210,9 +210,9 @@ def _title(row: TicketFollowup) -> str:
 async def _ask_reporter(app, store: UserStore, row: TicketFollowup,
                         now: datetime) -> None:
     """The question goes to the Reporter's private chat, never the chat the
-    Ticket was filed in. It is claimed before the send. A send that
-    definitely did not go out (a flood wait, a dropped connection) gives the
-    claim back, so the next run asks again. A refused send (the Reporter
+    Ticket was filed in. It is claimed before the send. A flood wait
+    or a network error other than a timeout gives the claim back, so the next
+    run asks again. A refused send (the Reporter
     blocked the bot) is not retried and ends the follow-up for the Ticket, so
     it is never auto-closed for silence. A timed-out or unknown failure may
     or may not have arrived: it is not sent again, and the follow-up ends
@@ -247,7 +247,7 @@ async def _ask_reporter(app, store: UserStore, row: TicketFollowup,
         return
     except Exception:
         logger.exception("ticket #%d follow-up question failed (not retried); "
-                         "not auto-closed)", row.ticket_id)
+                         "not auto-closed", row.ticket_id)
         await mark_followup(app.bot_data, row.ticket_id)
         return
     record_btn(app, row.user_id, sent)

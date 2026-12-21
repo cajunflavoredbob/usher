@@ -341,8 +341,8 @@ async def _blocklist_on_repeat(ctx, store: UserStore, fix,
     """With the "Auto-fix blocklists on a repeat" switch on, run Mark Failed
     once for a Reporter's repeat: the same workflow and per-title
     serialization as an Admin's Mark Failed, enqueued as a new Fix row marked
-    so its own repeat never comes back here. The Admin is DMed what was
-    blocklisted. Returns what Mark Failed did (`searching` is True when a new
+    so its own repeat never comes back here. The Admin is DMed what Mark
+    Failed did. Returns what Mark Failed did (`searching` is True when a new
     download is tracked, and the Reporter is told). Never raises: the
     completion DM must go out whatever happens here, and once Mark Failed ran
     the Admin is DMed even when a later step fails."""

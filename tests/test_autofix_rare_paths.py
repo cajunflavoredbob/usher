@@ -208,7 +208,7 @@ def _row():
 
 @pytest.mark.parametrize("exc", [telegram.error.NetworkError("down"),
                                  telegram.error.RetryAfter(5)])
-async def test_definite_send_failure_gives_the_claim_back(exc):
+async def test_flood_wait_or_network_error_gives_the_claim_back(exc):
     app, store = _followup_app(exc)
     await _ask_reporter(app, store, _row(), datetime.now(timezone.utc))
     store.release_ticket_followup_step.assert_awaited_once_with(7, FOLLOWUP_ASKED)
