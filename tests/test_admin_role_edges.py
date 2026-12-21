@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from bot import app as app_mod
+from http_util import NotFoundAPIError
 from bot.admin_hub import ADMIN_HUB
 from bot.callback_prefixes import ADMIN_SETTINGS
 from bot.hub import hub_open_callback
@@ -25,6 +26,7 @@ ADMIN = 999
 USER = 42
 OWN_SEERR = 3
 OTHER_SEERR = 7
+KEY_SEERR = 5
 LIST = "allowed_autofix_telegram_ids"
 PICKER = f"{ADMIN_SETTINGS}:autofix:{LIST}"
 
@@ -77,18 +79,118 @@ async def test_the_admin_list_marks_another_users_pending_request_as_a_decline_a
     assert buttons["rqlc:13"].startswith("❌")
 
 
-async def test_the_admin_declining_another_users_pending_request_declines_it_and_says_they_are_told():
+async def test_the_admin_declining_another_users_pending_request_declines_it_and_paints_their_card_declined():
     ctx = _admin_ctx(_pending(12, OTHER_SEERR))
     seerr = ctx.bot_data["seerr"]
     upd = make_update(callback_data="rqlc:12", user_id=ADMIN)
     await rq_list_cancel(upd, ctx)
     seerr.decline_request.assert_awaited_once_with(12)
     seerr.delete_request.assert_not_awaited()
+    assert "🚫 Request #12 declined." in upd.callback_query.edits[-1]["text"]
+    assert "told" not in upd.callback_query.edits[-1]["text"]
+
+
+def _card(card_id, user_id):
+    return {"seasons": None, "id": card_id, "chat_id": user_id,
+            "message_id": 700 + card_id, "user_id": user_id,
+            "media_type": "movie", "tmdb_id": 550, "label": "Fight Club",
+            "is4k": 0, "status": "waiting", "arr_id": None,
+            "last_progress": None, "bumped": 0,
+            "timeout_at": "2099-01-01 00:00:00"}
+
+
+async def test_a_decline_paints_the_requesters_card_with_the_decline_events_line():
+    ctx = _admin_ctx(_pending(12, OTHER_SEERR))
+    store = ctx.bot_data["store"]
+    store.find_by_seerr_id.return_value = make_link(telegram_id=USER)
+    store.find_progress_cards.return_value = [_card(1, USER)]
+    await rq_list_cancel(make_update(callback_data="rqlc:12", user_id=ADMIN),
+                         ctx)
+    store.delete_progress_card.assert_awaited_once_with(1)
+    kwargs = ctx.bot.edit_message_text.await_args.kwargs
+    assert kwargs["message_id"] == 701
+    assert "Declined by the admin" in kwargs["text"]
+    assert "cancelled" not in kwargs["text"]
+
+
+async def test_a_decline_of_a_request_gone_meanwhile_says_it_is_no_longer_there():
+    ctx = _admin_ctx(_pending(12, OTHER_SEERR))
+    seerr = ctx.bot_data["seerr"]
+    seerr.decline_request.side_effect = NotFoundAPIError("gone")
+    upd = make_update(callback_data="rqlc:12", user_id=ADMIN)
+    await rq_list_cancel(upd, ctx)
     text = upd.callback_query.edits[-1]["text"]
-    assert "declined" in text and "told" in text
-    # Their card is left to Seerr's decline event, not painted as cancelled.
-    ctx.bot_data["store"].delete_progress_card.assert_not_awaited()
-    ctx.bot.edit_message_text.assert_not_awaited()
+    assert "no longer there" in text and "declined" not in text
+
+
+async def test_an_unlinked_admins_own_key_request_keeps_cancel_in_the_list_and_on_the_tap():
+    ctx = make_ctx(admin_id=ADMIN, link=None)
+    seerr = ctx.bot_data["seerr"]
+    seerr.get_admin_user_id.return_value = KEY_SEERR
+    seerr.decline_request = AsyncMock()
+    seerr.list_requests.return_value = (
+        [_pending(12, KEY_SEERR), _pending(13, OTHER_SEERR)], 2)
+    upd = make_update(text="/requests", user_id=ADMIN)
+    await cmd_requests(upd, ctx)
+    call = upd.effective_message.reply_calls[-1]
+    marks = {d: t[0] for t, d in
+             [(t, d) for t, d in _cbs(call["reply_markup"])]}
+    assert marks == {"rqlc:12": "❌", "rqlc:13": "🚫"}
+    seerr.get_request.side_effect = None
+    seerr.get_request.return_value = _pending(12, KEY_SEERR)
+    await rq_list_cancel(make_update(callback_data="rqlc:12", user_id=ADMIN),
+                         ctx)
+    seerr.delete_request.assert_awaited_once()
+    seerr.decline_request.assert_not_awaited()
+
+
+async def test_a_linked_admins_key_request_is_also_their_own():
+    ctx = _admin_ctx(_pending(12, KEY_SEERR))
+    seerr = ctx.bot_data["seerr"]
+    seerr.get_admin_user_id.return_value = KEY_SEERR
+    await rq_list_cancel(make_update(callback_data="rqlc:12", user_id=ADMIN),
+                         ctx)
+    seerr.delete_request.assert_awaited_once()
+    seerr.decline_request.assert_not_awaited()
+
+
+async def test_a_failed_read_of_the_key_user_is_not_an_error():
+    ctx = _admin_ctx(_pending(12, OTHER_SEERR))
+    seerr = ctx.bot_data["seerr"]
+    seerr.get_admin_user_id.side_effect = RuntimeError("down")
+    await rq_list_cancel(make_update(callback_data="rqlc:12", user_id=ADMIN),
+                         ctx)
+    seerr.decline_request.assert_awaited_once_with(12)
+
+
+async def test_a_request_with_no_known_requester_keeps_cancel_in_the_list_and_on_the_tap():
+    ctx = _admin_ctx(_pending(12, None))
+    seerr = ctx.bot_data["seerr"]
+    seerr.list_requests.return_value = ([_pending(12, None)], 1)
+    upd = make_update(text="/requests", user_id=ADMIN)
+    await cmd_requests(upd, ctx)
+    call = upd.effective_message.reply_calls[-1]
+    assert _cbs(call["reply_markup"]) == [("❌ #12", "rqlc:12")]
+    await rq_list_cancel(make_update(callback_data="rqlc:12", user_id=ADMIN),
+                         ctx)
+    seerr.delete_request.assert_awaited_once()
+    seerr.decline_request.assert_not_awaited()
+
+
+async def test_the_legend_names_only_the_marks_on_the_list():
+    ctx = _admin_ctx(_pending(12, OTHER_SEERR))
+    seerr = ctx.bot_data["seerr"]
+    seerr.list_requests.return_value = ([_pending(12, OTHER_SEERR)], 1)
+    upd = make_update(text="/requests", user_id=ADMIN)
+    await cmd_requests(upd, ctx)
+    text = upd.effective_message.reply_calls[-1]["text"]
+    assert "🚫 declines someone else's" in text and "❌" not in text
+    seerr.list_requests.return_value = (
+        [_pending(12, OTHER_SEERR), _pending(13, OWN_SEERR)], 2)
+    upd = make_update(text="/requests", user_id=ADMIN)
+    await cmd_requests(upd, ctx)
+    text = upd.effective_message.reply_calls[-1]["text"]
+    assert "❌ cancels" in text and "🚫 declines someone else's" in text
 
 
 async def test_a_failed_decline_says_so_and_does_not_delete():
@@ -157,7 +259,7 @@ async def test_the_page_count_leaves_the_admin_out_and_the_stored_admin_id_stays
     await settings_card(upd, ctx)
     label = next(t for t, d in _buttons(upd) if d.endswith(f"{LIST}:p0"))
     assert "(1)" in label
-    # Cleaning up not-Linked ids and a tap on the Friend keep the Admin id.
+    # A tap on the Friend keeps the Admin id.
     upd = make_update(callback_data=f"{PICKER}:r{USER}", user_id=ADMIN)
     await settings_card(upd, ctx)
     assert store.settings.allowed_autofix_telegram_ids == [ADMIN]
@@ -230,6 +332,35 @@ async def _settings_changed(monkeypatch, *, new_admin, delete):
     settings.admin_telegram_id = new_admin
     await seen["on_settings_changed"]()
     return exits
+
+
+async def test_the_restart_is_flagged_before_the_scope_delete_runs(monkeypatch):
+    flags = []
+    holder = {}
+
+    async def delete(**kwargs):
+        flags.append(holder["app"].bot_data.get("shutting_down"))
+
+    orig = app_mod._drop_admin_scope
+
+    async def spy(app, old):
+        holder["app"] = app
+        await orig(app, old)
+
+    monkeypatch.setattr(app_mod, "_drop_admin_scope", spy)
+    await _settings_changed(monkeypatch, new_admin=555, delete=delete)
+    assert flags == [True]
+
+
+async def test_a_slow_scope_delete_cannot_hold_the_restart(monkeypatch):
+    import asyncio
+
+    async def slow(**kwargs):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(app_mod, "_SCOPE_DELETE_TIMEOUT_S", 0.05)
+    exits = await _settings_changed(monkeypatch, new_admin=555, delete=slow)
+    assert exits == [2.0]
 
 
 async def test_changing_the_admin_id_deletes_the_old_admin_chats_command_scope(monkeypatch):

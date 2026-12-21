@@ -314,7 +314,7 @@ def _picker_tap(field: Field, raw: str, cfg, users: list,
     number = int(digits) if digits.isdigit() else 0
     ids = list_after_tap(current, linked, verb, number)
     if verb == "c":
-        # An Admin id already stored is left alone.
+        # The clear tap keeps an Admin id already stored.
         kept = [i for i in current if i in linked or i == admin_id]
         ids = kept if len(kept) < len(current) else None
     if verb in ("a", "r") and number in linked:

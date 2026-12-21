@@ -1942,12 +1942,17 @@ def _autofix_people_html(c: _Ctx) -> str:
                 f'<input type="checkbox" name="autofix_ids" value="{tg}"{box}> '
                 f'{_esc(text)}</label>')
 
+    # The Admin is always allowed: no row, neither as a Linked user nor as
+    # "no longer Linked". A stored Admin id is left as it is.
+    admin = s.admin_telegram_id
+    users = [u for u in people.users if u[0] != admin]
     rows = [row(tg, linked_user_label(seerr_id, name))
-            for tg, seerr_id, name in people.users]
+            for tg, seerr_id, name in users]
     linked = {tg for tg, _seerr, _name in people.users}
     rows += [row(tg, f"{tg} (no longer Linked)")
-             for tg in s.allowed_autofix_telegram_ids if tg not in linked]
-    if not people.users:
+             for tg in s.allowed_autofix_telegram_ids
+             if tg not in linked and tg != admin]
+    if not users:
         rows.insert(0, '<div class="note">No one has linked their Plex '
                        'account yet.</div>')
     return "".join(rows)
@@ -3411,8 +3416,9 @@ async def autofix_post(request: web.Request) -> web.Response:
     # is left as it was.
     people = await _people_for(request, "autofix")
     if not people.problem:
-        linked = {tg for tg, _seerr, _name in people.users}
-        shown = set(_posted_ints(form, "autofix_shown"))
+        linked = {tg for tg, _seerr, _name in people.users
+                  if tg != s.admin_telegram_id}
+        shown = set(_posted_ints(form, "autofix_shown")) - {s.admin_telegram_id}
         picked = _posted_ints(form, "autofix_ids")
         kept = [i for i in s.allowed_autofix_telegram_ids
                 if i not in shown or i in picked]

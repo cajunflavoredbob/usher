@@ -294,3 +294,26 @@ async def test_the_auto_fix_page_lede_matches_what_each_ticket_type_gets(client)
     assert "an Audio Ticket also blocklists the release it can identify" in body
     assert "a Subtitles Ticket for one episode or a movie gets a subtitle fix that leaves the video alone" in body
     assert "A Subtitles Ticket for one episode or a movie, without Bazarr, still gets the delete-and-search" in body
+
+
+async def test_the_page_leaves_the_admin_out_even_when_their_id_is_on_the_list(client):
+    client.store.settings.admin_telegram_id = 1000
+    client.store.settings.allowed_autofix_telegram_ids = [1000, 1002]
+    html = await _page(client)
+    assert _box(html, 1000) is None and "Ana" not in html
+    assert "1000 (no longer Linked)" not in html
+    assert _box(html, 1002) is not None
+
+
+async def test_a_save_keeps_a_stored_admin_id_and_never_adds_the_admin(client):
+    client.store.settings.admin_telegram_id = 1000
+    client.store.settings.allowed_autofix_telegram_ids = [1000]
+    await _post(client, {"autofix_shown": ("1001", "1002"),
+                         "autofix_ids": "1002"})
+    assert client.store.settings.allowed_autofix_telegram_ids == [1000, 1002]
+    client.store.settings.allowed_autofix_telegram_ids = []
+    await _post(client, {"autofix_shown": ("1000",), "autofix_ids": "1000"})
+    assert client.store.settings.allowed_autofix_telegram_ids == []
+    client.store.settings.allowed_autofix_telegram_ids = [1000]
+    await _post(client, {"autofix_shown": ("1000",)})  # forged untick
+    assert client.store.settings.allowed_autofix_telegram_ids == [1000]
