@@ -52,6 +52,7 @@ from bot.callback_prefixes import (
     TICKETS_LIST,
     TK_BACK,
     TK_BACK_DM,
+    TK_BACK_HUB,
     TK_BACK_LIST,
     TK_CLOSE_DIRECT,
     TK_CLOSE_WITH_COMMENT,
@@ -65,10 +66,12 @@ from bot.callback_prefixes import (
     TK_FIX_SUB_SYNC,
     TK_OPEN,
     TK_REPLY,
+    TK_REPLY_RETRY,
 )
 from const import TICKET_BUTTONS_PER_ROW, TICKET_REPLY_TIMEOUT_S
 from bot.hub import (back_button, came_from_hub, end_markup,
-                     keyboard_callbacks, send_hub, try_again_button)
+                     keyboard_callbacks, send_hub, ticket_end_markup,
+                     try_again_button)
 from bot.subtitle_fix import (CHOICE_NONE, CHOICE_SYNC, CHOICE_WRONG,
                               ADMIN_NOT_FOLLOWED_LINE, FIX_KIND_FOR_CHOICE,
                               PICKER_QUESTION, language_buttons,
@@ -273,17 +276,47 @@ def _opened_from_dm(message) -> bool:
                for cb in keyboard_callbacks(message))
 
 
-def _result_markup(from_list: bool,
+def _opened_from_hub(message) -> bool:
+    """True when `message` is the Admin's new-Ticket confirmation (it holds
+    the Tickets Hub's back button next to its Ticket buttons) or a sub-menu
+    or result of it (a `TK_BACK_HUB` button). A card from the list or a DM
+    is not."""
+    if _opened_from_list(message) or _opened_from_dm(message):
+        return False
+    return (came_from_hub(message, TICKETS_HUB)
+            or any(cb.startswith(f"{TK_BACK_HUB}:")
+                   for cb in keyboard_callbacks(message)))
+
+
+_BACK_PREFIX_FOR_ORIGIN: Final = {"dm": TK_BACK_DM, "hub": TK_BACK_HUB}
+
+
+def _card_origin(message) -> str:
+    """Where the Ticket card `message` was opened from: "list", "dm" (a
+    new-Ticket or comment DM, History included), "hub" (the Admin's new-Ticket
+    confirmation, Hub back row included), or "" (anywhere else)."""
+    if _opened_from_list(message):
+        return "list"
+    if _opened_from_dm(message):
+        return "dm"
+    return "hub" if _opened_from_hub(message) else ""
+
+
+def _result_markup(origin: str, ticket_id: Optional[int] = None,
                    retry: Optional[str] = None) -> Optional[InlineKeyboardMarkup]:
-    """Keyboard for a Reply or Close result: none unless the detail card
-    was opened from the list, else "⬅️ Tickets" back to the list, with Try
-    again (callback `retry`) before it when the step failed."""
-    if not from_list:
-        return None
-    row = [list_back_button()]
-    if retry is not None:
-        row.insert(0, try_again_button(retry))
-    return InlineKeyboardMarkup([row])
+    """Keyboard for a Reply or Close result: from the list "⬅️ Tickets" back
+    to the list; from a DM or the Hub confirmation "⬅️ Ticket" (the card
+    again, with the buttons it had); else none. Try again (callback `retry`)
+    goes before the back button when the step failed."""
+    if origin == "list":
+        row = [list_back_button()]
+        if retry is not None:
+            row.insert(0, try_again_button(retry))
+        return InlineKeyboardMarkup([row])
+    if origin in _BACK_PREFIX_FOR_ORIGIN and ticket_id is not None:
+        return ticket_end_markup(ticket_id, retry,
+                                 _BACK_PREFIX_FOR_ORIGIN[origin])
+    return None
 
 
 async def _edit_result(q, ctx, text: str,
@@ -304,6 +337,13 @@ async def _reply_result(update, ctx, text: str,
     sent = await reply_after_write(update, text, reply_markup=markup)
     if markup is not None and sent is not None:
         record_btn(ctx.application, update.effective_user.id, sent)
+
+
+def _with_hub_back(kb: InlineKeyboardMarkup) -> InlineKeyboardMarkup:
+    """Add the Tickets Hub's back row to a detail keyboard."""
+    return InlineKeyboardMarkup(
+        [list(r) for r in kb.inline_keyboard]
+        + [list(r) for r in end_markup(TICKETS_HUB).inline_keyboard])
 
 
 def _with_list_back(kb: Optional[InlineKeyboardMarkup], ticket_id: int,
@@ -466,16 +506,33 @@ async def _build_ticket_detail(
         ticket_id, is_admin, resolved, reporter_close=own)
 
 
+def _dm_card_kb(kb: Optional[InlineKeyboardMarkup], ticket_id: int,
+                view_admin: bool) -> InlineKeyboardMarkup:
+    """A DM's card with its "📜 History" button back: the Admin's new-Ticket
+    DM row, or a User's detail row with History at its end."""
+    if kb is None:
+        return InlineKeyboardMarkup(
+            [[_ticket_back_button(ticket_id, False, True)]])
+    if view_admin:
+        return new_ticket_dm_kb(ticket_id, _kb_is_resolved(kb))
+    rows = [list(r) for r in kb.inline_keyboard]
+    rows[0].append(InlineKeyboardButton(
+        "📜 History", callback_data=f"{TK_OPEN}:{ticket_id}"))
+    return InlineKeyboardMarkup(rows)
+
+
 async def tk_back(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Back from a sub-menu -- edit the message back to the ticket detail view.
     `tkbl:<id>` (a sub-menu of a detail opened from the list) keeps the
     detail's "⬅️ Tickets" row; `tkbd:<id>` (a sub-menu of a new-Ticket DM)
-    brings back the DM's buttons, History included; `tkback:<id>` does
-    neither."""
+    brings back the DM's buttons, History included; `tkbh:<id>` (the Admin's
+    new-Ticket confirmation) brings back the Hub's back row; `tkback:<id>`
+    does none of these."""
     q = update.callback_query
     await q.answer()
     from_list = q.data.startswith(f"{TK_BACK_LIST}:")
     from_dm = q.data.startswith(f"{TK_BACK_DM}:")
+    from_hub = q.data.startswith(f"{TK_BACK_HUB}:")
     try:
         ticket_id = int(q.data.split(":", 1)[1])
     except (ValueError, IndexError):
@@ -505,8 +562,9 @@ async def tk_back(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if from_list:
         kb = _with_list_back(kb, ticket_id, retry=False)
     elif from_dm:
-        kb = (new_ticket_dm_kb(ticket_id, _kb_is_resolved(kb)) if kb is not None and view_admin
-              else kb or InlineKeyboardMarkup([[_ticket_back_button(ticket_id, False, True)]]))
+        kb = _dm_card_kb(kb, ticket_id, view_admin)
+    elif from_hub and kb is not None:
+        kb = _with_hub_back(kb)
     try:
         await q.edit_message_text(text, parse_mode="HTML", reply_markup=kb)
     except Exception:
@@ -520,9 +578,9 @@ def _back_prefix(q) -> str:
     """The sub-menu Back callback: keep the list-back row when the detail card
     it was opened from carries it, and the new-Ticket DM's History row when
     the card is that DM."""
-    if _opened_from_dm(q.message):
-        return TK_BACK_DM
-    return TK_BACK_LIST if TICKETS_LIST in keyboard_callbacks(q.message) else TK_BACK
+    return _back_prefix_for(TICKETS_LIST in keyboard_callbacks(q.message),
+                            _opened_from_dm(q.message),
+                            _opened_from_hub(q.message))
 
 
 async def tk_close_menu(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -756,13 +814,15 @@ async def tk_fix_subtitles(update: Update,
     # Read before the first edit below strips the keyboard.
     from_list = _opened_from_list(q.message)
     from_dm = _opened_from_dm(q.message)
+    from_hub = _opened_from_hub(q.message)
     action_name = _SUBTITLE_ACTION_NAME[choice]
     await edit_or_send(q, f"⏳ Starting {action_name} for #{ticket_id}...")
     fix, why, retryable = await _subtitle_fix_context(ctx, ticket_id,
                                                       action_name)
     if fix is None:
         await _edit_result(q, ctx, why, _fix_end_markup(
-            ticket_id, from_list, q.data if retryable else None, from_dm))
+            ticket_id, from_list, q.data if retryable else None, from_dm,
+            from_hub))
         return
     langs = await _reporter_subtitle_languages(ctx, fix)
     options = await language_options(ctx.bot_data, fix.media, fix.season,
@@ -772,17 +832,18 @@ async def tk_fix_subtitles(update: Update,
     if (choice != CHOICE_WRONG and len(langs) == 1
             and langs[0] in [c for c, _name in options]):
         await _run_subtitle_action(update, ctx, q, fix, choice, langs[0],
-                                   from_list, from_dm)
+                                   from_list, from_dm, from_hub)
         return
     if not options:
         await _edit_result(
             q, ctx, f"I couldn't load the subtitle languages for #{ticket_id}.",
-            _fix_end_markup(ticket_id, from_list, q.data, from_dm))
+            _fix_end_markup(ticket_id, from_list, q.data, from_dm,
+                            from_hub))
         return
     rows = language_buttons(
         options,
         lambda code: f"{TK_FIX_SUB_LANG}:{ticket_id}:{choice}:{code}")
-    rows.append([_ticket_back_button(ticket_id, from_list, from_dm)])
+    rows.append([_ticket_back_button(ticket_id, from_list, from_dm, from_hub)])
     await _edit_result(
         q, ctx, f"🔧 {action_name} for #{ticket_id}\n"
         f"{PICKER_QUESTION[choice]}", InlineKeyboardMarkup(rows))
@@ -806,13 +867,15 @@ async def tk_fix_subtitle_language(update: Update,
         return
     from_list = _opened_from_list(q.message)
     from_dm = _opened_from_dm(q.message)
+    from_hub = _opened_from_hub(q.message)
     action_name = _SUBTITLE_ACTION_NAME[choice]
     await edit_or_send(q, f"⏳ Starting {action_name} for #{ticket_id}...")
     fix, why, retryable = await _subtitle_fix_context(ctx, ticket_id,
                                                       action_name)
     if fix is None:
         await _edit_result(q, ctx, why, _fix_end_markup(
-            ticket_id, from_list, q.data if retryable else None, from_dm))
+            ticket_id, from_list, q.data if retryable else None, from_dm,
+            from_hub))
         return
     langs = await _reporter_subtitle_languages(ctx, fix)
     options = await language_options(ctx.bot_data, fix.media, fix.season,
@@ -820,15 +883,16 @@ async def tk_fix_subtitle_language(update: Update,
     if code not in [c for c, _name in options]:
         await _edit_result(
             q, ctx, "That language isn't on the list for this title.",
-            _fix_end_markup(ticket_id, from_list, None, from_dm))
+            _fix_end_markup(ticket_id, from_list, None, from_dm,
+                                          from_hub))
         return
     await _run_subtitle_action(update, ctx, q, fix, choice, code, from_list,
-                               from_dm)
+                               from_dm, from_hub)
 
 
 async def _run_subtitle_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                                q, fix: "_FixContext", choice: str, code: str,
-                               from_list: bool, from_dm: bool) -> None:
+                               from_list: bool, from_dm: bool, from_hub: bool) -> None:
     """Run one subtitle action for `code` on the Ticket's title, like
     apply_fix runs a Redownload: a refusal (the file already has the
     language, or has no separate subtitle to fix), a second fix on the title
@@ -846,7 +910,7 @@ async def _run_subtitle_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     retry = q.data
 
     def end(retry_data: Optional[str] = None) -> InlineKeyboardMarkup:
-        return _fix_end_markup(ticket_id, from_list, retry_data, from_dm)
+        return _fix_end_markup(ticket_id, from_list, retry_data, from_dm, from_hub)
 
     refusal = await language_refusal(ctx.bot_data, fix.media, fix.season,
                                      fix.episode, choice, code, admin=True)
@@ -864,7 +928,7 @@ async def _run_subtitle_action(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         card = _ProgressCard(ctx, q.message.chat_id)
         await card.show(f"⏳ {action_name} for #{ticket_id} - working...")
         await _restore_ticket_card(update, q, ctx, ticket_id, from_list,
-                                   from_dm)
+                                   from_dm, from_hub)
         store: UserStore = ctx.bot_data["store"]
         event_id: Optional[int] = None
         try:
@@ -1078,22 +1142,32 @@ async def enqueue_fix_completion(
     return await store.add_pending_autofix(**kwargs)
 
 
+def _back_prefix_for(from_list: bool, from_dm: bool, from_hub: bool) -> str:
+    """The "⬅️ Ticket" / sub-menu Back callback prefix for where the card was
+    opened from."""
+    return (TK_BACK_LIST if from_list else TK_BACK_DM if from_dm
+            else TK_BACK_HUB if from_hub else TK_BACK)
+
+
 def _ticket_back_button(ticket_id: int, from_list: bool,
-                        from_dm: bool = False) -> InlineKeyboardButton:
+                        from_dm: bool = False,
+                        from_hub: bool = False) -> InlineKeyboardButton:
     """"⬅️ Ticket": shows the Ticket again with its buttons (through
     `tk_back`), keeping the "⬅️ Tickets" row when it was opened from the list
-    and the History row when it is a new-Ticket DM."""
-    prefix = TK_BACK_LIST if from_list else TK_BACK_DM if from_dm else TK_BACK
+    the History row when it is a new-Ticket DM, and the Hub's back row when it
+    is the Admin's new-Ticket confirmation."""
+    prefix = _back_prefix_for(from_list, from_dm, from_hub)
     return InlineKeyboardButton("⬅️ Ticket", callback_data=f"{prefix}:{ticket_id}")
 
 
 def _fix_end_markup(ticket_id: int, from_list: bool,
                     retry: Optional[str] = None,
-                    from_dm: bool = False) -> InlineKeyboardMarkup:
+                    from_dm: bool = False,
+                    from_hub: bool = False) -> InlineKeyboardMarkup:
     """Keyboard for a Fix that couldn't start or didn't run: "⬅️ Ticket",
     with Try again (callback `retry`) before it when the card was opened from
     the list and the step failed."""
-    row = [_ticket_back_button(ticket_id, from_list, from_dm)]
+    row = [_ticket_back_button(ticket_id, from_list, from_dm, from_hub)]
     if from_list and retry is not None:
         row.insert(0, try_again_button(retry))
     return InlineKeyboardMarkup([row])
@@ -1106,7 +1180,8 @@ def _kb_is_resolved(kb: InlineKeyboardMarkup) -> bool:
 
 
 async def _restore_ticket_card(update, q, ctx, ticket_id: int, from_list: bool,
-                               from_dm: bool = False) -> None:
+                               from_dm: bool = False,
+                               from_hub: bool = False) -> None:
     """Edit the Ticket card back into the Ticket with its buttons, the same
     view its Back shows (plus "⬅️ Tickets" when opened from the list, or
     "📜 History" when it is a new-Ticket DM). The Admin gets their own view
@@ -1120,9 +1195,11 @@ async def _restore_ticket_card(update, q, ctx, ticket_id: int, from_list: bool,
     if from_list:
         kb = _with_list_back(kb, ticket_id, retry=False)
     elif kb is None:
-        kb = InlineKeyboardMarkup([[_ticket_back_button(ticket_id, False, from_dm)]])
+        kb = InlineKeyboardMarkup([[_ticket_back_button(ticket_id, False, from_dm, from_hub)]])
     elif from_dm:
         kb = new_ticket_dm_kb(ticket_id, _kb_is_resolved(kb))
+    elif from_hub:
+        kb = _with_hub_back(kb)
     try:
         sent = await edit_or_send(q, text, parse_mode="HTML", reply_markup=kb)
     except Exception:
@@ -1269,6 +1346,7 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
     # Read before the first edit below strips the keyboard.
     from_list = _opened_from_list(q.message)
     from_dm = _opened_from_dm(q.message)
+    from_hub = _opened_from_hub(q.message)
     # Try again always goes back through the Fix button itself (and, on a
     # whole season or show, its confirm step).
     retry = (f"{TK_FIX_REDOWNLOAD if strategy == 'redownload' else TK_FIX_MARK_FAILED}"
@@ -1288,12 +1366,13 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
     if err is not None:
         fetch_failed = err.startswith(_FETCH_FAILED)
         await _edit_result(q, ctx, err, _fix_end_markup(
-            ticket_id, from_list, retry if fetch_failed else None, from_dm))
+            ticket_id, from_list, retry if fetch_failed else None, from_dm,
+            from_hub))
         return
     assert fix is not None
     if fix.whole and not await _confirm_whole_fix(
             q, ctx, fix, strategy, action_name,
-            TK_BACK_LIST if from_list else TK_BACK_DM if from_dm else TK_BACK,
+            _back_prefix_for(from_list, from_dm, from_hub),
             confirmed_files):
         return
 
@@ -1305,7 +1384,8 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
         await _edit_result(q, ctx,
             f"⏳ Another fix for {fix.label or f'#{ticket_id}'} is already "
             "running. Wait for its result before retrying.",
-            _fix_end_markup(ticket_id, from_list, from_dm=from_dm),
+            _fix_end_markup(ticket_id, from_list, from_dm=from_dm,
+                            from_hub=from_hub),
         )
         return
     try:
@@ -1313,7 +1393,8 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
         # the Ticket card shows the Ticket again.
         card = _ProgressCard(ctx, q.message.chat_id)
         await card.show(f"⏳ {action_name} for #{ticket_id} - working...")
-        await _restore_ticket_card(update, q, ctx, ticket_id, from_list, from_dm)
+        await _restore_ticket_card(update, q, ctx, ticket_id, from_list, from_dm,
+                               from_hub)
 
         # Read before the Fix deletes anything, so the folder is known. A
         # whole season or show waits for Plex too: one scan of its folder,
@@ -1333,7 +1414,7 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
             await card.delete()
             await _edit_result(
                 q, ctx, f"⚠️ {action_name} for #{ticket_id} didn't run: {result.message}",
-                _fix_end_markup(ticket_id, from_list, retry, from_dm))
+                _fix_end_markup(ticket_id, from_list, retry, from_dm, from_hub))
             return
 
         # ok or partial: always log the autofix event (mirrors _submit_ticket,
@@ -1392,7 +1473,7 @@ async def tk_close_direct(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     except (ValueError, IndexError):
         logger.warning("Unparseable callback data: %r", q.data)
         return
-    from_list = _opened_from_list(q.message)
+    origin = _card_origin(q.message)
     seerr: SeerrClient = ctx.bot_data["seerr"]
     # Double-tap guard: strip the submenu before the network
     # call, and drop a racing second tap that got in before the edit (it
@@ -1409,11 +1490,11 @@ async def tk_close_direct(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
             logger.exception("resolve_issue failed for #%d", ticket_id)
             await _edit_result(
                 q, ctx, f"Couldn't close #{ticket_id}. {user_friendly_message(exc)}",
-                _result_markup(from_list, q.data))
+                _result_markup(origin, ticket_id, q.data))
             return
         await mark_followup(ctx.bot_data, ticket_id, closed=True)
         await _edit_result(q, ctx, f"✅ Closed ticket #{ticket_id}.",
-                           _result_markup(from_list))
+                           _result_markup(origin, ticket_id))
     finally:
         end_action(ctx, close_key)
 
@@ -1462,7 +1543,7 @@ async def tk_reply_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         ctx.user_data["tk_reply_id"] = ticket_id
         ctx.user_data["tk_close_after"] = False
         ctx.user_data[REPLY_CHAT_KEY] = update.effective_chat.id
-        ctx.user_data["tk_reply_from_list"] = _opened_from_list(q.message)
+        _set_reply_origin(ctx, _card_origin(q.message))
         # Strip the inline buttons but keep the original ticket-announcement text,
         # then prompt for the reply text in a separate message.
         try:
@@ -1511,7 +1592,7 @@ async def tk_close_with_comment_start(update: Update, ctx: ContextTypes.DEFAULT_
         ctx.user_data["tk_reply_id"] = ticket_id
         ctx.user_data["tk_close_after"] = True
         ctx.user_data[REPLY_CHAT_KEY] = update.effective_chat.id
-        ctx.user_data["tk_reply_from_list"] = _opened_from_list(q.message)
+        _set_reply_origin(ctx, _card_origin(q.message))
         # Strip the inline buttons but keep the original ticket-announcement text,
         # then prompt for the closing comment in a separate message.
         try:
@@ -1534,6 +1615,20 @@ async def tk_close_with_comment_start(update: Update, ctx: ContextTypes.DEFAULT_
 # from the markers, which the newer prompt clears when it ends: the older chat
 # still gets REPLACED_PROMPT_TEXT then. A start in a chat takes it off.
 _REPLACED_CHATS_KEY: Final = "tk_reply_replaced"
+
+
+def _set_reply_origin(ctx, origin: str) -> None:
+    """Remember where the Ticket card a Reply or Close with comment started
+    from was opened: its results end with the matching back button."""
+    ctx.user_data["tk_reply_from_list"] = origin == "list"
+    ctx.user_data["tk_reply_origin"] = origin
+
+
+def _reply_origin(ctx) -> str:
+    """The origin `_set_reply_origin` kept ("" when none)."""
+    if ctx.user_data.get("tk_reply_from_list"):
+        return "list"
+    return ctx.user_data.get("tk_reply_origin") or ""
 
 
 def _take_reply_prompt(ctx, chat_id: int) -> None:
@@ -1582,22 +1677,30 @@ async def tk_reply_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         return ConversationHandler.END
     ticket_id = ctx.user_data.get("tk_reply_id")
     close_after = bool(ctx.user_data.get("tk_close_after"))
-    from_list = bool(ctx.user_data.get("tk_reply_from_list"))
     if not ticket_id:
         return ConversationHandler.END
     text = (update.effective_message.text or "").strip()
     if not text:
         await update.effective_message.reply_text("Empty message. Send a few words or /cancel.")
         return AWAIT_TICKET_REPLY
+    return await _post_reply(update, ctx, ticket_id, text, close_after)
+
+
+async def _post_reply(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
+                      ticket_id: int, text: str, close_after: bool) -> int:
+    """Post `text` as the Ticket's comment (and close it when `close_after`),
+    then end the reply. A failed post keeps the text for Try again when the
+    card was a DM or the Admin's confirmation."""
+    origin = _reply_origin(ctx)
     is_admin, token, decrypt_failed = await token_for(ctx, update.effective_user.id)
     if not is_admin and decrypt_failed:
         await _reply_result(update, ctx, DECRYPT_FAILED_MSG,
-                            _result_markup(from_list))
+                            _result_markup(origin, ticket_id))
         return ConversationHandler.END
     if not is_admin and token is None:
         await _reply_result(update, ctx,
                             "Your /link is gone or incomplete. /link to re-link.",
-                            _result_markup(from_list))
+                            _result_markup(origin, ticket_id))
         _clear_reply_state(ctx, update)
         return ConversationHandler.END
     seerr: SeerrClient = ctx.bot_data["seerr"]
@@ -1610,7 +1713,7 @@ async def tk_reply_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         await prompt_plex_relink(update, ctx, resume_kind="ticket_reply",
                                  resume_payload={"ticket_id": ticket_id,
                                                  "text": text},
-                                 back=list_back_button() if from_list else None)
+                                 back=_reply_back_button(origin, ticket_id))
         _clear_reply_state(ctx, update)
         return ConversationHandler.END
     except Exception as exc:
@@ -1618,7 +1721,8 @@ async def tk_reply_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         await _reply_result(
             update, ctx,
             f"Couldn't post comment on #{ticket_id}. {user_friendly_message(exc)}",
-            _result_markup(from_list, _reply_retry(ctx, ticket_id)))
+            _result_markup(origin, ticket_id, _post_retry(
+                ctx, update, origin, ticket_id, text, close_after)))
         _clear_reply_state(ctx, update)
         return ConversationHandler.END
     # If the user started a new reply flow for a different ticket during the
@@ -1651,18 +1755,72 @@ async def tk_reply_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
             await _reply_result(
                 update, ctx,
                 f"💬 Comment posted on #{ticket_id}, but couldn't close. {user_friendly_message(exc)}",
-                _result_markup(from_list, f"{TK_CLOSE_DIRECT}:{ticket_id}"))
+                _result_markup(origin, ticket_id,
+                               f"{TK_CLOSE_DIRECT}:{ticket_id}"))
             _clear_reply_state(ctx, update)
             return ConversationHandler.END
         await mark_followup(ctx.bot_data, ticket_id, closed=True)
         await _reply_result(update, ctx,
                             f"💬 Replied and ✅ closed ticket #{ticket_id}.",
-                            _result_markup(from_list))
+                            _result_markup(origin, ticket_id))
     else:
         await _reply_result(update, ctx, f"💬 Replied to ticket #{ticket_id}.",
-                            _result_markup(from_list))
+                            _result_markup(origin, ticket_id))
     _clear_reply_state(ctx, update)
     return ConversationHandler.END
+
+
+def _reply_back_button(origin: str, ticket_id: int):
+    """The back button a relink prompt of a reply carries, or None."""
+    if origin == "list":
+        return list_back_button()
+    if origin in _BACK_PREFIX_FOR_ORIGIN:
+        return InlineKeyboardButton(
+            "⬅️ Ticket",
+            callback_data=f"{_BACK_PREFIX_FOR_ORIGIN[origin]}:{ticket_id}")
+    return None
+
+
+_DRAFT_KEY: Final = "tk_reply_draft"
+
+
+def _post_retry(ctx, update, origin: str, ticket_id: int, text: str,
+                close_after: bool) -> str:
+    """Try again for a reply whose post failed. From a DM or the Admin's
+    confirmation the typed text is kept and posted as it was; from the list
+    the reply starts again."""
+    if origin not in _BACK_PREFIX_FOR_ORIGIN:
+        return _reply_retry(ctx, ticket_id)
+    ctx.user_data[_DRAFT_KEY] = {"ticket_id": ticket_id, "text": text,
+                                 "close_after": close_after}
+    return f"{TK_REPLY_RETRY}:{ticket_id}"
+
+
+async def tk_reply_retry(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Try again on a failed reply (`tkrd:<id>`): post the text already typed,
+    as the same Reply or Close with comment. Text that is no longer kept
+    (after a restart, or already posted) says so and ends with "⬅️ Ticket"."""
+    q = update.callback_query
+    await q.answer()
+    try:
+        ticket_id = int(q.data.split(":", 1)[1])
+    except (ValueError, IndexError):
+        logger.warning("Unparseable callback data: %r", q.data)
+        return
+    origin = _card_origin(q.message)
+    draft = ctx.user_data.pop(_DRAFT_KEY, None)
+    if not draft or draft.get("ticket_id") != ticket_id:
+        await _edit_result(
+            q, ctx, "That reply is gone. Tap Reply on the Ticket to write it "
+            "again.", _result_markup(origin, ticket_id))
+        return
+    await edit_or_send(q, f"⏳ Posting your reply on #{ticket_id}...")
+    ctx.user_data["tk_reply_id"] = ticket_id
+    ctx.user_data["tk_close_after"] = draft["close_after"]
+    ctx.user_data[REPLY_CHAT_KEY] = update.effective_chat.id
+    _set_reply_origin(ctx, origin)
+    await _post_reply(update, ctx, ticket_id, draft["text"],
+                      draft["close_after"])
 
 
 async def _resume_ticket_reply(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
@@ -1689,8 +1847,9 @@ RELINK_RESUME_EXECUTORS["ticket_reply"] = _resume_ticket_reply
 
 
 async def tk_reply_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
-    markup = _result_markup(_owns_reply_state(ctx, update)
-                            and bool(ctx.user_data.get("tk_reply_from_list")))
+    markup = _result_markup(
+        _reply_origin(ctx) if _owns_reply_state(ctx, update) else "",
+        ctx.user_data.get("tk_reply_id"))
     _clear_reply_state(ctx, update)
     await _reply_result(update, ctx, "Cancelled.", markup)
     return ConversationHandler.END
@@ -1708,7 +1867,7 @@ async def tk_reply_timeout(update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         return ConversationHandler.END
     ticket_id = ctx.user_data.get("tk_reply_id")
     markup = _result_markup(
-        bool(ctx.user_data.get("tk_reply_from_list")) and ticket_id is not None,
+        _reply_origin(ctx) if ticket_id is not None else "", ticket_id,
         _reply_retry(ctx, ticket_id))
     _clear_reply_state(ctx, update)
     try:

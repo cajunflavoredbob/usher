@@ -12,7 +12,7 @@ from typing import Callable, Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
-from bot.callback_prefixes import HUB_OPEN
+from bot.callback_prefixes import HUB_OPEN, TK_OPEN
 from bot.shared import edit_or_send, record_btn
 
 HUB_MAX_ROW = 2
@@ -56,6 +56,18 @@ def back_button(hub: str) -> InlineKeyboardButton:
 
 def try_again_button(callback_data: str) -> InlineKeyboardButton:
     return InlineKeyboardButton("🔁 Try again", callback_data=callback_data)
+
+
+def ticket_end_markup(ticket_id: int, retry: Optional[str] = None,
+                      back_prefix: str = TK_OPEN) -> InlineKeyboardMarkup:
+    """The end of a Ticket step that leaves the Ticket as it was: "⬅️ Ticket"
+    (callback `back_prefix`:id, the Ticket card by default), with Try again
+    (callback `retry`) before it when the step failed."""
+    row = [InlineKeyboardButton("⬅️ Ticket",
+                                callback_data=f"{back_prefix}:{ticket_id}")]
+    if retry is not None:
+        row.insert(0, try_again_button(retry))
+    return InlineKeyboardMarkup([row])
 
 
 def end_markup(hub: str, retry: Optional[str] = None) -> InlineKeyboardMarkup:

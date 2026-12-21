@@ -127,10 +127,12 @@ from bot.callback_prefixes import (
     SHARE_VIEW,
     TK_BACK,
     TK_BACK_DM,
+    TK_BACK_HUB,
     TK_BACK_LIST,
     TK_CLOSE,
     TK_CLOSE_DIRECT,
     TK_FIX,
+    TK_REPLY_RETRY,
     FOLLOWUP_ANSWER,
     ASK_ADMIN,
     STUCK_PING,
@@ -241,6 +243,7 @@ from bot.tickets import (
     cmd_tickets,
     tickets_hub_list,
     tk_back,
+    tk_reply_retry,
     tk_close_direct,
     tk_close_menu,
     tk_fix,
@@ -710,7 +713,8 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
         stuck_import, pattern=fr"^{STUCK_IMPORT}:[sr]:.+$"))
     app.add_handler(CallbackQueryHandler(
         followup_answer, pattern=fr"^{FOLLOWUP_ANSWER}:\d+:(yes|no)$"))
-    app.add_handler(CallbackQueryHandler(tk_back, pattern=fr"^({TK_BACK}|{TK_BACK_LIST}|{TK_BACK_DM}):\d+$"))
+    app.add_handler(CallbackQueryHandler(tk_back, pattern=fr"^({TK_BACK}|{TK_BACK_LIST}|{TK_BACK_DM}|{TK_BACK_HUB}):\d+$"))
+    app.add_handler(CallbackQueryHandler(tk_reply_retry, pattern=fr"^{TK_REPLY_RETRY}:\d+$"))
     app.add_handler(ticket_conv)
     app.add_handler(CallbackQueryHandler(cmd_link_didnt_work, pattern=fr"^{LINK_HELP}$"))
     app.add_handler(CallbackQueryHandler(

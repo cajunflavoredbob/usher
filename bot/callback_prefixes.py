@@ -17,6 +17,8 @@ TK_CLOSE: Final = "tkc"               # [✅ Close] sub-menu opener (admin)
 TK_BACK: Final = "tkback"             # [⬅️ Back] in sub-menus
 TK_BACK_LIST: Final = "tkbl"          # [⬅️ Back] in sub-menus of a list-opened detail card
 TK_BACK_DM: Final = "tkbd"            # [⬅️ Back] in sub-menus of a new-Ticket DM
+TK_BACK_HUB: Final = "tkbh"           # [⬅️ Back] in sub-menus of the Admin's Ticket
+                                      # confirmation (keeps the Tickets Hub's back row)
 
 # Sub-menu actions
 TK_FIX_REDOWNLOAD: Final = "tkfd"     # delete + search
@@ -29,6 +31,8 @@ TK_FIX_SUB_REPLACE: Final = "tkfr"    # Replace subtitles (Subtitles Ticket)
 TK_FIX_SUB_SYNC: Final = "tkfy"       # Sync subtitles (Subtitles Ticket)
 TK_FIX_SUB_LANG: Final = "tkfl"       # tkfl:<ticket_id>:<none|wrong|sync>:<code2>
                                       # the language picked for one of the three
+TK_REPLY_RETRY: Final = "tkrd"        # [🔁 Try again] on a reply that failed to post:
+                                      # posts the text already typed
 TK_CLOSE_WITH_COMMENT: Final = "tkcc"
 TK_CLOSE_DIRECT: Final = "tkcd"
 TK_REPORTER_CLOSE: Final = "tkrc"     # tkrc:<ticket_id>[:yes|no] the Reporter's

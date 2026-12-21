@@ -21,8 +21,8 @@ from seerr import ISSUE_STATUS_RESOLVED, PlexTokenInvalidError, SeerrClient
 
 from bot.ask_admin import (DEFAULT_ASK_LABEL, SUBTITLE_ASK_LABEL,
                            ask_admin_button, is_subtitle_ticket)
-from bot.callback_prefixes import RESOLVE, TK_OPEN
-from bot.hub import try_again_button
+from bot.callback_prefixes import RESOLVE
+from bot.hub import ticket_end_markup
 from bot.ticket_reporter import read_ticket_reporter
 from bot.shared import (
     REPLACED_PROMPT_TEXT,
@@ -161,18 +161,6 @@ async def mark_followup_for(ctx, ticket_id: int, user_id: int) -> None:
         await mark_followup(ctx.bot_data, ticket_id)
 
 
-def _ticket_end_markup(ticket_id: int,
-                       retry: Optional[str] = None) -> InlineKeyboardMarkup:
-    """The end of a Reporter Close that closes nothing:
-    "⬅️ Ticket" (the Ticket card), with Try again (callback `retry`) before it
-    when the step failed."""
-    row = [InlineKeyboardButton("⬅️ Ticket",
-                                callback_data=f"{TK_OPEN}:{ticket_id}")]
-    if retry is not None:
-        row.insert(0, try_again_button(retry))
-    return InlineKeyboardMarkup([row])
-
-
 async def reporter_identity(q, ctx, user_id: int):
     """(is_admin, token) for a Reporter acting on a Ticket, or None after
     telling them (on `q`'s message) why they cannot. Same identity gate as
@@ -223,7 +211,7 @@ async def close_as_reporter(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             logger.exception("resolve_issue failed")
             await q.edit_message_text(
                 f"Couldn't close ticket #{ticket_id}. {user_friendly_message(exc)}",
-                reply_markup=(_ticket_end_markup(ticket_id, retry)
+                reply_markup=(ticket_end_markup(ticket_id, retry)
                               if retry is not None else None))
             return
         await mark_followup_for(ctx, ticket_id, update.effective_user.id)
@@ -265,7 +253,7 @@ async def tk_reporter_close(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
         logger.exception("couldn't read ticket #%d to close it", ticket_id)
         await q.edit_message_text(
             f"Couldn't check ticket #{ticket_id}. {user_friendly_message(exc)}",
-            reply_markup=_ticket_end_markup(ticket_id, q.data))
+            reply_markup=ticket_end_markup(ticket_id, q.data))
         return
     if not filed_by_link(link, issue):
         await q.edit_message_text(
@@ -274,7 +262,7 @@ async def tk_reporter_close(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
     if issue.status == ISSUE_STATUS_RESOLVED:
         await mark_followup(ctx.bot_data, ticket_id, closed=True)
         await q.edit_message_text(f"Ticket #{ticket_id} is already closed.",
-                                  reply_markup=_ticket_end_markup(ticket_id))
+                                  reply_markup=ticket_end_markup(ticket_id))
         return
     if step == "yes":
         await close_as_reporter(update, ctx, ticket_id, token,
@@ -282,7 +270,7 @@ async def tk_reporter_close(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
     elif step == "no":
         await q.edit_message_text(
             f"OK, ticket #{ticket_id} stays open.",
-            reply_markup=_ticket_end_markup(ticket_id))
+            reply_markup=ticket_end_markup(ticket_id))
     else:
         await q.edit_message_text(
             f"Close ticket #{ticket_id}?",
