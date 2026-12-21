@@ -6,8 +6,11 @@ each due row's Request in Seerr first: any state but failed deletes the row
 quietly (settled, retried by the Admin, or gone). A Request still failed gets
 Seerr's own retry; a 409 from it also deletes the row. The schedule is 1 hour,
 6 hours, then 24 hours for every try after. After the last try has been
-made, the next check that still finds the Request failed tells the Requester
-it needs the Admin and deletes the row.
+made, the failure that follows (the webhook finds the tries used up) says no
+more automatic tries will be made and deletes the row. When that failure's
+webhook never came, the next check that still finds the Request failed says
+it instead, to the Requester (if the "Request updates to requesters" switch
+is on) and to the Admin, with Retry, and deletes the row.
 
 A failure caused by one of our own retries sends MEDIA_FAILED again; the row
 is refreshed, not restarted, so the schedule keeps going."""
@@ -16,11 +19,12 @@ from __future__ import annotations
 import html
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from telegram.ext import ContextTypes
 
-from bot.shared import format_media_title_line
+from bot.request_admin import admin_request_kb, seerr_link
+from bot.shared import format_media_title_line, record_btn
 from const import db_time as _db_time, parse_db_time as _parse_db_time
 from http_util import APIError, NotFoundAPIError
 from seerr import REQUEST_STATUS_FAILED
@@ -34,6 +38,14 @@ AUTO_RETRY_FIRST_DELAY_S = 180
 # last entry.
 RETRY_SCHEDULE_S = (3600, 6 * 3600, 24 * 3600)
 MAX_TRIES_LIMIT = 5
+NO_MORE_TRIES = "No more automatic tries will be made."
+
+
+class Queued(NamedTuple):
+    """What enqueue_failed_request did: `wait_s` until the next try, or
+    `final` when the tries are used up (the row is then already deleted)."""
+    wait_s: Optional[float]
+    final: bool
 
 
 def delay_before_try(tries_made: int) -> int:
@@ -62,10 +74,11 @@ async def enqueue_failed_request(
     app, request_id: Optional[int], tmdb_id: Optional[int],
     media_type: Optional[str], requester_chat_id: Optional[int],
     requester_seerr_id: Optional[int], now: Optional[datetime] = None,
-) -> Optional[float]:
+) -> Optional[Queued]:
     """Add (or refresh) the failed Request's row when auto-retry is on.
-    Returns the seconds until its next try, or None when nothing was queued
-    (switch off, no request id, or the store failed)."""
+    Returns the seconds until its next try; or final=True, with the row
+    deleted, when the tries allowed are already used up; or None when
+    nothing was queued (switch off, no request id, or the store failed)."""
     cfg = app.bot_data["settings_store"].settings
     if not getattr(cfg, "auto_retry_failed", False) or request_id is None:
         return None
@@ -76,22 +89,30 @@ async def enqueue_failed_request(
             request_id, tmdb_id or 0, media_type or "", requester_chat_id,
             requester_seerr_id, _db_time(now + timedelta(
                 seconds=delay_before_try(0))))
+        row = await store.get_failed_retry(request_id)
+        if row is not None and row.tries >= max_tries(cfg):
+            await store.delete_failed_retry(request_id)
+            return Queued(None, True)
     except Exception:
         logger.exception("Couldn't queue failed Request #%s for retry", request_id)
         return None
-    return max(0.0, (_parse_db_time(next_try) - now).total_seconds())
+    return Queued(max(0.0, (_parse_db_time(next_try) - now).total_seconds()),
+                  False)
 
 
-async def _tell_requester(app, row: FailedRetry, text: str) -> None:
-    if not row.requester_chat_id:
+async def _send(app, chat_id: Optional[int], request_id: int, text: str,
+                reply_markup=None) -> None:
+    if not chat_id:
         return
     try:
-        await app.bot.send_message(chat_id=row.requester_chat_id, text=text,
-                                   parse_mode="HTML",
-                                   disable_web_page_preview=True)
+        sent = await app.bot.send_message(
+            chat_id=chat_id, text=text, parse_mode="HTML",
+            disable_web_page_preview=True, reply_markup=reply_markup)
+        if reply_markup is not None:
+            record_btn(app, chat_id, sent)
     except Exception:
         logger.exception("Couldn't DM telegram_id=%s about Request #%d",
-                         row.requester_chat_id, row.request_id)
+                         chat_id, request_id)
 
 
 async def _title_for(app, row: FailedRetry) -> str:
@@ -105,6 +126,33 @@ async def _title_for(app, row: FailedRetry) -> str:
         logger.debug("title lookup for Request #%d failed", row.request_id,
                      exc_info=True)
         return ""
+
+
+async def _give_up(app, row: FailedRetry) -> None:
+    """Say auto-retry stopped, when the last failure's webhook did not.
+    The Admin always hears it, with Retry; the Requester only with the
+    "Request updates to requesters" switch on, read now. An Admin who is
+    the Requester gets the one Admin DM."""
+    cfg = app.bot_data["settings_store"].settings
+    admin_id = app.bot_data.get("admin_id")
+    title = await _title_for(app, row)
+    subject = f"<b>{html.escape(title)}</b>" if title else "A request"
+    n = f"{row.tries} automatic {'retry' if row.tries == 1 else 'retries'}"
+    media = {"media_type": row.media_type, "tmdbId": row.tmdb_id}
+    own = bool(admin_id) and row.requester_chat_id == admin_id
+    if getattr(cfg, "tg_notify_admin_failed", True) or own:
+        kb = admin_request_kb("MEDIA_FAILED", row.request_id,
+                              seerr_link(getattr(cfg, "seerr_public_url", ""),
+                                         media))
+        who = "Your request" if own else subject
+        await _send(app, admin_id, row.request_id,
+                    f"⚠️ {who} still failed after {n}. Auto-retry gave up. "
+                    f"{NO_MORE_TRIES}", kb)
+    if not own and getattr(cfg, "tg_notify_requester", True):
+        line = (f"⚠️ {subject} still failed after " if title
+                else "⚠️ Your request still failed after ")
+        await _send(app, row.requester_chat_id, row.request_id,
+                    f"{line}{n}. It needs the Admin now.")
 
 
 async def _process(app, row: FailedRetry, tries_allowed: int,
@@ -123,14 +171,7 @@ async def _process(app, row: FailedRetry, tries_allowed: int,
                     row.request_id)
         return
     if row.tries >= tries_allowed:
-        title = await _title_for(app, row)
-        line = (f"⚠️ <b>{html.escape(title)}</b> still failed after "
-                if title else "⚠️ Your request still failed after ")
-        await _tell_requester(
-            app, row,
-            f"{line}{row.tries} automatic "
-            f"{'retry' if row.tries == 1 else 'retries'}. It needs the "
-            "Admin now.")
+        await _give_up(app, row)
         await store.delete_failed_retry(row.request_id)
         logger.info("Auto-retry: Request #%d out of tries; row removed",
                     row.request_id)

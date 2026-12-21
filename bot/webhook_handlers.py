@@ -14,7 +14,7 @@ from seerr import SeerrClient
 from store import AUTO_CLOSE_NOTE_PREFIX, UserStore
 
 from bot import reminder_marks
-from bot.auto_retry import enqueue_failed_request, wait_words
+from bot.auto_retry import NO_MORE_TRIES, enqueue_failed_request, wait_words
 from bot.callback_prefixes import TK_OPEN, TK_REPLY
 from bot.follows import notice_markup
 from bot.file_languages import ticket_languages_line
@@ -687,11 +687,21 @@ async def handle_seerr_media(app: Application, payload: dict) -> None:
     requester_dmed = False
     if nt == "MEDIA_FAILED":
         # Queue the automatic retry first so both DMs can say when it comes.
-        wait_s = await enqueue_failed_request(
+        queued = await enqueue_failed_request(
             app, request_id, coerce_tmdb_id(media.get("tmdbId")),
             media.get("media_type"), requester_chat_id, requester_seerr_id)
-        if wait_s is not None:
-            when = wait_words(wait_s)
+        if queued is not None and queued.final:
+            # The tries are used up: say it here, once, and name no next try.
+            if (requester_line is None and requester_is_admin
+                    and cfg.tg_notify_admin_failed):
+                # The Admin's own message does not depend on the switch.
+                requester_line = "⚠️ Your request failed to download."
+            if requester_line:
+                requester_line += f" {NO_MORE_TRIES}"
+            if admin_line:
+                admin_line += f"\nAuto-retry gave up. {NO_MORE_TRIES}"
+        elif queued is not None:
+            when = wait_words(queued.wait_s)
             if requester_line:
                 requester_line += f" Usher will try again {when}."
             if admin_line:

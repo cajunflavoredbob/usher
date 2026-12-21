@@ -178,7 +178,8 @@ async def test_a_409_ends_the_row_quietly(fresh_store):
     app.bot.send_message.assert_not_called()
 
 
-async def test_after_the_last_try_the_requester_is_told_once(fresh_store):
+async def test_job_give_up_tells_requester_and_admin_once(fresh_store):
+    # Webhook never saw the last failure: the job's check says it, once each.
     app = _app(fresh_store, tries=2)
     seerr = _seerr(app)
     await _queue(app)
@@ -187,21 +188,151 @@ async def test_after_the_last_try_the_requester_is_told_once(fresh_store):
         when = when + timedelta(seconds=delay_before_try(tries_made))
         await run_auto_retry(app, when)
     assert seerr.retry_request.await_count == 2
-    (call,) = app.bot.send_message.call_args_list
-    assert call.kwargs["chat_id"] == USER_ID
-    assert "needs the Admin" in call.kwargs["text"]
+    texts = _texts(app)
+    assert "needs the Admin" in texts[USER_ID]
+    assert "no more automatic tries" in texts[ADMIN_ID].lower()
+    assert app.bot.send_message.await_count == 2
+    admin_call = [c for c in app.bot.send_message.call_args_list
+                  if c.kwargs["chat_id"] == ADMIN_ID][0]
+    assert f"{RQ_ADMIN_RETRY}:12" in _buttons(admin_call)
     assert await fresh_store.list_due_failed_retries("2999-01-01 00:00:00") == []
     await run_auto_retry(app, when + timedelta(days=3))  # nothing left to say
-    assert app.bot.send_message.await_count == 1
+    assert app.bot.send_message.await_count == 2
 
 
-async def test_a_row_with_nobody_to_tell_ends_without_a_dm(fresh_store):
+async def test_job_give_up_obeys_the_requester_switch(fresh_store):
+    app = _app(fresh_store, tries=1)
+    _seerr(app)
+    cfg = app.bot_data["settings_store"].settings
+    await _queue(app)
+    await run_auto_retry(app, NOW + timedelta(hours=1))
+    cfg.tg_notify_requester = False
+    await run_auto_retry(app, NOW + timedelta(hours=1) + timedelta(days=1))
+    assert list(_texts(app)) == [ADMIN_ID]
+
+
+async def test_job_give_up_for_the_admins_own_request_is_one_dm_with_retry(
+        fresh_store):
+    app = _app(fresh_store, tries=1)
+    _seerr(app)
+    cfg = app.bot_data["settings_store"].settings
+    cfg.tg_notify_requester = False  # the Admin's DM does not depend on it
+    await _queue(app, chat_id=ADMIN_ID)
+    await run_auto_retry(app, NOW + timedelta(hours=1))
+    await run_auto_retry(app, NOW + timedelta(hours=1) + timedelta(days=1))
+    (call,) = app.bot.send_message.call_args_list
+    assert call.kwargs["chat_id"] == ADMIN_ID
+    assert "needs the Admin" not in call.kwargs["text"]
+    assert "no more automatic tries" in call.kwargs["text"].lower()
+    assert f"{RQ_ADMIN_RETRY}:12" in _buttons(call)
+
+
+# --- the last failure ---------------------------------------------------------
+
+def _buttons(call):
+    return [b.callback_data for row in call.kwargs["reply_markup"].inline_keyboard
+            for b in row]
+
+
+async def _fail_after(app, store, tries_made):
+    await store.schedule_failed_retry(12, tries_made, "2026-11-15 12:00:00")
+    app.bot.send_message.reset_mock()
+    await handle_seerr_media(app, _failed_payload())
+
+
+async def test_last_failure_says_no_more_tries_to_both(fresh_store):
+    app = await _webhook_app(fresh_store)
+    await handle_seerr_media(app, _failed_payload())
+    await _fail_after(app, fresh_store, 3)
+    texts = _texts(app)
+    for chat in (USER_ID, ADMIN_ID):
+        assert "No more automatic tries will be made" in texts[chat]
+        assert "try again" not in texts[chat]
+        assert "next try" not in texts[chat]
+    admin_call = [c for c in app.bot.send_message.call_args_list
+                  if c.kwargs["chat_id"] == ADMIN_ID][0]
+    assert f"{RQ_ADMIN_RETRY}:12" in _buttons(admin_call)
+
+
+async def test_last_failure_ends_the_row_so_no_second_dm_follows(fresh_store):
+    app = await _webhook_app(fresh_store)
+    _seerr(app)
+    await handle_seerr_media(app, _failed_payload())
+    await _fail_after(app, fresh_store, 3)
+    assert await fresh_store.list_due_failed_retries("2999-01-01 00:00:00") == []
+    app.bot.send_message.reset_mock()
+    await run_auto_retry(app, NOW + timedelta(days=30))
+    app.bot.send_message.assert_not_called()
+
+
+async def test_a_tries_setting_of_one_ends_at_the_first_retry_failing(
+        fresh_store):
+    app = await _webhook_app(fresh_store, tries=1)
+    await handle_seerr_media(app, _failed_payload())
+    assert "Usher will try again" in _texts(app)[USER_ID]
+    await _fail_after(app, fresh_store, 1)
+    assert "No more automatic tries" in _texts(app)[USER_ID]
+
+
+async def test_a_setting_lowered_below_the_tries_made_ends_it_too(fresh_store):
+    app = await _webhook_app(fresh_store, tries=5)
+    await handle_seerr_media(app, _failed_payload())
+    await fresh_store.schedule_failed_retry(12, 2, "2026-11-15 12:00:00")
+    app.bot_data["settings_store"].settings.auto_retry_tries = 1
+    app.bot.send_message.reset_mock()
+    await handle_seerr_media(app, _failed_payload())
+    assert "No more automatic tries" in _texts(app)[ADMIN_ID]
+
+
+async def test_a_manual_retry_after_the_last_failure_starts_a_new_schedule(
+        fresh_store):
+    app = await _webhook_app(fresh_store)
+    await handle_seerr_media(app, _failed_payload())
+    await _fail_after(app, fresh_store, 3)
+    app.bot.send_message.reset_mock()
+    await handle_seerr_media(app, _failed_payload())  # failed again
+    assert "Usher will try again in about 1 hour" in _texts(app)[USER_ID]
+    (row,) = await fresh_store.list_due_failed_retries("2999-01-01 00:00:00")
+    assert row.tries == 0
+
+
+async def test_last_failure_requester_dm_obeys_the_switch(fresh_store):
+    app = await _webhook_app(fresh_store)
+    await handle_seerr_media(app, _failed_payload())
+    app.bot_data["settings_store"].settings.tg_notify_requester = False
+    await _fail_after(app, fresh_store, 3)
+    texts = _texts(app)
+    assert USER_ID not in texts
+    assert "No more automatic tries" in texts[ADMIN_ID]
+
+
+async def test_last_failure_of_the_admins_own_request_is_one_dm_with_retry(
+        fresh_store):
+    await fresh_store.link_with_plex(
+        telegram_id=ADMIN_ID, seerr_id=8, seerr_display="A", plex_token="t",
+        plex_uuid="a", plex_username="adminplex")
+    app = _app(fresh_store)
+    app.bot_data["settings_store"].settings.tg_notify_requester = False
+    payload = _failed_payload()
+    payload["request"]["requestedBy_username"] = "adminplex"
+    await handle_seerr_media(app, payload)
+    await fresh_store.schedule_failed_retry(12, 3, "2026-11-15 12:00:00")
+    app.bot.send_message.reset_mock()
+    await handle_seerr_media(app, payload)
+    (call,) = app.bot.send_message.call_args_list
+    assert call.kwargs["chat_id"] == ADMIN_ID
+    assert "No more automatic tries will be made" in call.kwargs["text"]
+    assert "needs the Admin" not in call.kwargs["text"]
+    assert f"{RQ_ADMIN_RETRY}:12" in _buttons(call)
+
+
+async def test_a_row_with_no_requester_chat_tells_only_the_admin(fresh_store):
     app = _app(fresh_store, tries=1)
     _seerr(app)
     await _queue(app, chat_id=None)
     await run_auto_retry(app, NOW + timedelta(hours=1))
     await run_auto_retry(app, NOW + timedelta(hours=1) + timedelta(days=1))
-    app.bot.send_message.assert_not_called()
+    assert list(_texts(app)) == [ADMIN_ID]
     assert await fresh_store.list_due_failed_retries("2999-01-01 00:00:00") == []
 
 

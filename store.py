@@ -1597,6 +1597,19 @@ class UserStore:
                     (request_id,)).fetchone()[0]
         return await self._run(_do)
 
+    async def get_failed_retry(self, request_id: int) -> Optional[FailedRetry]:
+        def _do() -> Optional[tuple]:
+            with self._conn() as c:
+                return c.execute(
+                    """
+                    SELECT request_id, tmdb_id, media_type, requester_chat_id,
+                           requester_seerr_id, tries, next_try_at
+                    FROM failed_retries WHERE request_id = ?
+                    """,
+                    (request_id,)).fetchone()
+        row = await self._run(_do)
+        return FailedRetry(*row) if row else None
+
     async def list_due_failed_retries(self, now: str) -> list[FailedRetry]:
         def _do() -> list[tuple]:
             with self._conn() as c:
