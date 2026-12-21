@@ -318,6 +318,23 @@ async def test_an_old_try_again_does_not_post_text_after_a_later_reply_posted():
     assert again.callback_query.edits[-1]["text"].startswith("That reply is gone.")
 
 
+async def test_an_old_try_again_does_not_post_text_after_a_relink_resumed_reply():
+    from bot.tickets import _resume_ticket_reply
+    ctx = _admin_ctx()
+    seerr = ctx.bot_data["seerr"]
+    seerr.add_issue_comment.side_effect = RuntimeError("boom")
+    failed = await _reply(ctx, _dm, text="stale")
+    seerr.add_issue_comment.side_effect = None
+    await _resume_ticket_reply(make_update(user_id=ADMIN_ID), ctx,
+                               {"ticket_id": 5, "text": "newer", "origin": "dm"})
+    seerr.add_issue_comment.reset_mock()
+    again = _on(make_update(callback_data="tkrd:5", user_id=ADMIN_ID),
+                failed["reply_markup"])
+    await tk_reply_retry(again, ctx)
+    seerr.add_issue_comment.assert_not_awaited()
+    assert again.callback_query.edits[-1]["text"].startswith("That reply is gone.")
+
+
 async def test_reply_from_a_plain_issue_confirmation_ends_with_ticket_back():
     reply = await _reply(_admin_ctx(), _plain_card)
     assert _flat(reply["reply_markup"]) == [CARD_BACK]

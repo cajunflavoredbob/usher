@@ -1347,14 +1347,14 @@ async def refuse_replaced_draft(update, text: str, ctx,
 ISSUE_OWNER_KEY: Final = "issue_chat"
 RQ_OWNER_KEY: Final = "rq_chat"
 REPLY_CHAT_KEY: Final = "tk_reply_chat"
+REPLY_ORIGIN_KEY: Final = "tk_reply_origin"
 # Every user_data marker of a running Reply or Close with comment prompt; the
 # one list that force-end, the prompt's own clear and an error all use.
-REPLY_ORIGIN_KEY: Final = "tk_reply_origin"
 REPLY_MARKER_KEYS: Final = ("tk_reply_id", "tk_close_after", REPLY_ORIGIN_KEY,
                             REPLY_CHAT_KEY)
 # The text of a reply whose post failed, kept for its Try again. Not in
 # REPLY_MARKER_KEYS: the prompt's own clear after the failure must leave it.
-# Try again, or a later reply posted on the same Ticket, drops it.
+# A reply that posts on the same Ticket, a Try again included, drops it.
 REPLY_DRAFT_KEY: Final = "tk_reply_draft"
 # Text typed in the older chat once a newer reply or comment prompt in another
 # chat took the markers over (tickets.py and resolve_flow.py).

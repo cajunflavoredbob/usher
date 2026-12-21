@@ -1845,6 +1845,7 @@ async def _resume_ticket_reply(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         await update.effective_message.reply_text(
             f"Couldn't post comment on #{ticket_id}. {user_friendly_message(exc)}")
         return
+    _drop_draft(ctx, ticket_id)
     await reply_after_write(update, f"💬 Replied to ticket #{ticket_id}.",
                             reply_markup=_result_markup(origin, ticket_id))
 
