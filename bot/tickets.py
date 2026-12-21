@@ -81,10 +81,10 @@ from bot.subtitle_fix import (CHOICE_NONE, CHOICE_SYNC, CHOICE_WRONG,
                               started_text, watch_line)
 from bot.tickets_hub import TICKETS_HUB, list_back_button
 from bot.title_languages import default_language
+from bot.reminder_marks import COMMENT, RESOLVE, own_action
 from bot.shared import (
     filed_by_link,
     mark_followup,
-    own_action,
     REPLACED_PROMPT_TEXT,
     REPLY_CHAT_KEY,
     REPLY_DRAFT_KEY,
@@ -1478,7 +1478,7 @@ async def tk_close_direct(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     try:
         await edit_or_send(q, f"⏳ Closing #{ticket_id}...")
         try:
-            with own_action(ctx.bot_data, "resolve", ticket_id,
+            with own_action(ctx.bot_data, RESOLVE, ticket_id,
                             update.effective_user.id):
                 await seerr.resolve_issue(ticket_id, as_plex_token=None)
         except Exception as exc:
@@ -1704,7 +1704,7 @@ async def _post_reply(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         return ConversationHandler.END
     seerr: SeerrClient = ctx.bot_data["seerr"]
     try:
-        with own_action(ctx.bot_data, "comment", ticket_id,
+        with own_action(ctx.bot_data, COMMENT, ticket_id,
                         update.effective_user.id, text=text):
             await seerr.add_issue_comment(ticket_id, text, as_plex_token=token)
     except PlexTokenInvalidError:
@@ -1753,7 +1753,7 @@ async def _post_reply(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                 else ConversationHandler.END)
     if close_after:
         try:
-            with own_action(ctx.bot_data, "resolve", ticket_id,
+            with own_action(ctx.bot_data, RESOLVE, ticket_id,
                             update.effective_user.id):
                 await seerr.resolve_issue(ticket_id, as_plex_token=None)
         except Exception as exc:
@@ -1846,7 +1846,7 @@ async def _resume_ticket_reply(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         return  # can't happen right after a successful link; guard anyway
     seerr: SeerrClient = ctx.bot_data["seerr"]
     try:
-        with own_action(ctx.bot_data, "comment", ticket_id,
+        with own_action(ctx.bot_data, COMMENT, ticket_id,
                         update.effective_user.id, text=text):
             await seerr.add_issue_comment(ticket_id, text, as_plex_token=token)
     except Exception as exc:

@@ -31,7 +31,6 @@ from bot.shared import (
     new_ticket_dm_kb,
     record_btn,
     reporter_close_button,
-    take_own_action,
     truncate_message,
     watch_now_button,
 )
@@ -166,8 +165,9 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
     if reminder_marks.use_up_live_mark(app.bot_data, ticket_id, comment_text):
         return
     # Who just posted this text through the bot, if anyone: no DM to them.
-    own_actor = take_own_action(app.bot_data, "comment", ticket_id,
-                                text=comment_text)
+    own_actor = reminder_marks.take_own_action(
+        app.bot_data, reminder_marks.COMMENT, ticket_id,
+        text=comment_text)
 
     issue = await _fetch_issue(app, ticket_id)
     reporter_sid = issue_party_ids(issue)[0] if issue is not None else None
@@ -308,7 +308,8 @@ async def handle_seerr_resolved(app: Application, payload: dict) -> None:
             logger.warning("Webhook resolved: missing/invalid ticket_id; dropping")
         return
     # Who just closed it through the bot, if anyone: no DM to them.
-    own_actor = take_own_action(app.bot_data, "resolve", ticket_id)
+    own_actor = reminder_marks.take_own_action(
+        app.bot_data, reminder_marks.RESOLVE, ticket_id)
     # Whatever the DM setting, a closed Ticket gets no follow-up. A Ticket
     # the follow-up job closed for want of a reply already told the Reporter.
     auto_closed = False

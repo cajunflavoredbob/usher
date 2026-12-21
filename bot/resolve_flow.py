@@ -24,6 +24,7 @@ from bot.ask_admin import (DEFAULT_ASK_LABEL, SUBTITLE_ASK_LABEL,
 from bot.callback_prefixes import RESOLVE
 from bot.hub import ticket_end_markup
 from bot.ticket_reporter import read_ticket_reporter
+from bot.reminder_marks import COMMENT, RESOLVE, own_action
 from bot.shared import (
     REPLACED_PROMPT_TEXT,
     DECRYPT_FAILED_MSG,
@@ -33,7 +34,6 @@ from bot.shared import (
     end_action,
     filed_by_link,
     mark_followup,
-    own_action,
     record_btn,
     reporter_close_data,
     prompt_plex_relink,
@@ -203,7 +203,7 @@ async def close_as_reporter(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         as_fixer = reporter is not None and reporter.as_fixer
         seerr: SeerrClient = ctx.bot_data["seerr"]
         try:
-            with own_action(ctx.bot_data, "resolve", ticket_id,
+            with own_action(ctx.bot_data, RESOLVE, ticket_id,
                             update.effective_user.id):
                 await seerr.resolve_issue(ticket_id, as_plex_token=token)
         except PlexTokenInvalidError:
@@ -454,7 +454,7 @@ async def resolve_comment(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int
         _clear_comment_prompt(ctx, update)
         return ConversationHandler.END
     try:
-        with own_action(ctx.bot_data, "comment", ticket_id,
+        with own_action(ctx.bot_data, COMMENT, ticket_id,
                         update.effective_user.id, text=comment):
             await seerr.add_issue_comment(ticket_id, comment, as_plex_token=token)
     except PlexTokenInvalidError:
@@ -486,7 +486,7 @@ async def _resume_resolve_close(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         return  # can't happen right after a successful link; guard anyway
     seerr: SeerrClient = ctx.bot_data["seerr"]
     try:
-        with own_action(ctx.bot_data, "resolve", ticket_id,
+        with own_action(ctx.bot_data, RESOLVE, ticket_id,
                         update.effective_user.id):
             await seerr.resolve_issue(ticket_id, as_plex_token=token)
     except Exception as exc:
@@ -509,7 +509,7 @@ async def _resume_resolve_comment(update: Update, ctx: ContextTypes.DEFAULT_TYPE
         return
     seerr: SeerrClient = ctx.bot_data["seerr"]
     try:
-        with own_action(ctx.bot_data, "comment", ticket_id,
+        with own_action(ctx.bot_data, COMMENT, ticket_id,
                         update.effective_user.id, text=comment):
             await seerr.add_issue_comment(ticket_id, comment, as_plex_token=token)
     except Exception as exc:

@@ -2,7 +2,7 @@
 person just did themselves (#176)."""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -11,7 +11,12 @@ import pytest
 
 from bot import app as app_mod
 from bot.alarms import plex_state
-from bot.shared import (mark_own_action, require_seerr, take_own_action)
+from bot.reminder_marks import (COMMENT, RESOLVE, mark_own_action,
+                                take_own_action)
+from bot.reminder_marks import own_action
+from bot.shared import require_seerr
+from http_util import AmbiguousWriteError, APIError, TransientAPIError
+from seerr import PlexTokenInvalidError
 from bot.tickets import Origin, _post_reply, tk_close_direct
 from bot.webhook_handlers import handle_seerr_comment, handle_seerr_resolved
 from tests._handler_harness import make_ctx, make_link, make_update
@@ -121,6 +126,7 @@ async def test_admin_in_a_group_does_not_get_the_panel_address():
     assert await require_seerr(upd, ctx) is None
     text = upd.effective_message.reply_calls[0]["text"]
     assert "/admin" not in text and "<host>" not in text
+    assert "ask the admin" not in text
 
 
 async def test_admin_in_private_gets_the_panel_address():
@@ -145,7 +151,7 @@ async def test_auto_close_notice_words_the_admins_own_ticket_for_the_admin(
     ctx.bot_data["store"] = fresh_store
     ctx.application.bot_data["store"] = fresh_store
     await _auto_close(ctx.application, fresh_store, row,
-                      __import__("datetime").datetime(2030, 6, 8), 7)
+                      datetime(2030, 6, 8), 7)
     text = ctx.bot.send_message.await_args.kwargs["text"]
     assert ("/issue" in text) is again
     assert "closed ticket #7" in text
@@ -162,21 +168,21 @@ async def test_resolved_without_a_mark_still_tells_both():
 
 async def test_resolved_by_the_reporter_in_the_bot_does_not_dm_them_again():
     app = _app(_issue())
-    mark_own_action(app.bot_data, "resolve", 42, REPORTER_TG)
+    mark_own_action(app.bot_data, RESOLVE, 42, REPORTER_TG)
     await handle_seerr_resolved(app, _payload(reporter="reporterplex"))
     assert _sent(app) == [ADMIN_TG]
 
 
 async def test_resolved_by_the_admin_in_the_bot_does_not_dm_the_admin():
     app = _app(_issue())
-    mark_own_action(app.bot_data, "resolve", 42, ADMIN_TG)
+    mark_own_action(app.bot_data, RESOLVE, 42, ADMIN_TG)
     await handle_seerr_resolved(app, _payload(reporter="reporterplex"))
     assert _sent(app) == [REPORTER_TG]
 
 
 async def test_a_resolve_mark_is_used_once():
     app = _app(_issue())
-    mark_own_action(app.bot_data, "resolve", 42, ADMIN_TG)
+    mark_own_action(app.bot_data, RESOLVE, 42, ADMIN_TG)
     await handle_seerr_resolved(app, _payload(reporter="reporterplex"))
     app.bot.send_message.reset_mock()
     await handle_seerr_resolved(app, _payload(reporter="reporterplex"))
@@ -185,7 +191,7 @@ async def test_a_resolve_mark_is_used_once():
 
 async def test_comment_by_the_admin_in_the_bot_from_another_account_does_not_dm_them():
     app = _app(_issue(commenter_id=VICTIM_SID))
-    mark_own_action(app.bot_data, "comment", 42, ADMIN_TG, text="hello")
+    mark_own_action(app.bot_data, COMMENT, 42, ADMIN_TG, text="hello")
     await handle_seerr_comment(app, _payload(reporter="reporterplex",
                                              commenter="Someone"))
     assert _sent(app) == [REPORTER_TG]
@@ -193,7 +199,7 @@ async def test_comment_by_the_admin_in_the_bot_from_another_account_does_not_dm_
 
 async def test_comment_from_someone_else_still_dms_the_admin_despite_a_mark_for_other_text():
     app = _app(_issue(commenter_id=VICTIM_SID))
-    mark_own_action(app.bot_data, "comment", 42, ADMIN_TG, text="other words")
+    mark_own_action(app.bot_data, COMMENT, 42, ADMIN_TG, text="other words")
     await handle_seerr_comment(app, _payload(reporter="reporterplex",
                                              commenter="Someone"))
     assert _sent(app) == sorted([ADMIN_TG, REPORTER_TG])
@@ -202,10 +208,10 @@ async def test_comment_from_someone_else_still_dms_the_admin_despite_a_mark_for_
 def test_a_mark_runs_out(monkeypatch):
     import time
     bd: dict = {}
-    mark_own_action(bd, "resolve", 5, 1)
+    mark_own_action(bd, RESOLVE, 5, 1)
     real = time.monotonic()
     monkeypatch.setattr(time, "monotonic", lambda: real + 301)
-    assert take_own_action(bd, "resolve", 5) is None
+    assert take_own_action(bd, RESOLVE, 5) is None
 
 
 # --- the bot marks before it calls Seerr -------------------------------------
@@ -216,7 +222,7 @@ async def test_the_admins_close_marks_the_ticket_before_the_close_call():
     seen = []
 
     async def resolve(ticket_id, as_plex_token=None):
-        seen.append(take_own_action(ctx.bot_data, "resolve", ticket_id))
+        seen.append(take_own_action(ctx.bot_data, RESOLVE, ticket_id))
 
     ctx.bot_data["seerr"].resolve_issue = resolve
     await tk_close_direct(make_update(callback_data="tkcd:42", user_id=ADMIN),
@@ -230,7 +236,7 @@ async def test_the_admins_reply_marks_its_text_before_the_comment_call():
     seen = []
 
     async def comment(ticket_id, text, as_plex_token=None):
-        seen.append(take_own_action(ctx.bot_data, "comment", ticket_id,
+        seen.append(take_own_action(ctx.bot_data, COMMENT, ticket_id,
                                     text=text))
 
     ctx.bot_data["seerr"].add_issue_comment = comment
@@ -248,7 +254,7 @@ async def test_the_reporters_close_marks_the_ticket_before_the_close_call():
     seen = []
 
     async def resolve(ticket_id, as_plex_token=None):
-        seen.append(take_own_action(ctx.bot_data, "resolve", ticket_id))
+        seen.append(take_own_action(ctx.bot_data, RESOLVE, ticket_id))
 
     ctx.bot_data["seerr"].resolve_issue = resolve
     upd = make_update(callback_data="x", user_id=REPORTER_TG)
@@ -262,42 +268,82 @@ async def test_the_resumed_close_and_comment_mark_before_their_calls():
     seen = []
 
     async def resolve(ticket_id, as_plex_token=None):
-        seen.append(take_own_action(ctx.bot_data, "resolve", ticket_id))
+        seen.append(take_own_action(ctx.bot_data, RESOLVE, ticket_id))
 
     async def comment(ticket_id, text, as_plex_token=None):
-        seen.append(take_own_action(ctx.bot_data, "comment", ticket_id,
+        seen.append(take_own_action(ctx.bot_data, COMMENT, ticket_id,
                                     text=text))
 
     ctx.bot_data["seerr"].resolve_issue = resolve
     ctx.bot_data["seerr"].add_issue_comment = comment
     upd = make_update(text="x", user_id=REPORTER_TG)
     await _resume_resolve_close(upd, ctx, {"ticket_id": 42})
-    await _resume_resolve_comment(upd, ctx, {"ticket_id": 42, "comment": "c"})
+    await _resume_resolve_comment(upd, ctx, {"ticket_id": 42, COMMENT: "c"})
     assert seen == [REPORTER_TG, REPORTER_TG]
 
 
-async def test_a_failed_close_takes_its_mark_back_so_a_later_close_still_dms():
+async def test_a_failed_close_takes_its_mark_back():
     ctx = make_ctx(admin_id=ADMIN, link=make_link(telegram_id=REPORTER_TG))
-    ctx.bot_data["seerr"].resolve_issue = AsyncMock(side_effect=RuntimeError("x"))
+    ctx.bot_data["seerr"].resolve_issue = AsyncMock(side_effect=APIError("no", status_code=403))
     from bot.resolve_flow import _resume_resolve_close
     await _resume_resolve_close(make_update(text="x", user_id=REPORTER_TG),
                                 ctx, {"ticket_id": 42})
-    assert take_own_action(ctx.bot_data, "resolve", 42) is None
+    assert take_own_action(ctx.bot_data, RESOLVE, 42) is None
 
 
 async def test_a_failed_comment_takes_its_mark_back():
     from bot.resolve_flow import _resume_resolve_comment
     ctx = make_ctx(admin_id=ADMIN, link=make_link(telegram_id=REPORTER_TG))
     ctx.bot_data["seerr"].add_issue_comment = AsyncMock(
-        side_effect=RuntimeError("x"))
+        side_effect=APIError("no", status_code=403))
     await _resume_resolve_comment(make_update(text="x", user_id=REPORTER_TG),
-                                  ctx, {"ticket_id": 42, "comment": "c"})
-    assert take_own_action(ctx.bot_data, "comment", 42, text="c") is None
+                                  ctx, {"ticket_id": 42, COMMENT: "c"})
+    assert take_own_action(ctx.bot_data, COMMENT, 42, text="c") is None
 
 
 async def test_a_failed_admin_close_in_tickets_takes_its_mark_back():
     ctx = make_ctx(admin_id=ADMIN)
-    ctx.bot_data["seerr"].resolve_issue = AsyncMock(side_effect=RuntimeError("x"))
+    ctx.bot_data["seerr"].resolve_issue = AsyncMock(side_effect=APIError("no", status_code=403))
     await tk_close_direct(make_update(callback_data="tkcd:42", user_id=ADMIN),
                           ctx)
-    assert take_own_action(ctx.bot_data, "resolve", 42) is None
+    assert take_own_action(ctx.bot_data, RESOLVE, 42) is None
+
+
+# --- when a failed call takes its mark back ----------------------------------
+
+
+@pytest.mark.parametrize("exc, kept", [
+    (APIError("no", status_code=403), False),
+    (APIError("no", status_code=400), False),
+    (PlexTokenInvalidError(), False),
+    (AmbiguousWriteError(), True),
+    (APIError("down", status_code=502), True),
+    (TransientAPIError("slow"), True),
+    (RuntimeError("dropped"), True),
+])
+def test_only_a_certain_no_takes_the_mark_back(exc, kept):
+    bd: dict = {}
+    with pytest.raises(type(exc)):
+        with own_action(bd, RESOLVE, 5, 1):
+            raise exc
+    assert (take_own_action(bd, RESOLVE, 5) == 1) is kept
+
+
+def test_adding_a_mark_drops_expired_ones(monkeypatch):
+    import time
+    bd: dict = {}
+    mark_own_action(bd, RESOLVE, 5, 1)
+    real = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: real + 301)
+    mark_own_action(bd, RESOLVE, 6, 1)
+    assert len(bd["own_action_marks"]) == 1
+
+
+async def test_a_timed_out_close_keeps_its_mark():
+    from bot.resolve_flow import _resume_resolve_close
+    ctx = make_ctx(admin_id=ADMIN, link=make_link(telegram_id=REPORTER_TG))
+    ctx.bot_data["seerr"].resolve_issue = AsyncMock(
+        side_effect=AmbiguousWriteError())
+    await _resume_resolve_close(make_update(text="x", user_id=REPORTER_TG),
+                                ctx, {"ticket_id": 42})
+    assert take_own_action(ctx.bot_data, RESOLVE, 42) == REPORTER_TG

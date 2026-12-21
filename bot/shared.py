@@ -420,7 +420,7 @@ async def require_seerr(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             text = (f"Usher isn't configured yet. Fill in Seerr settings at "
                     f"http://<host>:{port}/admin")
         else:
-            text = "Usher isn't set up yet: ask the admin to finish configuration."
+            text = "Usher isn't set up yet: its configuration is not finished."
         if reply_markup is None:
             await update.effective_message.reply_text(text)
         else:
@@ -770,60 +770,6 @@ async def mark_followup(bot_data, ticket_id: int, *, closed: bool = False) -> No
     except Exception:
         logger.exception("couldn't update ticket #%d's follow-up record",
                          ticket_id)
-
-
-# Marks for what a person just did through the bot, so the webhook that
-# follows does not DM them about it. In memory, one live mark per use.
-OWN_ACTION_SECONDS = 300
-_OWN_ACTION_KEY = "own_action_marks"
-
-
-def _same_text(text: str) -> str:
-    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
-
-
-def mark_own_action(bot_data, kind: str, ticket_id: int, actor_id: int,
-                    text: Optional[str] = None) -> None:
-    """Say `actor_id` is about to close ("resolve") or comment on a Ticket
-    through the bot; a comment is told by its text."""
-    marks = bot_data.setdefault(_OWN_ACTION_KEY, [])
-    marks.append((time.monotonic() + OWN_ACTION_SECONDS, kind, ticket_id,
-                  actor_id, None if text is None else _same_text(text)))
-
-
-def take_own_action(bot_data, kind: str, ticket_id: int,
-                    text: Optional[str] = None) -> Optional[int]:
-    """The actor of the first live mark for this kind, Ticket and text, which
-    it removes; None when there is none. Expired marks are dropped."""
-    marks = bot_data.get(_OWN_ACTION_KEY)
-    if not marks:
-        return None
-    now = time.monotonic()
-    marks[:] = [m for m in marks if m[0] > now]
-    want = None if text is None else _same_text(text)
-    for m in marks:
-        if m[1] == kind and m[2] == ticket_id and m[4] == want:
-            marks.remove(m)
-            return m[3]
-    return None
-
-
-@contextlib.contextmanager
-def own_action(bot_data, kind: str, ticket_id: int, actor_id: int,
-               text: Optional[str] = None):
-    """Mark the action for the block around the Seerr call; a call that
-    raises takes its mark back, so a later action by someone else still DMs."""
-    mark_own_action(bot_data, kind, ticket_id, actor_id, text=text)
-    try:
-        yield
-    except BaseException:
-        marks = bot_data.get(_OWN_ACTION_KEY, [])
-        want = None if text is None else _same_text(text)
-        for m in reversed(marks):
-            if m[1:] == (kind, ticket_id, actor_id, want):
-                marks.remove(m)
-                break
-        raise
 
 
 def try_begin_action(ctx: ContextTypes.DEFAULT_TYPE, key: str) -> bool:
