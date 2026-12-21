@@ -6,6 +6,7 @@ them."""
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from telegram.ext import ConversationHandler
@@ -358,7 +359,8 @@ async def test_a_show_page_for_someone_offers_request_for_seasons_left(
 ])
 async def test_a_movie_on_its_way_for_someone_offers_request_in_4k_when_allowed_and_no_subscribe(
         perms, expected):
-    ctx = _behalf_ctx(_movie(status=MEDIA_STATUS_PENDING), perms=perms)
+    ctx = _behalf_ctx(_movie(status=MEDIA_STATUS_PENDING))
+    ctx.bot_data["seerr"].get_user_permissions = AsyncMock(return_value=perms)
     await _open(ctx)
     assert _page(ctx)[1] == expected
 

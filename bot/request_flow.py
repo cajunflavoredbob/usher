@@ -618,10 +618,39 @@ async def _refuse_lost_pick(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     return ConversationHandler.END
 
 
+async def _may_offer_4k(ctx: ContextTypes.DEFAULT_TYPE, media_type: str, *,
+                        target: Optional[dict] = None) -> bool:
+    """Whether a 4K offer is made: the requester's permissions allow 4K for
+    the media type and Seerr has a 4K server set up for it. `target` is the
+    Request for someone person: their permissions are read (none read, no
+    4K); without one the gate's cached own permissions apply. An unknown
+    4K setup (failed read) does not hide the offer."""
+    if target is None:
+        perms = ctx.user_data.get("rq_perms", 0)
+    else:
+        try:
+            perms = await ctx.bot_data["seerr"].get_user_permissions(
+                target["seerr_id"])
+        except Exception:
+            logger.debug("picked user's permission read failed (non-fatal)",
+                         exc_info=True)
+            return False
+    if not can_request_4k(perms, media_type):
+        return False
+    try:
+        set_up = await ctx.bot_data["seerr"].four_k_set_up(media_type)
+    except Exception:
+        logger.debug("4K setup read failed (non-fatal)", exc_info=True)
+        return True
+    return set_up is not False
+
+
 def _coverage_verdict(ctx: ContextTypes.DEFAULT_TYPE, media_type: str,
-                      selected: MediaResult) -> tuple[Optional[str], bool]:
+                      selected: MediaResult, *,
+                      may_4k: bool) -> tuple[Optional[str], bool]:
     """Availability checks shared by a /trending tap and the Request on a
-    title page not opened from a search.
+    title page not opened from a search. `may_4k`: the requester is offered
+    4K for a movie (`_may_offer_4k`).
     Returns (toast, force_4k): a toast means "stop here, keep the list";
     force_4k means offer the 4K-only confirm for a movie whose standard
     track is already covered."""
@@ -634,13 +663,12 @@ def _coverage_verdict(ctx: ContextTypes.DEFAULT_TYPE, media_type: str,
         # Standard track already covered. A 4K-permitted user can still
         # want the 4K copy, so pass through to a 4K-only confirm unless
         # the 4K track is covered too.
-        perms = ctx.user_data.get("rq_perms", 0)
         covered_4k = (selected.status_4k or 0) in COVERED_STATUSES
-        if can_request_4k(perms, "movie") and not covered_4k:
+        if may_4k and not covered_4k:
             return None, True
         if status == MEDIA_STATUS_AVAILABLE:
             msg = ("Already available in Plex ✅ (including 4K)"
-                   if covered_4k and can_request_4k(perms, "movie")
+                   if covered_4k and may_4k
                    else "Already available in Plex ✅")
             return msg, False
         return "Already requested. It's on its way ⏳", False
@@ -773,7 +801,10 @@ async def request_from_ticket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
         return ConversationHandler.END
     force_4k = False
     if tapped is not None:
-        refusal, force_4k = _coverage_verdict(ctx, tapped.media_type, tapped)
+        refusal, force_4k = _coverage_verdict(
+            ctx, tapped.media_type, tapped,
+            may_4k=tapped.media_type == "movie"
+            and await _may_offer_4k(ctx, "movie"))
         if refusal:
             # Answer already spent, so the refusal goes out as a message.
             # The list stays, and so does the Hub origin of any flow the
@@ -854,7 +885,9 @@ async def request_from_title_page(update: Update,
         await q.message.reply_text(
             "Couldn't load that title right now. Try again in a bit.")
         return keep
-    refusal, force_4k = _coverage_verdict(ctx, media_type, r)
+    refusal, force_4k = _coverage_verdict(
+        ctx, media_type, r,
+        may_4k=media_type == "movie" and await _may_offer_4k(ctx, "movie"))
     if refusal:
         await q.message.reply_text(f"{r.title}: {refusal}")
         return keep
@@ -1077,8 +1110,7 @@ async def request_pick_media(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
         version=version,
         for_name=target["name"] if target is not None else None,
         quota_line=quota,
-        may_request_4k=can_request_4k(ctx.user_data.get("rq_perms", 0),
-                                      "movie"))
+        may_request_4k=await _may_offer_4k(ctx, "movie", target=target))
     await send_detail_card(ctx, update.effective_chat.id, selected,
                            update.effective_user.id, search=search)
     return RQ_PICK_MEDIA
@@ -1459,8 +1491,7 @@ async def _show_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
         label += f" - {_summarize_seasons(sorted(ctx.user_data.get('rq_selected') or ()))}"
     quota_note = await _quota_line(ctx, update.effective_user.id, media["type"],
                                    target=target)
-    perms = ctx.user_data.get("rq_perms", 0)
-    offer_4k = can_request_4k(perms, media["type"])
+    offer_4k = await _may_offer_4k(ctx, media["type"], target=target)
     force_4k = bool(media.get("force_4k"))
     version = _current_version(ctx)
 

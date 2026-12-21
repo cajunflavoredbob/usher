@@ -89,6 +89,8 @@ class NothingToRequestError(PermanentAPIError):
 # doesn't blow up FD count.
 _USER_CLIENT_TTL_S = 300.0
 _USER_CLIENT_MAX = 32
+# How long the public-settings read behind four_k_set_up is reused.
+_FOUR_K_SETUP_TTL_S = 300.0
 # Grace before an evicted/expired user client is actually closed; see
 # const.CLIENT_CLOSE_GRACE_S (must outlive a full retry chain, shared with
 # bot/app.py's hot-reload close so the two can't drift).
@@ -879,6 +881,39 @@ class SeerrClient:
         data = _json_or_raise(r, what="own user profile")
         perms = data.get("permissions")
         return perms if isinstance(perms, int) else 0
+
+    async def get_user_permissions(self, seerr_user_id: int) -> int:
+        """Another Seerr user's permission bitmask, read with the admin key.
+        Raises APIError on failure. Backs the 4K offer during Request for
+        someone, where Seerr checks the picked User's rights, not the Admin's."""
+        r = await execute(self._client, "GET", f"/user/{seerr_user_id}",
+                          service=_SERVICE)
+        data = _json_or_raise(r, what="user profile")
+        perms = data.get("permissions")
+        return perms if isinstance(perms, int) else 0
+
+    async def four_k_set_up(self, media_type: str) -> Optional[bool]:
+        """Whether Seerr has a 4K server set up for the media type ("movie"
+        or "tv"), from its public settings (movie4kEnabled, series4kEnabled).
+        Cached for _FOUR_K_SETUP_TTL_S. None when the read fails or the answer
+        is missing: the caller keeps offering 4K as before. A failure is not
+        cached."""
+        now = time.monotonic()
+        cached = getattr(self, "_four_k_setup", None)
+        if cached is None or cached[0] <= now:
+            try:
+                r = await execute(self._client, "GET", "/settings/public",
+                                  service=_SERVICE)
+                data = _json_or_raise(r, what="public settings")
+            except Exception:
+                logger.debug("4K setup lookup failed", exc_info=True)
+                return None
+            cached = (now + _FOUR_K_SETUP_TTL_S, {
+                "movie": data.get("movie4kEnabled"),
+                "tv": data.get("series4kEnabled")})
+            self._four_k_setup = cached
+        flag = cached[1].get(media_type)
+        return flag if isinstance(flag, bool) else None
 
     async def get_webhook_notification_settings(self) -> tuple[bool, int]:
         """Seerr's webhook notification-agent settings (admin key):
