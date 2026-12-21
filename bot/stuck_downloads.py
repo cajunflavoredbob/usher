@@ -462,7 +462,9 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
     # could not be read stay.
     # A row whose cleared DM never went out but that is flagged again starts
     # over as a new one.
-    for key in [k for k, r in by_key.items() if r.cleared and k in flagged]:
+    # One the Admin removed from the DM stays until it leaves the queue.
+    for key in [k for k, r in by_key.items() if r.cleared and k in flagged
+                and k not in _admin_removed(ctx.bot_data)]:
         await store.delete_stuck_download(*key)
         del by_key[key]
     live_owners = {w.owner for w in watches}
@@ -487,6 +489,7 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
         ended = _row_owner(row) not in live_owners
         if not (row.cleared or row.admin_msg_id):
             await store.delete_stuck_download(*key)   # never told: silent
+            _admin_removed(ctx.bot_data).discard(key)
             continue
         if key in _admin_removed(ctx.bot_data):
             # The Admin removed it from the DM: no DM about their own tap.
@@ -496,18 +499,21 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
         if ended:
             # No live watch looked at this download. Ask the queue whether
             # it is still blocked; an unreadable queue keeps the row.
+            client = ctx.bot_data.get(row.app)
             if scope in queues:
                 recs = queues[scope]
+            elif client is None:
+                recs = None         # the app is not set up: cannot be told
             else:
-                client = ctx.bot_data.get(row.app)
                 try:
                     recs = list(await client.get_queue_records(row.arr_item_id))
                 except Exception as exc:
                     logger.warning("Stuck download check: queue read failed: "
                                    "%s", exc)
                     continue
-            ended = any(isinstance(r, dict) and r.get("downloadId") == key[1]
-                        and is_flagged(r) for r in recs)
+            ended = recs is None or any(
+                isinstance(r, dict) and r.get("downloadId") == key[1]
+                and is_flagged(r) for r in recs)
         await store.mark_stuck_cleared(*key)
         # A tap may have landed since the rows were read.
         if key in _admin_removed(ctx.bot_data):
@@ -518,6 +524,7 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
                            reply_to=row.admin_msg_id)
         if sent is not None:
             await store.delete_stuck_download(*key)
+            _admin_removed(ctx.bot_data).discard(key)
 
     # Flagged now: start or keep the clock, and tell once when it is up.
     first_seen: dict[Key, datetime] = {}
@@ -537,6 +544,8 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
     for key, entry in flagged.items():
         watch = entry["watch"]
         row = by_key.get(key)
+        if row is None and key in _admin_removed(ctx.bot_data):
+            continue                # the Admin removed it: no new row or DM
         if row is None:
             label = watch.label
             who = await _who(ctx, watch.user_id)
