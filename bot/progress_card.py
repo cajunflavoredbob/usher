@@ -470,7 +470,8 @@ _DECLINED_LINE_ADMIN = "🚫 Declined."
 
 def _final_line(nt: str, card, app) -> Optional[str]:
     """The terminal line for the card, worded for who views it: the Admin's
-    own chat never says the admin was told or declined."""
+    own chat never says the admin was told, or that it was declined by the
+    admin."""
     line = _FINAL_LINES.get(nt)
     in_admin_chat = (card.get("chat_id") is not None
                      and card["chat_id"] == app.bot_data.get("admin_id"))

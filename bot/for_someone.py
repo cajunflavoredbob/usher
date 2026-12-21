@@ -5,8 +5,9 @@ webhook then names the picked User as requester, so without a mark the Admin
 would get a "New request" DM about the Request they just made. `create_for`
 marks the Request while it is filed; `claim_if_admins_own` finds the mark and,
 on the first webhook that fits, also sets the mark's id.
-Once the create answer sets the id, the mark matches by id, so a later Request
-for the same title or User is not swallowed. A webhook that arrives before
+Once the id is set (by the first fitting webhook or the create answer), the
+mark matches by id, so a later Request for the same title or User is not
+swallowed. A webhook that arrives before
 the answer is matched by media, seasons, 4K and requester. The mark is in
 memory and lasts MARK_TTL_S.
 
