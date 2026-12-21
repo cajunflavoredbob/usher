@@ -317,7 +317,9 @@ async def rq_list_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
     regular user may only delete their own request while it is PENDING, so
     a stale button (approved meanwhile, someone else's id) fails safely and
     the message says why. The admin key is not bound by that rule, so the
-    admin's cancel checks the Request is still pending first."""
+    admin's cancel checks the Request is still pending first. For the Admin,
+    a tap on another User's pending Request declines it instead
+    (`_is_someone_elses`)."""
     q = update.callback_query
     # Keep the back row when the tapped list carried it (opened from the Hub).
     hub = REQUESTS_HUB if came_from_hub(q.message, REQUESTS_HUB) else None
