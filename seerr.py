@@ -152,6 +152,17 @@ def can_request_4k(permissions: int, media_type: str) -> bool:
     return bool(permissions & PERMISSION_REQUEST_4K_TV)
 
 
+async def four_k_not_ruled_out(client: "SeerrClient", media_type: str) -> bool:
+    """False only when Seerr says no default 4K server is set up for the
+    media type; a failed or missing read keeps the 4K offer."""
+    try:
+        set_up = await client.four_k_set_up(media_type)
+    except Exception:
+        logger.debug("4K setup read failed (non-fatal)", exc_info=True)
+        return True
+    return set_up is not False
+
+
 @dataclass
 class MediaResult:
     """One search hit from Seerr."""
@@ -893,8 +904,10 @@ class SeerrClient:
         return perms if isinstance(perms, int) else 0
 
     async def four_k_set_up(self, media_type: str) -> Optional[bool]:
-        """Whether Seerr has a 4K server set up for the media type ("movie"
-        or "tv"), from its public settings (movie4kEnabled, series4kEnabled).
+        """Whether a default 4K server is set up in Seerr for the media type
+        ("movie" or "tv"), from its public settings (movie4kEnabled,
+        series4kEnabled), which Seerr sets true only for a 4K server marked
+        default.
         Cached for _FOUR_K_SETUP_TTL_S. None when the read fails or the answer
         is missing: the caller keeps offering 4K as before. A failure is not
         cached."""

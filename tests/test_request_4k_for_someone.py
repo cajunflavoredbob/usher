@@ -1,12 +1,11 @@
 """#169: a 4K offer follows the requester's own Seerr permissions (the picked
 User's during Request for someone, the Admin's own again once it ends) and is
-made only when Seerr has a 4K server set up for the media type."""
+made only when a default 4K server is set up in Seerr for the media type."""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock
 
 import httpx
-import pytest
 
 import seerr as seerr_mod
 from bot.request_flow import _show_confirm, request_from_ticket
@@ -73,7 +72,7 @@ async def test_confirm_for_someone_offers_no_4k_when_their_permissions_cannot_be
     assert await _confirm_buttons(ctx) == ["✅ Request", "🛑 Cancel"]
 
 
-async def test_the_admins_own_permissions_are_back_once_the_pick_is_gone():
+async def test_without_a_pick_the_admins_own_permissions_decide_4k():
     ctx = _admin_ctx(person_perms=0, behalf=False)
     assert await _confirm_buttons(ctx) == ["✅ Request", "✨ 4K", "🛑 Cancel"]
     ctx.bot_data["seerr"].get_user_permissions.assert_not_awaited()
@@ -104,6 +103,13 @@ async def test_confirm_for_a_show_asks_about_the_series_4k_setup():
         rq_selected={1})
     assert await _confirm_buttons(ctx) == ["✅ Request", "🛑 Cancel"]
     ctx.bot_data["seerr"].four_k_set_up.assert_awaited_once_with("tv")
+
+
+async def test_a_4k_only_confirm_reads_no_permissions_or_4k_setup():
+    ctx = _admin_ctx(behalf=False)
+    ctx.user_data["rq_media"]["force_4k"] = True
+    assert await _confirm_buttons(ctx) == ["✨ Request in 4K", "🛑 Cancel"]
+    ctx.bot_data["seerr"].four_k_set_up.assert_not_awaited()
 
 
 async def _tap_available_movie(ctx):
@@ -155,7 +161,7 @@ def _client(monkeypatch, handler) -> SeerrClient:
     return SeerrClient("http://seerr.test", "key")
 
 
-async def test_four_k_set_up_reads_the_public_settings_once_per_ttl(monkeypatch):
+async def test_four_k_set_up_reads_the_public_settings_once_for_both_media_types(monkeypatch):
     seen = []
 
     def handler(request):
@@ -164,10 +170,12 @@ async def test_four_k_set_up_reads_the_public_settings_once_per_ttl(monkeypatch)
                                          "series4kEnabled": False})
 
     client = _client(monkeypatch, handler)
-    assert await client.four_k_set_up("movie") is True
-    assert await client.four_k_set_up("tv") is False
-    assert seen == ["/api/v1/settings/public"]
-    await client.close()
+    try:
+        assert await client.four_k_set_up("movie") is True
+        assert await client.four_k_set_up("tv") is False
+        assert seen == ["/api/v1/settings/public"]
+    finally:
+        await client.close()
 
 
 async def test_four_k_set_up_is_unknown_on_a_failed_read_and_the_failure_is_not_cached(monkeypatch):
@@ -175,15 +183,19 @@ async def test_four_k_set_up_is_unknown_on_a_failed_read_and_the_failure_is_not_
         200, json={"movie4kEnabled": False, "series4kEnabled": False})]
 
     client = _client(monkeypatch, lambda request: answers.pop(0))
-    assert await client.four_k_set_up("movie") is None
-    assert await client.four_k_set_up("movie") is False
-    await client.close()
+    try:
+        assert await client.four_k_set_up("movie") is None
+        assert await client.four_k_set_up("movie") is False
+    finally:
+        await client.close()
 
 
 async def test_four_k_set_up_is_unknown_when_the_flag_is_missing(monkeypatch):
     client = _client(monkeypatch, lambda request: httpx.Response(200, json={}))
-    assert await client.four_k_set_up("movie") is None
-    await client.close()
+    try:
+        assert await client.four_k_set_up("movie") is None
+    finally:
+        await client.close()
 
 
 async def test_get_user_permissions_reads_that_users_profile(monkeypatch):
@@ -194,6 +206,8 @@ async def test_get_user_permissions_reads_that_users_profile(monkeypatch):
         return httpx.Response(200, json={"id": 21, "permissions": 2048})
 
     client = _client(monkeypatch, handler)
-    assert await client.get_user_permissions(21) == 2048
-    assert seen == ["/api/v1/user/21"]
-    await client.close()
+    try:
+        assert await client.get_user_permissions(21) == 2048
+        assert seen == ["/api/v1/user/21"]
+    finally:
+        await client.close()

@@ -38,6 +38,7 @@ from seerr import (
     MEDIA_STATUS_PROCESSING,
     MediaResult,
     can_request_4k,
+    four_k_not_ruled_out,
 )
 
 from bot.follows import subscribe_state
@@ -140,12 +141,7 @@ async def _may_request_4k(ctx, viewer_id: int) -> bool:
         return False
     if not can_request_4k(perms, "movie"):
         return False
-    try:
-        set_up = await ctx.bot_data["seerr"].four_k_set_up("movie")
-    except Exception:
-        logger.debug("4K setup lookup failed", exc_info=True)
-        return True
-    return set_up is not False
+    return await four_k_not_ruled_out(ctx.bot_data["seerr"], "movie")
 
 
 async def _told_on_arrival(bot_data: dict, viewer_id: int,

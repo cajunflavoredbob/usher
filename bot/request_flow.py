@@ -26,7 +26,9 @@ superseded message from an earlier /request toast instead of acting on (or
 ending) the current flow.
 
 4K is offered on a search's title page and on the confirm screen only to
-users whose Seerr permissions allow it. Known limitation: the TV season
+users whose Seerr permissions allow it (the picked User's, during Request
+for someone) and only when a default 4K server is set up in Seerr for the
+media type. Known limitation: the TV season
 picker marks availability on the standard track only, so re-requesting a
 standard-available season in 4K needs the Seerr UI for now."""
 from __future__ import annotations
@@ -64,6 +66,7 @@ from seerr import (
     RequestPermissionError,
     SeerrClient,
     can_request_4k,
+    four_k_not_ruled_out,
 )
 from store import UserStore
 
@@ -621,7 +624,7 @@ async def _refuse_lost_pick(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
 async def _may_offer_4k(ctx: ContextTypes.DEFAULT_TYPE, media_type: str, *,
                         target: Optional[dict] = None) -> bool:
     """Whether a 4K offer is made: the requester's permissions allow 4K for
-    the media type and Seerr has a 4K server set up for it. `target` is the
+    the media type and a default 4K server is set up in Seerr for it. `target` is the
     Request for someone person: their permissions are read (none read, no
     4K); without one the gate's cached own permissions apply. An unknown
     4K setup (failed read) does not hide the offer."""
@@ -637,12 +640,7 @@ async def _may_offer_4k(ctx: ContextTypes.DEFAULT_TYPE, media_type: str, *,
             return False
     if not can_request_4k(perms, media_type):
         return False
-    try:
-        set_up = await ctx.bot_data["seerr"].four_k_set_up(media_type)
-    except Exception:
-        logger.debug("4K setup read failed (non-fatal)", exc_info=True)
-        return True
-    return set_up is not False
+    return await four_k_not_ruled_out(ctx.bot_data["seerr"], media_type)
 
 
 def _coverage_verdict(ctx: ContextTypes.DEFAULT_TYPE, media_type: str,
@@ -1491,8 +1489,9 @@ async def _show_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
         label += f" - {_summarize_seasons(sorted(ctx.user_data.get('rq_selected') or ()))}"
     quota_note = await _quota_line(ctx, update.effective_user.id, media["type"],
                                    target=target)
-    offer_4k = await _may_offer_4k(ctx, media["type"], target=target)
     force_4k = bool(media.get("force_4k"))
+    offer_4k = (not force_4k
+                and await _may_offer_4k(ctx, media["type"], target=target))
     version = _current_version(ctx)
 
     text = f"Request <b>{html.escape(label)}</b>?"
