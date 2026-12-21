@@ -517,9 +517,14 @@ async def apply_webhook_event(app, nt: str, media_type: str,
     if final is None:
         return
     for card in cards:
+        line = final
+        if (nt == "MEDIA_FAILED" and card.get("chat_id") is not None
+                and card["chat_id"] == app.bot_data.get("admin_id")):
+            # The Admin's own card says nothing about telling the admin.
+            line = _FAILED_LINE_NO_ALARM
         # Delete first: the poller guards its progress edits on the row
         # still existing, so removing the row before painting the terminal
         # line closes the overwrite race (a mid-tick poller would otherwise
         # stamp stale progress over the final state).
         await store.delete_progress_card(card["id"])
-        await _edit_card(ctx, card, final, footer=False)
+        await _edit_card(ctx, card, line, footer=False)

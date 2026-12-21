@@ -552,8 +552,31 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
             logger.exception("Stuck download DM sent but not recorded")
             continue
         _told.pop(key, None)
+        await _tell_picked_user(ctx, watch)
     for key in [k for k in _told if k not in flagged]:
         del _told[key]
+
+
+async def _tell_picked_user(ctx, watch) -> None:
+    """A Request the Admin filed for someone has its card in the Admin's chat,
+    so the picked User is told once, by DM, that it waits on the Admin."""
+    admin_id = ctx.bot_data.get("admin_id")
+    card = watch.source
+    if (watch.kind != "request" or not admin_id
+            or card.get("chat_id") != admin_id or watch.user_id == admin_id):
+        return
+    try:
+        cfg = ctx.bot_data["settings_store"].settings
+        if not cfg.tg_notify_requester:
+            return
+        await ctx.bot.send_message(
+            chat_id=watch.user_id, parse_mode="HTML",
+            text=(f"📥 <b>{html.escape(clip(watch.label))}</b> has downloaded, "
+                  "but it needs the Admin to finish adding it. They've been "
+                  "told."))
+    except Exception as exc:
+        logger.warning("Couldn't tell telegram_id=%s about a Stuck download: %s",
+                       watch.user_id, exc)
 
 
 # --- /status -----------------------------------------------------------------
@@ -583,8 +606,13 @@ async def card_state(ctx, fix) -> Optional[tuple[str, Optional[InlineKeyboardBut
 async def request_card_state(ctx, card: Mapping
                              ) -> Optional[tuple[str, Optional[InlineKeyboardButton]]]:
     """The same for a Request Progress card (a row of `request_watches`)."""
+    # The card is worded for whoever views it: one in the Admin's chat is
+    # the Admin's, even when its row belongs to the picked User.
+    admin_id = ctx.bot_data.get("admin_id")
+    viewer = (card["chat_id"] if card.get("chat_id") == admin_id
+              else card["user_id"])
     return await _holder_state(ctx, lambda r: r.card_id == card["id"],
-                               lambda: card["user_id"])
+                               lambda: viewer)
 
 
 async def _holder_state(ctx, mine, holder

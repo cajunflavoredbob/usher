@@ -94,6 +94,7 @@ from bot.callback_prefixes import (
     TITLE_REQUEST,
     REQUESTS_NEW,
 )
+from bot import for_someone
 from bot.discover_hub import DISCOVER_HUB
 from bot.follows import subscribe_button, subscribe_state
 from bot.hub import (
@@ -1677,15 +1678,20 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
 
     seerr: SeerrClient = ctx.bot_data["seerr"]
     who = target["name"] if target else None
+    create_kwargs = dict(
+        media_type=media["type"],
+        tmdb_id=media["tmdb_id"],
+        seasons=seasons,
+        is4k=is4k,
+        as_plex_token=token,
+        user_id=target["seerr_id"] if target else None,
+    )
     try:
-        created = await seerr.create_request(
-            media_type=media["type"],
-            tmdb_id=media["tmdb_id"],
-            seasons=seasons,
-            is4k=is4k,
-            as_plex_token=token,
-            user_id=target["seerr_id"] if target else None,
-        )
+        if target:
+            created = await for_someone.create_for(
+                ctx.bot_data, seerr, **create_kwargs)
+        else:
+            created = await seerr.create_request(**create_kwargs)
     except PlexTokenInvalidError:
         # The resume carries this request itself, never the draft in
         # user_data: a /request started meanwhile and ended by a command
@@ -1803,6 +1809,11 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         # same show.
         seasons=(sorted(created.seasons or seasons)
                  if media["type"] == "tv" else None))
+    if target:
+        # The picked User's one message; they get no card of their own.
+        await for_someone.notify_picked_user(
+            ctx.bot, ctx.bot_data, admin_id=update.effective_user.id,
+            target=target, label=label, approved=approved)
     _clear_finished_rq_state(ctx, update)
     return ConversationHandler.END
 

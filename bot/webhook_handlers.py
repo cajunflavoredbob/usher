@@ -13,7 +13,7 @@ from telegram.ext import Application
 from seerr import SeerrClient
 from store import AUTO_CLOSE_NOTE_PREFIX, UserStore
 
-from bot import reminder_marks
+from bot import for_someone, reminder_marks
 from bot.auto_retry import (enqueue_failed_request, final_failure_texts,
                             is_admin_chat, wait_words)
 from bot.callback_prefixes import TK_OPEN, TK_REPLY
@@ -729,7 +729,13 @@ async def handle_seerr_media(app: Application, payload: dict) -> None:
 
     # The admin line is skipped when the admin is the requester: their own
     # request coming back as "New request" is noise.
-    if admin_line and admin_id and not requester_is_admin:
+    # The Admin's own Request for someone: they just saw its confirmation.
+    own_for_someone = (nt in ("MEDIA_PENDING", "MEDIA_AUTO_APPROVED")
+                       and for_someone.is_admins_own(
+                           app.bot_data, request_id, media.get("media_type"),
+                           coerce_tmdb_id(media.get("tmdbId")),
+                           requester_seerr_id))
+    if admin_line and admin_id and not requester_is_admin and not own_for_someone:
         # Approve/Decline (pending) or Retry (failed), plus Open in Seerr;
         # see bot.request_admin.
         await _dm(admin_id, admin_line, with_requester=True,
