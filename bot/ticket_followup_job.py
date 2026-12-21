@@ -32,6 +32,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+import telegram.error
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
@@ -209,7 +210,12 @@ def _title(row: TicketFollowup) -> str:
 async def _ask_reporter(app, store: UserStore, row: TicketFollowup,
                         now: datetime) -> None:
     """The question goes to the Reporter's private chat, never the chat the
-    Ticket was filed in. A failed send is logged and not retried."""
+    Ticket was filed in. It is claimed before the send. A send that
+    definitely did not go out (a flood wait, a dropped connection) gives the
+    claim back, so the next run asks again. A refused send (the Reporter
+    blocked the bot) is not retried and ends the follow-up for the Ticket, so
+    it is never auto-closed for silence. A timed-out or unknown failure may
+    have arrived: the claim stays and the question is not sent twice."""
     if not await store.claim_ticket_followup_step(
             row.ticket_id, FOLLOWUP_ASKED, db_time(now)):
         return
@@ -220,10 +226,26 @@ async def _ask_reporter(app, store: UserStore, row: TicketFollowup,
                 f"Is <b>{_title(row)}</b> working now?\n"
                 f"Ticket #{row.ticket_id}"),
             reply_markup=_asked_markup(row.ticket_id))
-        record_btn(app, row.user_id, sent)
+    except (telegram.error.Forbidden, telegram.error.BadRequest):
+        logger.warning("ticket #%d follow-up question refused by Telegram; "
+                       "not retried, not auto-closed", row.ticket_id,
+                       exc_info=True)
+        await mark_followup(app.bot_data, row.ticket_id)
+        return
+    except telegram.error.TimedOut:
+        logger.warning("ticket #%d follow-up question not confirmed (it may "
+                       "have gone out); not sent again", row.ticket_id)
+        return
+    except (telegram.error.RetryAfter, telegram.error.NetworkError):
+        logger.warning("ticket #%d follow-up question not sent; will retry",
+                       row.ticket_id, exc_info=True)
+        await store.release_ticket_followup_step(row.ticket_id, FOLLOWUP_ASKED)
+        return
     except Exception:
         logger.exception("ticket #%d follow-up question failed (not retried)",
                          row.ticket_id)
+        return
+    record_btn(app, row.user_id, sent)
 
 
 async def _auto_close(app, store: UserStore, row: TicketFollowup,

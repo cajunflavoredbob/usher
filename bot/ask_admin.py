@@ -91,25 +91,38 @@ async def is_subtitle_ticket(ctx, ticket_id: int,
     the Mark Failed button do not apply. It is one when its Seerr issue type
     is Subtitles (pass issue_type when the issue is already fetched, else it is
     read here) or when a subtitle fix row is filed for it (the daily prune
-    drops finished rows after 7 days, the issue type stays). An error reading
-    the issue type is logged and the fix-row lookup decides; an error in that
-    lookup gives False (the release wording) unless the issue type is already
-    Subtitles. It never raises."""
+    drops finished rows after 7 days, the issue type stays). A Subtitles
+    Ticket with no subtitle service connected and an Auto-fix row is not one:
+    that Fix replaced the file, so the release wording applies. An error
+    reading the issue type is logged and the fix-row lookup decides; an error
+    in that lookup gives False (the release wording) unless the issue type is
+    already Subtitles. It never raises."""
     if issue_type is None:
         try:
             issue_type = (await ctx.bot_data["seerr"].get_issue(ticket_id)).issue_type
         except Exception as exc:
             logger.warning("ask admin: couldn't read the issue type for #%d: %s",
                            ticket_id, exc)
-    if issue_type == ISSUE_TYPE_SUBTITLES:
-        return True
     store = ctx.bot_data["store"]
     try:
-        return await store.latest_subtitle_search_for_ticket(ticket_id) is not None
+        if await store.latest_subtitle_search_for_ticket(ticket_id) is not None:
+            return True
     except Exception as exc:
         logger.warning("ask admin: couldn't look up the subtitle fix for #%d: %s",
                        ticket_id, exc)
+        return issue_type == ISSUE_TYPE_SUBTITLES
+    if issue_type != ISSUE_TYPE_SUBTITLES:
         return False
+    if ctx.bot_data.get("bazarr") is not None:
+        return True
+    # No subtitle service: a Subtitles Ticket's Auto-fix deleted the file and
+    # searched again, so a Repeat is about the release, not the subtitles.
+    try:
+        return await store.latest_autofix_for_ticket(ticket_id) is None
+    except Exception as exc:
+        logger.warning("ask admin: couldn't look up the Fix for #%d: %s",
+                       ticket_id, exc)
+        return True
 
 
 async def _build_admin_dm(ctx, ticket_id: int, ticket,
