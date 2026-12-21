@@ -465,6 +465,22 @@ _FINAL_LINES = {
 # "The admin has been notified" must not survive on the card when the
 # failed-download alarm is off (same rule as the requester DM copy).
 _FAILED_LINE_NO_ALARM = "⚠️ Download failed."
+_DECLINED_LINE_ADMIN = "🚫 Declined."
+
+
+def _final_line(nt: str, card, app) -> Optional[str]:
+    """The terminal line for the card, worded for who views it: the Admin's
+    own chat never says the admin was told or declined."""
+    line = _FINAL_LINES.get(nt)
+    in_admin_chat = (card.get("chat_id") is not None
+                     and card["chat_id"] == app.bot_data.get("admin_id"))
+    if nt == "MEDIA_FAILED" and (
+            in_admin_chat
+            or not app.bot_data["settings_store"].settings.tg_notify_admin_failed):
+        return _FAILED_LINE_NO_ALARM
+    if nt == "MEDIA_DECLINED" and in_admin_chat:
+        return _DECLINED_LINE_ADMIN
+    return line
 
 
 async def apply_webhook_event(app, nt: str, media_type: str,
@@ -510,18 +526,10 @@ async def apply_webhook_event(app, nt: str, media_type: str,
                 await store.update_progress_card(card["id"], status="grabbing")
                 await _edit_card(ctx, card, APPROVED_LINE)
         return
-    final = _FINAL_LINES.get(nt)
-    if (nt == "MEDIA_FAILED" and not
-            app.bot_data["settings_store"].settings.tg_notify_admin_failed):
-        final = _FAILED_LINE_NO_ALARM
-    if final is None:
+    if nt not in _FINAL_LINES:
         return
     for card in cards:
-        line = final
-        if (nt == "MEDIA_FAILED" and card.get("chat_id") is not None
-                and card["chat_id"] == app.bot_data.get("admin_id")):
-            # The Admin's own card says nothing about telling the admin.
-            line = _FAILED_LINE_NO_ALARM
+        line = _final_line(nt, card, app)
         # Delete first: the poller guards its progress edits on the row
         # still existing, so removing the row before painting the terminal
         # line closes the overwrite race (a mid-tick poller would otherwise

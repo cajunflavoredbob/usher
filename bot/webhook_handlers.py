@@ -548,7 +548,8 @@ def _requested_seasons_note(payload: dict) -> str:
 
 async def _resolve_requester(app: Application, request_block: dict,
                              fallback_username: str):
-    """Resolve the webhook's requester to (link, requester_seerr_id).
+    """Resolve the webhook's requester to (link, requester_seerr_id, request),
+    where `request` is the fetched Request or None when it could not be.
 
     Primary path: fetch the request by id (admin key) and join on the
     numeric Seerr user id -- display names are user-editable in Seerr, so
@@ -567,13 +568,13 @@ async def _resolve_requester(app: Application, request_block: dict,
             req = await seerr.get_request(request_id)
             if req.requested_by_id is not None:
                 link = await store.find_by_seerr_id(req.requested_by_id)
-                return link, req.requested_by_id
+                return link, req.requested_by_id, req
         except Exception:
             logger.debug("requester resolution via request id failed; "
                          "falling back to username match", exc_info=True)
     if fallback_username:
-        return await store.find_by_plex_username(fallback_username), None
-    return None, None
+        return await store.find_by_plex_username(fallback_username), None, None
+    return None, None, None
 
 
 async def handle_seerr_media(app: Application, payload: dict) -> None:
@@ -620,7 +621,7 @@ async def handle_seerr_media(app: Application, payload: dict) -> None:
     except (TypeError, ValueError):
         request_id = None
 
-    link, requester_seerr_id = await _resolve_requester(
+    link, requester_seerr_id, fetched_request = await _resolve_requester(
         app, request, requester_username)
     if link is None and (requester_username or requester_seerr_id):
         logger.info("Webhook media event %s: requester '%s' not linked in Usher",
@@ -731,10 +732,8 @@ async def handle_seerr_media(app: Application, payload: dict) -> None:
     # request coming back as "New request" is noise.
     # The Admin's own Request for someone: they just saw its confirmation.
     own_for_someone = (nt in ("MEDIA_PENDING", "MEDIA_AUTO_APPROVED")
-                       and for_someone.is_admins_own(
-                           app.bot_data, request_id, media.get("media_type"),
-                           coerce_tmdb_id(media.get("tmdbId")),
-                           requester_seerr_id))
+                       and for_someone.claim_if_admins_own(
+                           app.bot_data, request_id, fetched_request))
     if admin_line and admin_id and not requester_is_admin and not own_for_someone:
         # Approve/Decline (pending) or Retry (failed), plus Open in Seerr;
         # see bot.request_admin.

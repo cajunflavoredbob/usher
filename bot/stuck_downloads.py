@@ -47,6 +47,7 @@ from telegram.error import (BadRequest, NetworkError, RetryAfter,
                             TelegramError, TimedOut)
 from telegram.ext import ContextTypes
 
+from bot.for_someone import send_requester_dm
 from bot.callback_prefixes import STUCK_IMPORT, STUCK_PING, STUCK_REMOVE
 from bot.hub import keyboard_callbacks
 from bot.htmlcap import cap_html, clip
@@ -552,31 +553,32 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
             logger.exception("Stuck download DM sent but not recorded")
             continue
         _told.pop(key, None)
-        await _tell_picked_user(ctx, watch)
+        await _tell_picked_users(ctx, watches, (key[0], entry["item"]),
+                                 entry["records"])
     for key in [k for k in _told if k not in flagged]:
         del _told[key]
 
 
-async def _tell_picked_user(ctx, watch) -> None:
+async def _tell_picked_users(ctx, watches, scope, records) -> None:
     """A Request the Admin filed for someone has its card in the Admin's chat,
-    so the picked User is told once, by DM, that it waits on the Admin."""
+    so each picked User whose card tracks this download is told once, by DM,
+    that it waits on the Admin."""
     admin_id = ctx.bot_data.get("admin_id")
-    card = watch.source
-    if (watch.kind != "request" or not admin_id
-            or card.get("chat_id") != admin_id or watch.user_id == admin_id):
+    if not admin_id:
         return
-    try:
-        cfg = ctx.bot_data["settings_store"].settings
-        if not cfg.tg_notify_requester:
-            return
-        await ctx.bot.send_message(
-            chat_id=watch.user_id, parse_mode="HTML",
-            text=(f"📥 <b>{html.escape(clip(watch.label))}</b> has downloaded, "
-                  "but it needs the Admin to finish adding it. They've been "
-                  "told."))
-    except Exception as exc:
-        logger.warning("Couldn't tell telegram_id=%s about a Stuck download: %s",
-                       watch.user_id, exc)
+    told: set[int] = set()
+    for watch in watches:
+        if (watch.kind != "request" or watch.scope != scope
+                or watch.source.get("chat_id") != admin_id
+                or watch.user_id == admin_id or watch.user_id in told
+                or not any(watch.counts(r) for r in records)):
+            continue
+        told.add(watch.user_id)
+        await send_requester_dm(
+            ctx.bot, ctx.bot_data, watch.user_id,
+            f"📥 <b>{html.escape(clip(watch.label))}</b> has downloaded, "
+            "but it needs the Admin to finish adding it. The Admin has been "
+            "told.")
 
 
 # --- /status -----------------------------------------------------------------
