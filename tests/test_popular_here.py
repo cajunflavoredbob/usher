@@ -72,8 +72,9 @@ async def test_popular_lists_both_stats_in_order_with_tmdb_buttons():
     assert {k["stat_id"] for k in kwargs} == {"popular_movies", "popular_tv"}
     assert all(k["time_range"] == 7 for k in kwargs)
     cbs = _cbs(edit["reply_markup"])
-    assert "rqfi:movie:111" in cbs and "rqfi:tv:333" in cbs
     assert any(c.startswith("dvi:") and c.endswith(":movie:111") for c in cbs)
+    assert any(c.startswith("dvi:") and c.endswith(":tv:333") for c in cbs)
+    assert not any(c.startswith("rqfi:") for c in cbs)
 
 
 async def test_title_without_tmdb_guid_is_listed_with_no_buttons():
@@ -81,7 +82,7 @@ async def test_title_without_tmdb_guid_is_listed_with_no_buttons():
     assert "No Guid Film" in edit["text"]
     cbs = _cbs(edit["reply_markup"])
     assert not any(c.endswith(":0") for c in cbs)
-    assert len([c for c in cbs if c.startswith("rqfi:")]) == 2
+    assert len([c for c in cbs if c.startswith("dvi:")]) == 2
 
 
 async def test_popular_text_has_no_names_or_counts():

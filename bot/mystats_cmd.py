@@ -1,7 +1,8 @@
 """/mystats: a Linked user's own Tautulli watch stats (plays and watch time
 for 7 and 30 days, most watched titles). The Trending list's "My stats"
 button opens the same text, edited into the Hub message when the list came
-from the Requests Hub (keeping its back row). Without Tautulli linked the
+from the Discover Hub, or from an older Requests Hub list (keeping its back
+row). Without Tautulli linked the
 command says so and the button never shows."""
 from __future__ import annotations
 
@@ -15,8 +16,8 @@ from http_util import user_friendly_message
 from tautulli import TautulliClient, find_user_by_plex_username
 
 from bot.callback_prefixes import MYSTATS
-from bot.hub import came_from_hub, end_markup
-from bot.requests_hub import REQUESTS_HUB
+from bot.discover_cmd import browse_hub
+from bot.hub import end_markup
 from bot.shared import (DECRYPT_FAILED_MSG, NOT_LINKED_MSG, edit_or_send,
                         record_btn, send_typing)
 
@@ -123,16 +124,16 @@ async def cmd_mystats(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 async def mystats_button(update: Update,
                          ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Trending list "My stats": into the Hub message with its back row when
-    the list came from the Requests Hub, else a new message."""
+    the list came from a Hub, else a new message."""
     q = update.callback_query
     await q.answer()
     await send_typing(update, ctx)
     user_id = update.effective_user.id
     text, failed = await build_mystats(ctx, user_id)
-    if came_from_hub(q.message, REQUESTS_HUB):
+    hub = browse_hub(q.message)
+    if hub:
         sent = await edit_or_send(
-            q, text,
-            reply_markup=end_markup(REQUESTS_HUB, MYSTATS if failed else None))
+            q, text, reply_markup=end_markup(hub, MYSTATS if failed else None))
         record_btn(ctx.application, user_id, sent)
     else:
         await q.message.reply_text(text)

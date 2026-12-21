@@ -81,7 +81,7 @@ _POPULAR_GONE_TOAST = "Popular here isn't available now: run /trending again."
 
 
 
-def _browse_hub(message):
+def browse_hub(message):
     """The Hub a browse message was opened from: Discover, or the Requests
     Hub for a list drawn by an older version, or None for a typed command."""
     for hub in (DISCOVER_HUB, REQUESTS_HUB):
@@ -337,7 +337,7 @@ async def dv_category(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             await q.answer()
         return
     await q.answer()
-    hub = _browse_hub(q.message)
+    hub = browse_hub(q.message)
     if category == GENRES_CATEGORY:
         # Not a list: opens the movie-or-show picker. Entering bumps the
         # version so older browse messages go stale.
@@ -384,7 +384,7 @@ async def dv_genre_type(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await q.answer(_STALE_BROWSE_TOAST, show_alert=True)
         return
     await q.answer()
-    hub = _browse_hub(q.message)
+    hub = browse_hub(q.message)
     await send_typing(update, ctx)
     seerr: SeerrClient = ctx.bot_data["seerr"]
     try:
@@ -445,7 +445,7 @@ async def dv_genre(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         return
     await q.answer()
     await send_typing(update, ctx)
-    hub = _browse_hub(q.message)
+    hub = browse_hub(q.message)
     await _load_and_render(update, ctx, q.edit_message_text, GENRES_CATEGORY,
                            user_id=user_id, hub=hub,
                            genre=(media_type, genre_id, names[genre_id]))
@@ -468,7 +468,7 @@ async def dv_page(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         return
     await q.answer()
     ctx.user_data["dv_screen"] = screen
-    hub = _browse_hub(q.message)
+    hub = browse_hub(q.message)
     text, markup = _render(ctx, hub)
     sent = await q.edit_message_text(text, reply_markup=markup)
     record_btn(ctx.application, update.effective_user.id, sent)

@@ -121,11 +121,25 @@ async def test_hub_trending_keeps_back_row_with_button():
     from seerr import MediaResult
     ctx.bot_data["seerr"].discover.return_value = [
         MediaResult("movie", 100, "T", "2026", None)]
-    upd = make_update(callback_data="rqht", user_id=USER_ID)
+    upd = make_update(callback_data="dcht", user_id=USER_ID)
     await trending_hub(upd, ctx)
     markup = upd.callback_query.edits[-1]["reply_markup"]
     cbs = [b.callback_data for row in markup.inline_keyboard for b in row]
-    assert "mys" in cbs and f"hubo:{REQUESTS_HUB}" in cbs
+    assert "mys" in cbs and "hubo:discover" in cbs
+
+
+async def test_button_from_discover_edits_in_place_with_its_back_row():
+    ctx = _ctx(_tautulli())
+    upd = make_update(callback_data="mys", user_id=USER_ID)
+    from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+    upd.callback_query.message.reply_markup = InlineKeyboardMarkup(
+        [[InlineKeyboardButton("b", callback_data="hubo:discover")]])
+    await mystats_button(upd, ctx)
+    edit = upd.callback_query.edits[-1]
+    assert "Last 7 days" in edit["text"]
+    cbs = [b.callback_data for row in edit["reply_markup"].inline_keyboard
+           for b in row]
+    assert cbs == ["hubo:discover"]
 
 
 async def test_button_from_hub_edits_in_place_with_back_row():
