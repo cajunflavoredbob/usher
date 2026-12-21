@@ -2,9 +2,12 @@
 card, the one Subscriptions page (typed /subscriptions or /follows, the
 Account, Notifications button, the Discover Hub's My subscriptions and old
 Requests Hub buttons all show it, with the Automatic subscriptions switch
-when the server has a watch stats connection, a button that opens Discover
-and a back row to the Hub it was opened from, Notifications for a typed
-command), and the MEDIA_AVAILABLE fan-out consumer.
+when the server has a watch stats connection and the person is Linked, and a
+back row to the Hub it was opened from, Notifications for a typed command,
+plus a button that opens Discover when it was not opened from there). A
+person who is not Linked is sent to link first, or, with a list left over,
+keeps it without the switch (see _hub_rows). Also the MEDIA_AVAILABLE fan-out
+consumer.
 
 The list merges the two stores behind Subscribe (ADR 0010): availability
 rows and Follows, a show once. Strictly per-user: a user only ever sees their
@@ -173,15 +176,17 @@ async def _merged_list(store: UserStore, user_id: int) -> list[tuple]:
 
 
 async def _hub_rows(ctx, user_id: int, hub: str,
-                    linked: bool = True) -> list[list[InlineKeyboardButton]]:
+                    linked: bool) -> list[list[InlineKeyboardButton]]:
     """The rows under the list: the Automatic subscriptions switch when the
-    server can run it, then the button that opens Discover (the back button
-    itself when the page came from Discover) and the back button to `hub`.
-    An unlinked person (only the Admin can hold a list) gets no switch, and a
-    Discover buttons only for the Admin, the one place that works for them."""
+    server can run it and the person is Linked, then the button that opens
+    Discover (the back button itself when the page came from Discover) and the
+    back button to `hub`. An unlinked person (rows survive an Unlink, and the
+    Admin can Subscribe unlinked) gets no switch and no way back to the
+    Notifications menu, which refuses them: the Admin keeps Discover, anyone
+    else gets Account."""
     if not linked:
         if user_id != ctx.bot_data.get("admin_id"):
-            return []
+            return [[back_button("account")]]
         if hub != DISCOVER_HUB:
             return [[InlineKeyboardButton(
                 "🔎 Discover", callback_data=f"{HUB_OPEN}:{DISCOVER_HUB}")]]
@@ -199,14 +204,20 @@ async def _render_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                                 hub: str = NOTIFICATIONS_HUB) -> None:
     """The one Subscriptions page, wherever it is opened from: the list (or
     the empty hint), the Automatic subscriptions switch when the server can
-    run it, the button that opens Discover and the back button to `hub`."""
+    run it and the person is Linked, the button that opens Discover and the
+    back button to `hub`. An unlinked person with no Subscriptions gets "Link
+    your Plex account first." instead, and one with a list gets it without
+    the switch (see _hub_rows)."""
     store: UserStore = ctx.bot_data["store"]
     entries = await _merged_list(store, user_id)
     linked = await is_linked(ctx, user_id)
     if not entries and not linked:
+        # Back to Discover only where Discover works for them (the Admin).
+        back = (DISCOVER_HUB if hub == DISCOVER_HUB
+                and user_id == ctx.bot_data.get("admin_id") else "account")
         sent = await reply_method(
             "Link your Plex account first.",
-            reply_markup=InlineKeyboardMarkup([[back_button("account")]]))
+            reply_markup=InlineKeyboardMarkup([[back_button(back)]]))
         record_btn(ctx.application, user_id, sent)
         return
     if not entries:

@@ -1,5 +1,5 @@
-"""The Subscriptions page checks the Link like the Notifications menu does
-(#180), and /help agrees: no menu points an unlinked person at a refusal."""
+"""The Subscriptions page and /help's Account paragraph no longer point an
+unlinked person at the Notifications menu, which refuses them."""
 from __future__ import annotations
 
 from unittest.mock import AsyncMock
@@ -85,3 +85,37 @@ async def test_help_leaves_notifications_out_for_an_unlinked_admin(fresh_store):
 async def test_help_still_names_notifications_for_a_linked_user(fresh_store):
     ctx = _ctx(fresh_store, linked=True)
     assert "Notifications" in await build_help(ctx, USER_ID)
+
+
+async def test_an_unlinked_non_admin_with_a_list_gets_the_account_back_button(
+        fresh_store):
+    await fresh_store.add_subscription(USER_ID, "movie", 550, "Fight Club")
+    sent = await _page(_ctx(fresh_store, linked=False), USER_ID)
+    assert "Fight Club" in sent["text"]
+    assert not any("Automatic" in t for t in _texts(sent["reply_markup"]))
+    assert _texts(sent["reply_markup"])[-1:] == ["⬅️ Account"]
+
+
+async def test_the_empty_page_from_discover_goes_back_to_discover_for_the_admin(
+        fresh_store):
+    sent = await _page(_ctx(fresh_store, linked=False), ADMIN_ID, hub="discover")
+    assert sent["text"] == "Link your Plex account first."
+    assert _texts(sent["reply_markup"]) == ["⬅️ Discover"]
+
+
+async def test_the_empty_page_from_discover_goes_back_to_account_for_a_stranger(
+        fresh_store):
+    sent = await _page(_ctx(fresh_store, linked=False), USER_ID, hub="discover")
+    assert _texts(sent["reply_markup"]) == ["⬅️ Account"]
+
+
+async def test_help_for_an_unlinked_user_says_link_first_and_leaves_notifications_out(
+        fresh_store):
+    text = await build_help(_ctx(fresh_store, linked=False), USER_ID)
+    assert text.startswith("Link your Plex account first")
+    assert "Notifications" not in text
+
+
+async def test_help_for_a_linked_admin_names_notifications(fresh_store):
+    text = await build_help(_ctx(fresh_store, linked=True), ADMIN_ID)
+    assert "Your Plex link and Notifications" in text

@@ -68,7 +68,7 @@ def _join_names(parts: list[str]) -> str:
     return ", ".join(parts[:-1]) + ", and " + parts[-1]
 
 
-def _account_paragraph(bot_data, linked: bool = True) -> str:
+def _account_paragraph(bot_data, linked: bool) -> str:
     if not linked:
         # Notifications refuses an unlinked person: leave it out.
         return "👤 <b>Account</b> (/account)\nYour Plex link."

@@ -144,7 +144,7 @@ The message a tap on a title opens: its poster, its details and the button that 
 _Avoid_: detail card, info card, in anything a User sees
 
 **Notifications**:
-The menu under Account's Notifications button. It lists Subscriptions, Digest and Coming soon, hides whatever the server has off, and says there is nothing to set when it has everything off. The Subscriptions page is one list of a User's Subscriptions with a remove button each, and holds the Automatic subscriptions switch when the server has a watch stats connection. The Digest page has a tick for each frequency the Admin has on, each with its schedule in plain words, and a choice of 5, 10 or 20 titles per message, which Coming soon shares, and every User starts with Weekly ticked and 10 titles. The Coming soon page is the same with its own ticks, apart from the Digest's.
+The menu under Account's Notifications button. It lists Subscriptions, Digest and Coming soon, hides whatever the server has off, and says there is nothing to set when it has everything off. The Subscriptions page is one list of a User's Subscriptions with a remove button each, and holds the Automatic subscriptions switch when the server has a watch stats connection and the person is Linked. The Digest page has a tick for each frequency the Admin has on, each with its schedule in plain words, and a choice of 5, 10 or 20 titles per message, which Coming soon shares, and every User starts with Weekly ticked and 10 titles. The Coming soon page is the same with its own ticks, apart from the Digest's.
 _Avoid_: Notices
 
 **Tick**:
