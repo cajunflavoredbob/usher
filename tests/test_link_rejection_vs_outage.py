@@ -146,6 +146,9 @@ async def test_link_again_refuses_a_group():
     upd.effective_chat.type = "supergroup"
     state = await link_flow.link_again(upd, ctx)
     assert state == ConversationHandler.END
+    assert [c["text"] for c in upd.effective_message.reply_calls] == [
+        "Please DM me to link your account."]
+    assert upd.callback_query.edits == []
 
 
 # --- the access-ask handlers refuse the Admin --------------------------------
@@ -164,7 +167,7 @@ def _admin_ctx():
     (access_ask_send, ACCESS_SEND),
     (access_ask_cancel, ACCESS_CANCEL),
 ])
-async def test_access_ask_handlers_refuse_the_admin_and_write_nothing(handler, data):
+async def test_the_ask_send_and_cancel_handlers_refuse_the_admin_and_write_nothing(handler, data):
     ctx = _admin_ctx()
     upd = make_update(callback_data=data, user_id=ADMIN_ID)
     await handler(upd, ctx)

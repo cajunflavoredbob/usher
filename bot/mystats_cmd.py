@@ -15,6 +15,7 @@ from telegram.ext import ContextTypes
 from http_util import user_friendly_message
 from tautulli import TautulliClient, find_user_by_plex_username
 
+from bot.auto_retry import is_admin_chat
 from bot.callback_prefixes import MYSTATS
 from bot.discover_cmd import browse_hub
 from bot.hub import end_markup
@@ -93,7 +94,7 @@ async def build_mystats(ctx: ContextTypes.DEFAULT_TYPE, user_id: int
                 titles_failed = True
     except Exception as exc:
         logger.exception("mystats failed")
-        admin = user_id == ctx.bot_data.get("admin_id")
+        admin = is_admin_chat(ctx.bot_data.get("admin_id"), user_id)
         return ("Couldn't fetch your stats. "
                 + user_friendly_message(exc, admin=admin), True)
 

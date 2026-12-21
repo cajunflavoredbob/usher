@@ -31,6 +31,7 @@ from seerr import SeerrClient, plex_sign_in_rejected
 from store import UserStore
 
 from bot.access_asks import forget_sign_in, offer_markup, remember_sign_in
+from bot.auto_retry import is_admin_chat
 from bot.callback_prefixes import (
     ACCOUNT_LINK,
     ACCOUNT_NOTICES,
@@ -336,8 +337,7 @@ async def _add_to_autofix_list(ctx: ContextTypes.DEFAULT_TYPE,
 
 
 def _is_admin(ctx: ContextTypes.DEFAULT_TYPE, tg_id: int) -> bool:
-    admin_id = ctx.bot_data.get("admin_id")
-    return bool(admin_id) and tg_id == admin_id
+    return is_admin_chat(ctx.bot_data.get("admin_id"), tg_id)
 
 
 def _try_again_markup(hub: Optional[str], retry: str) -> InlineKeyboardMarkup:

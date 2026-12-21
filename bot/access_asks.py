@@ -25,6 +25,7 @@ from http_util import user_friendly_message
 from store import AccessAsk, UserStore
 
 from bot.admin_hub import refuse_outside_admin_dm
+from bot.auto_retry import is_admin_chat
 from bot.callback_prefixes import (ACCESS_APPROVE, ACCESS_ASK, ACCESS_CANCEL,
                                    ACCESS_IGNORE, ACCESS_SEND)
 from bot.hub import end_markup
@@ -39,7 +40,8 @@ _STATE_KEY = "access_ask"
 
 ENDED_TOAST = "That sign-in has ended. Link again to ask for access."
 ADMIN_TOAST = ("You're the Admin, so there is no one to ask. Check the request "
-               "system's connection, or sign in with the server owner's Plex account.")
+               "system's connection, or sign in with the Plex account that owns "
+               "this server.")
 REFUSALS = {
     "open": "✅ Your ask is already waiting for the Admin.",
     "ignored": ("The Admin can't take another ask from you right now. "
@@ -94,8 +96,7 @@ async def _refuse_group(update: Update) -> bool:
 async def _refuse_admin(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
     """The Admin never asks themself for access, even from an old button:
     answer with a toast, send no DM and write no row."""
-    admin_id = ctx.bot_data.get("admin_id")
-    if not admin_id or update.effective_user.id != admin_id:
+    if not is_admin_chat(ctx.bot_data.get("admin_id"), update.effective_user.id):
         return False
     forget_sign_in(ctx)
     await update.callback_query.answer(ADMIN_TOAST, show_alert=True)
