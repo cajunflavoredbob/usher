@@ -1458,6 +1458,53 @@ class UserStore:
 
         return await self._run(_do)
 
+    async def consume_subscription(self, telegram_id: int, media_type: str,
+                                   tmdb_id: int) -> bool:
+        """pop_subscribers for one person: delete their availability row for
+        the title and record availability_pinged, in one transaction. False
+        when they had no row (nothing is recorded then)."""
+
+        def _do() -> bool:
+            with self._conn() as c:
+                cur = c.execute(
+                    "DELETE FROM availability_subs WHERE telegram_id = ? "
+                    "AND media_type = ? AND tmdb_id = ?",
+                    (telegram_id, media_type, tmdb_id))
+                if cur.rowcount <= 0:
+                    return False
+                c.execute(
+                    "INSERT OR IGNORE INTO availability_pinged "
+                    "(telegram_id, media_type, tmdb_id) VALUES (?, ?, ?)",
+                    (telegram_id, media_type, tmdb_id))
+                return True
+
+        return await self._run(_do)
+
+    async def list_availability_pinged(self, media_type: str,
+                                       tmdb_id: int) -> dict[int, str]:
+        """{telegram_id: pinged_at} of the people whose 'Now available' DM for
+        the title went out (UTC 'YYYY-MM-DD HH:MM:SS')."""
+
+        def _do() -> dict[int, str]:
+            with self._conn() as c:
+                return {r[0]: r[1] for r in c.execute(
+                    "SELECT telegram_id, pinged_at FROM availability_pinged "
+                    "WHERE media_type = ? AND tmdb_id = ?",
+                    (media_type, tmdb_id)).fetchall()}
+
+        return await self._run(_do)
+
+    async def list_new_content_times(self, ids: list[int]) -> dict[int, str]:
+        """{id: added_at} for new_content rows (UTC 'YYYY-MM-DD HH:MM:SS')."""
+
+        def _do() -> dict[int, str]:
+            with self._conn() as c:
+                return {i: v for i in ids for (v,) in c.execute(
+                    "SELECT added_at FROM new_content WHERE id = ?",
+                    (i,)).fetchall()}
+
+        return await self._run(_do)
+
     # Follows
 
     async def add_follow(self, telegram_id: int, tmdb_id: int, tvdb_id: int,

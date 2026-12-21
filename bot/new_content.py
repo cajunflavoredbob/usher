@@ -505,6 +505,33 @@ def _episode_list(episodes: list[tuple[int, int]]) -> str:
     return ", ".join(labels[:-1]) + " and " + labels[-1]
 
 
+def _told_before(pinged_at, added_at) -> bool:
+    """True when the person's "Now available" DM (pinged_at) came at or after
+    the episode was recorded (added_at). Both are UTC 'YYYY-MM-DD HH:MM:SS';
+    anything unreadable or missing is False, so the episode DM goes out."""
+    try:
+        told = datetime.strptime(str(pinged_at), "%Y-%m-%d %H:%M:%S")
+        added = datetime.strptime(str(added_at), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return False
+    return told >= added
+
+
+async def _arrival_times(store, tmdb_id: int, show: dict,
+                         followers: list[int]) -> tuple[dict, dict]:
+    """({telegram_id: pinged_at}, {episode row id: added_at}) for the "Now
+    available" check. A failed read gives empty maps: every DM goes out."""
+    if not followers:
+        return {}, {}
+    try:
+        return (await store.list_availability_pinged("tv", tmdb_id),
+                await store.list_new_content_times(show["ids"]))
+    except Exception:
+        logger.warning("Arrival check failed (tmdb=%s)", tmdb_id,
+                       exc_info=True)
+        return {}, {}
+
+
 async def send_follow_pings(app) -> None:
     """DM each follower one message per show for its not-yet-pinged episodes,
     marking each show's episodes pinged as its pings go out, so a crash
@@ -523,6 +550,7 @@ async def send_follow_pings(app) -> None:
         show["ids"].append(_id)
     if enabled:
         seerr = app.bot_data.get("seerr")
+        arrival_dms = app.bot_data["settings_store"].settings.tg_notify_subscriptions
         for tmdb_id, show in shows.items():
             try:
                 followers = await store.list_followers(
@@ -533,9 +561,14 @@ async def send_follow_pings(app) -> None:
                 logger.exception("Follow ping lookup failed (tmdb=%s)", tmdb_id)
                 await store.mark_pinged(show["ids"])
                 continue
-            text = (f"📺 New on the server: <b>{html.escape(show['title'])}</b>"
-                    f"\n{_episode_list(show['eps'])}")
+            told, added = await _arrival_times(store, tmdb_id, show, followers)
             for chat_id in followers:
+                eps = [ep for ep, i in zip(show["eps"], show["ids"])
+                       if not _told_before(told.get(chat_id), added.get(i))]
+                if not eps:
+                    continue  # their "Now available" DM covered these
+                text = (f"📺 New on the server: <b>{html.escape(show['title'])}</b>"
+                        f"\n{_episode_list(eps)}")
                 row = ([watch] if watch else []) + [follow_button(tmdb_id, True)]
                 try:
                     await app.bot.send_message(
@@ -545,6 +578,15 @@ async def send_follow_pings(app) -> None:
                 except Exception:
                     logger.exception("Follow ping to telegram_id=%d failed",
                                      chat_id)
+                    continue
+                if arrival_dms:
+                    # This DM said it arrived: no second "Now available".
+                    try:
+                        await store.consume_subscription(chat_id, "tv", tmdb_id)
+                    except Exception:
+                        logger.warning("Consuming the availability row failed "
+                                       "(telegram_id=%d, tmdb=%s)", chat_id,
+                                       tmdb_id, exc_info=True)
             await store.mark_pinged(show["ids"])
     else:
         await store.mark_pinged([r[0] for r in rows])
