@@ -51,7 +51,8 @@ from bot.for_someone import send_requester_dm
 from bot.callback_prefixes import STUCK_IMPORT, STUCK_PING, STUCK_REMOVE
 from bot.hub import keyboard_callbacks
 from bot.htmlcap import cap_html, clip
-from bot.request_admin import _FAILURE_MARK, _base_text, _link_only
+from bot.request_admin import (_BUSY_MARK, _CHANGED_MARK, _FAILURE_MARK,
+                               _base_text, _link_only)
 from bot.shared import (end_action, flood_wait_seconds,
                         media_action_key, try_begin_action)
 from bot.tickets import require_admin
@@ -368,6 +369,12 @@ async def _try_send(ctx, markup, kwargs):
     return None, False
 
 
+def _admin_removed(bot_data) -> set:
+    """The Stuck downloads the Admin removed from the DM, as (app, download
+    id). In memory: a restart may cost one extra Cleared DM."""
+    return bot_data.setdefault("stuck_removed", set())
+
+
 async def _who(ctx, user_id: int) -> str:
     bd = ctx.bot_data
     if user_id == bd.get("admin_id"):
@@ -418,6 +425,7 @@ async def drop_stuck(ctx) -> None:
     store = ctx.bot_data["store"]
     for row in await store.list_stuck_downloads():
         await store.delete_stuck_download(row.app, row.download_id)
+    _admin_removed(ctx.bot_data).clear()
 
 
 async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
@@ -480,7 +488,32 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
         if not (row.cleared or row.admin_msg_id):
             await store.delete_stuck_download(*key)   # never told: silent
             continue
+        if key in _admin_removed(ctx.bot_data):
+            # The Admin removed it from the DM: no DM about their own tap.
+            await store.delete_stuck_download(*key)
+            _admin_removed(ctx.bot_data).discard(key)
+            continue
+        if ended:
+            # No live watch looked at this download. Ask the queue whether
+            # it is still blocked; an unreadable queue keeps the row.
+            if scope in queues:
+                recs = queues[scope]
+            else:
+                client = ctx.bot_data.get(row.app)
+                try:
+                    recs = list(await client.get_queue_records(row.arr_item_id))
+                except Exception as exc:
+                    logger.warning("Stuck download check: queue read failed: "
+                                   "%s", exc)
+                    continue
+            ended = any(isinstance(r, dict) and r.get("downloadId") == key[1]
+                        and is_flagged(r) for r in recs)
         await store.mark_stuck_cleared(*key)
+        # A tap may have landed since the rows were read.
+        if key in _admin_removed(ctx.bot_data):
+            await store.delete_stuck_download(*key)
+            _admin_removed(ctx.bot_data).discard(key)
+            continue
         sent = await _send(ctx, cleared_text(row, ended=ended),
                            reply_to=row.admin_msg_id)
         if sent is not None:
@@ -585,8 +618,10 @@ async def _tell_picked_users(ctx, watches, scope, records) -> None:
 
 async def status_lines(ctx) -> list[str]:
     """One line per current Stuck download (flagged for 15 minutes)."""
+    gone = _admin_removed(ctx.bot_data)
     rows = [r for r in await ctx.bot_data["store"].list_stuck_downloads()
-            if r.stuck_since and not r.cleared]
+            if r.stuck_since and not r.cleared
+            and (r.app, r.download_id) not in gone]
     return [f"  • <b>{html.escape(clip(r.label))}</b> "
             f"({APP_LABELS.get(r.app, r.app)}, for {html.escape(clip(r.who))})"
             + (f": {html.escape(clip(r.release))}" if r.release else "")
@@ -622,7 +657,8 @@ async def _holder_state(ctx, mine, holder
     try:
         rows = [r for r in await ctx.bot_data["store"].list_stuck_downloads()
                 if mine(r) and r.stuck_since and r.admin_msg_id
-                and not r.cleared]
+                and not r.cleared
+                and (r.app, r.download_id) not in _admin_removed(ctx.bot_data)]
     except Exception:
         logger.exception("Stuck download card lookup failed")
         return None
@@ -679,7 +715,8 @@ async def stuck_ping(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             return
         row = next((r for r in await store.list_stuck_downloads()
                     if (r.app, r.download_id) == (app, download_id)), None)
-        if row is None or row.cleared or not row.stuck_since:
+        if (row is None or row.cleared or not row.stuck_since
+                or (app, download_id) in _admin_removed(ctx.bot_data)):
             await q.answer("That one isn't stuck any more.", show_alert=True)
             return
         if row.card_id:
@@ -815,7 +852,7 @@ class _Tap:
     records: list           # the queue records sharing the downloadId
     markup: object          # the tapped DM's keyboard
     done: object            # the keyboard once it is done: the page link only
-    base: str               # the DM's text without an earlier failure line
+    base: str               # the DM's text without earlier notes of a tap
 
     async def edit(self, note: str, keep) -> None:
         try:
@@ -898,7 +935,7 @@ async def _admin_tap(update: Update, ctx, *, name: str, prefix_label: str,
         media_key = await _guard_key(ctx, store, row, tap.records)
         if not try_begin_action(ctx, media_key):
             media_key = None
-            await tap.edit(f"⏳ A fix for {html.escape(clip(row.label))} is "
+            await tap.edit(f"{_BUSY_MARK}{html.escape(clip(row.label))} is "
                            "already running. Try again when it finishes.",
                            markup)
             return
@@ -939,13 +976,15 @@ async def _do_remove(tap: _Tap) -> None:
                     "gone from the queue", exc, tap.app, tap.download_id)
     logger.info("Admin removed and blocklisted stuck download %s %s",
                 tap.app, tap.download_id)
-    # The DM says it is removed: forget the row so the next check sends no
-    # "Cleared" about the Admin's own tap.
+    # The DM says it is removed: mark the told row so no check sends a
+    # "Cleared" or a new Stuck DM about the Admin's own tap.
     try:
-        await tap.ctx.bot_data["store"].delete_stuck_download(
-            tap.app, tap.download_id)
+        rows = await tap.ctx.bot_data["store"].list_stuck_downloads()
     except Exception:
-        logger.exception("Couldn't forget the removed Stuck download")
+        logger.exception("Couldn't mark the removed Stuck download")
+        return
+    if any((r.app, r.download_id) == (tap.app, tap.download_id) for r in rows):
+        _admin_removed(tap.ctx.bot_data).add((tap.app, tap.download_id))
     await tap.edit("🗑 Removed it, blocked that release and started a search "
                    "for another.", tap.done)
 
@@ -1120,7 +1159,7 @@ async def _do_import(tap: _Tap) -> None:
     match = propose_match(tap.app, tap.row.arr_item_id, tap.records, preview)
     offered = _button_text(tap.markup, data) if data else None
     if match is None or match.button != offered:
-        await tap.edit("ℹ️ The files changed, so Usher can't propose that "
+        await tap.edit(f"{_CHANGED_MARK}, so Usher can't propose that "
                        "match any more. Nothing was imported.",
                        _without(tap.markup, data) if data else tap.markup)
         return

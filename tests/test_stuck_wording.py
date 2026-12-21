@@ -2,6 +2,8 @@
 ended while the download is still blocked, and a tap's outcome note."""
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 from tests.test_stuck_downloads import (
     ADMIN, MIN, NOW, _ctx, _pack_recs, _remove_tap, _request_card, _rec, _sent,
     _sonarr, _told_pack, _tv_fix, check_stuck, make_update, stuck_remove,
@@ -148,3 +150,114 @@ async def test_a_real_tap_sequence_shows_only_the_outcome(fresh_store):
     second = await _tap_with_text(ctx, first.edits[0]["text"])
     assert "Removed it" in second.edits[0]["text"]
     assert "already running" not in second.edits[0]["text"]
+
+
+# --- an ended owner: the queue decides ---------------------------------------
+
+async def _told_fix(store):
+    fid = await _tv_fix(store)
+    ctx = _ctx(store, sonarr=_sonarr([_both_rec()]))
+    await check_stuck(ctx, NOW - 20 * MIN)
+    await check_stuck(ctx, NOW)
+    ctx.bot.send_message.reset_mock()
+    return ctx, fid
+
+
+async def test_an_owner_that_ended_with_the_download_gone_says_cleared(
+        fresh_store):
+    ctx, fid = await _told_fix(fresh_store)         # a successful Fix or import
+    await fresh_store.mark_autofix_status(fid, "done")
+    ctx.bot_data["sonarr"].get_queue_records.return_value = []
+    await check_stuck(ctx, NOW + 5 * MIN)
+    (call,) = _sent(ctx)
+    assert "Cleared" in call.kwargs["text"]
+    assert "may still be stuck" not in call.kwargs["text"]
+    assert await fresh_store.list_stuck_downloads() == []
+
+
+async def test_an_owner_that_ended_with_the_download_unblocked_says_cleared(
+        fresh_store):
+    ctx, fid = await _told_fix(fresh_store)
+    await fresh_store.mark_autofix_status(fid, "timeout")
+    ctx.bot_data["sonarr"].get_queue_records.return_value = [
+        _rec(status="ok", state="importing", seriesId=10, episodeId=101)]
+    await check_stuck(ctx, NOW + 5 * MIN)
+    (call,) = _sent(ctx)
+    assert "Cleared" in call.kwargs["text"]
+
+
+async def test_an_unreadable_queue_keeps_the_row_for_the_next_check(
+        fresh_store):
+    ctx, fid = await _told_fix(fresh_store)
+    await fresh_store.mark_autofix_status(fid, "timeout")
+    ctx.bot_data["sonarr"].get_queue_records.side_effect = RuntimeError("down")
+    await check_stuck(ctx, NOW + 5 * MIN)
+    assert _sent(ctx) == [] and len(await fresh_store.list_stuck_downloads()) == 1
+    ctx.bot_data["sonarr"].get_queue_records.side_effect = None
+    ctx.bot_data["sonarr"].get_queue_records.return_value = []
+    await check_stuck(ctx, NOW + 10 * MIN)
+    assert "Cleared" in _sent(ctx)[0].kwargs["text"]
+
+
+async def test_a_row_never_told_costs_no_queue_read_when_its_owner_ends(
+        fresh_store):
+    fid = await _tv_fix(fresh_store)
+    ctx = _ctx(fresh_store, sonarr=_sonarr([_both_rec()]))
+    await check_stuck(ctx, NOW)                      # clock only: not told
+    await fresh_store.mark_autofix_status(fid, "timeout")
+    ctx.bot_data["sonarr"].get_queue_records.reset_mock()
+    await check_stuck(ctx, NOW + 1 * MIN)
+    ctx.bot_data["sonarr"].get_queue_records.assert_not_awaited()
+    assert _sent(ctx) == [] and await fresh_store.list_stuck_downloads() == []
+
+
+# --- the Admin's own Remove --------------------------------------------------
+
+async def test_a_removed_record_still_in_the_queue_sends_nothing_new(
+        fresh_store):
+    ctx, sonarr, _ = await _told_pack(fresh_store)
+    await _remove_tap(ctx)
+    await check_stuck(ctx, NOW + 5 * MIN)           # the app still lists it
+    await check_stuck(ctx, NOW + 10 * MIN)
+    assert _sent(ctx) == []
+    assert len(await fresh_store.list_stuck_downloads()) == 1
+    sonarr.get_queue_records.return_value = []
+    await check_stuck(ctx, NOW + 15 * MIN)
+    assert _sent(ctx) == []
+    assert await fresh_store.list_stuck_downloads() == []
+
+
+async def test_a_tap_landing_during_a_check_sends_nothing(fresh_store):
+    from bot.stuck_downloads import _admin_removed
+    ctx, sonarr, _ = await _told_pack(fresh_store)
+
+    async def read(item):
+        _admin_removed(ctx.bot_data).add(("sonarr", "D1"))   # the tap lands now
+        return []
+
+    sonarr.get_queue_records = AsyncMock(side_effect=read)
+    await check_stuck(ctx, NOW + 5 * MIN)
+    assert _sent(ctx) == []
+    assert await fresh_store.list_stuck_downloads() == []
+
+
+async def test_a_failed_remove_leaves_no_mark(fresh_store):
+    from bot.stuck_downloads import _admin_removed
+    ctx, sonarr, _ = await _told_pack(fresh_store)
+    sonarr.remove_queue_records.side_effect = RuntimeError("boom")
+    await _remove_tap(ctx)
+    assert _admin_removed(ctx.bot_data) == set()
+
+
+async def test_status_and_ping_treat_a_removed_row_as_not_stuck(fresh_store):
+    from bot.stuck_downloads import status_lines
+    ctx, sonarr, _ = await _told_pack(fresh_store)
+    assert len(await status_lines(ctx)) == 1
+    await _remove_tap(ctx)
+    assert await status_lines(ctx) == []
+    upd = make_update(callback_data="stkp:s:D1", user_id=42)
+    upd.callback_query.message.reply_markup = InlineKeyboardMarkup(
+        [[InlineKeyboardButton("Ping", callback_data="stkp:s:D1")]])
+    await stuck_ping(upd, ctx)
+    assert _sent(ctx) == []
+    assert "isn't stuck any more" in upd.callback_query.answers[-1][0]

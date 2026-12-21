@@ -115,11 +115,12 @@ def _link_only(markup) -> Optional[InlineKeyboardMarkup]:
 
 
 def _base_text(message) -> str:
-    """The DM's text, as HTML, without earlier notes a tap added. Only a
-    failure, a busy or a changed-files note keeps the action buttons, so
-    those are the notes a later tap can find; each is a last paragraph that
-    starts with one of _NOTE_MARKS. The rest is kept as sent, blank lines
-    included."""
+    """The DM's text, as HTML, without earlier notes a tap added. A failure
+    and a busy note keep the action buttons, and a changed-files note keeps
+    them without the Import button, so those are the notes a later tap can
+    find; each is a last paragraph that starts with one of _NOTE_MARKS,
+    which the writers of those notes use too. The rest is kept as sent,
+    blank lines included."""
     text = getattr(message, "text_html", None)
     if not text:
         text = html.escape(getattr(message, "text", "") or "")
