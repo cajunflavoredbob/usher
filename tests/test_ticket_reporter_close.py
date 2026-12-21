@@ -347,7 +347,7 @@ async def test_tapping_add_a_comment_marks_the_followup_answered_for_the_reporte
     ctx.bot_data["store"].mark_ticket_followup_answered.assert_awaited_once_with(5)
 
 
-async def test_sending_the_comment_keeps_it_answered_for_the_reporter():
+async def test_sending_the_comment_marks_it_answered_for_the_reporter():
     ctx = await _tap_no()
     await resolve_comment(make_update(text="still no sound",
                                       user_id=REPORTER), ctx)

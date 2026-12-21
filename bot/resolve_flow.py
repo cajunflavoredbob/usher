@@ -163,7 +163,7 @@ async def mark_followup_for(ctx, ticket_id: int, user_id: int) -> None:
 
 def _ticket_end_markup(ticket_id: int,
                        retry: Optional[str] = None) -> InlineKeyboardMarkup:
-    """The end of a Reporter Close that leaves the Ticket open or unchecked:
+    """The end of a Reporter Close that closes nothing:
     "⬅️ Ticket" (the Ticket card), with Try again (callback `retry`) before it
     when the step failed."""
     row = [InlineKeyboardButton("⬅️ Ticket",
