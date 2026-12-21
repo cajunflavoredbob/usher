@@ -92,6 +92,7 @@ from bot.callback_prefixes import (
     REQUESTS_NEW,
 )
 from bot.discover_hub import DISCOVER_HUB
+from bot.follows import subscribe_button, subscribe_state
 from bot.hub import (
     back_button,
     came_from_hub,
@@ -1718,12 +1719,19 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     # with the way back to the flow's Hub (Discover for a Discover search,
     # Requests otherwise).
     back = hub or (DISCOVER_HUB if _via_discover(ctx) else REQUESTS_HUB)
+    markup = end_markup(back)
+    offer = await _subscribe_offer(ctx, update.effective_user.id,
+                                   media["type"], media["tmdb_id"],
+                                   for_someone=target is not None)
+    if offer is not None:
+        text += f"\n{SUBSCRIBE_OFFER_LINE}"
+        markup = InlineKeyboardMarkup([[offer], *markup.inline_keyboard])
     if reply:
         sent = await q.message.reply_text(
-            text, parse_mode="HTML", reply_markup=end_markup(back))
+            text, parse_mode="HTML", reply_markup=markup)
     else:
         sent = await edit_or_send(q, text, parse_mode="HTML",
-                                  reply_markup=end_markup(back))
+                                  reply_markup=markup)
     record_btn(ctx.application, update.effective_user.id, sent)
     # The card lives in this chat, but its row is owned by the picked user
     # when requesting on behalf of someone (webhook events and cancels match
@@ -1741,6 +1749,21 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                  if media["type"] == "tv" else None))
     _clear_finished_rq_state(ctx, update)
     return ConversationHandler.END
+
+
+SUBSCRIBE_OFFER_LINE = "🔔 Subscribe to hear about new episodes."
+
+
+async def _subscribe_offer(ctx: ContextTypes.DEFAULT_TYPE, user_id: int,
+                           media_type: str, tmdb_id: int,
+                           for_someone: bool = False) -> Optional[InlineKeyboardButton]:
+    """Subscribe for a show's result message: None for a movie, a Request for
+    someone, a viewer who may not subscribe or already has, or a failed lookup."""
+    if media_type != "tv" or for_someone:
+        return None
+    if await subscribe_state(ctx.bot_data, user_id, media_type, tmdb_id) is not False:
+        return None
+    return subscribe_button(media_type, tmdb_id, False)
 
 
 async def _send_progress_card(ctx: ContextTypes.DEFAULT_TYPE, *, chat_id: int,
@@ -1952,7 +1975,12 @@ async def _remaining_seasons_submit(update: Update,
         text = (f"📨 Requested: <b>{html.escape(label)}</b>.\n"
                 "Waiting for approval."
                 + (" I'll DM you when it moves." if dms_on else ""))
-    await edit_or_send(q, text, parse_mode="HTML")
+    offer = await _subscribe_offer(ctx, update.effective_user.id, "tv", tmdb_id)
+    if offer is not None:
+        text += f"\n{SUBSCRIBE_OFFER_LINE}"
+    await edit_or_send(q, text, parse_mode="HTML",
+                       reply_markup=(InlineKeyboardMarkup([[offer]])
+                                     if offer is not None else None))
     await _send_progress_card(
         ctx, chat_id=update.effective_chat.id,
         owner_id=update.effective_user.id, media_type="tv", tmdb_id=tmdb_id,
@@ -2032,7 +2060,13 @@ async def _resume_submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         msg = f"✅ Approved: {label} is being grabbed."
     else:
         msg = f"📨 Requested: {label}. Waiting for approval."
-    await update.effective_message.reply_text(msg)
+    offer = await _subscribe_offer(ctx, update.effective_user.id,
+                                   media["type"], media["tmdb_id"])
+    if offer is not None:
+        msg += f"\n{SUBSCRIBE_OFFER_LINE}"
+    await update.effective_message.reply_text(
+        msg, reply_markup=(InlineKeyboardMarkup([[offer]])
+                           if offer is not None else None))
     await _send_progress_card(
         ctx, chat_id=update.effective_chat.id,
         owner_id=update.effective_user.id, media_type=media["type"],
