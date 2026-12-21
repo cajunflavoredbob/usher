@@ -39,7 +39,8 @@ from bot.progress_card import (PLEX_WAIT_LINE, maybe_bump_priority,
 from bot.stuck_downloads import card_state
 from bot.title_languages import default_language
 from bot.shared import (ISSUE_TYPE_SUBTITLES, end_action, media_action_key,
-                        record_btn, try_begin_action)
+                        send_result_by_dm, try_begin_action,
+                        GROUP_DM_FALLBACK_NOTE)
 from bot.ticket_reporter import (OTHER, OWN, TicketReporter, completion_words,
                                  read_ticket_reporter)
 from bot.tickets import (enqueue_fix_completion, resolve_fix_context,
@@ -594,7 +595,8 @@ async def _notify_media_gone(ctx: ContextTypes.DEFAULT_TYPE, fix) -> None:
         *_ticket_line(fix),
     ]
     try:
-        await ctx.bot.send_message(chat_id=fix.chat_id, text="\n".join(lines), parse_mode="HTML")
+        await send_result_by_dm(ctx, chat_id=fix.chat_id, user_id=fix.user_id,
+                                text="\n".join(lines))
     except Exception as exc:
         logger.exception("notify_media_gone send_message failed for fix %d", fix.id, exc_info=exc)
 
@@ -647,13 +649,16 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
             keyboard.append([mark_failed_button(fix.ticket_id) if is_admin
                              else ask_admin_button(fix.ticket_id)])
     try:
-        sent = await ctx.bot.send_message(
-            chat_id=fix.chat_id,
-            text="\n".join(lines),
-            parse_mode="HTML",
-            reply_markup=InlineKeyboardMarkup(keyboard),
-        )
-        record_btn(ctx.application, fix.user_id, sent)
+        group_text = None
+        if retrying:
+            # The group copy must not promise a DM.
+            group_text = "\n".join(lines).replace(
+                "will DM you when it lands", "will post here when it lands"
+            ) + GROUP_DM_FALLBACK_NOTE
+        await send_result_by_dm(
+            ctx, chat_id=fix.chat_id, user_id=fix.user_id,
+            text="\n".join(lines), group_text=group_text,
+            reply_markup=InlineKeyboardMarkup(keyboard))
     except Exception as exc:
         logger.exception("notify_complete send_message failed for fix %d", fix.id, exc_info=exc)
 
@@ -757,13 +762,10 @@ async def _notify_timeout(ctx: ContextTypes.DEFAULT_TYPE, fix,
         InlineKeyboardButton("🙅 No, leave it", callback_data=f"{RESOLVE}:{fix.ticket_id}:skip"),
     ]]
     try:
-        sent = await ctx.bot.send_message(
-            chat_id=fix.chat_id,
+        await send_result_by_dm(
+            ctx, chat_id=fix.chat_id, user_id=fix.user_id,
             text="\n".join(lines),
-            parse_mode="HTML",
-            reply_markup=InlineKeyboardMarkup(keyboard),
-        )
-        record_btn(ctx.application, fix.user_id, sent)
+            reply_markup=InlineKeyboardMarkup(keyboard))
     except Exception as exc:
         logger.exception("notify_timeout send_message failed for fix %d", fix.id, exc_info=exc)
 

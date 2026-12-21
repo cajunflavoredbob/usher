@@ -137,6 +137,7 @@ from bot.shared import (
     owns_draft,
     prompt_plex_relink,
     record_btn,
+    record_card_owner,
     refuse_replaced_draft,
     require_seerr,
     send_typing,
@@ -1839,6 +1840,7 @@ async def _send_progress_card(ctx: ContextTypes.DEFAULT_TYPE, *, chat_id: int,
     except Exception as exc:
         logger.exception("couldn't send the Progress card (no row added)", exc_info=exc)
         return
+    record_card_owner(ctx.application, owner_id, card)
     try:
         # The Progress card row also drives the SABnzbd priority bump.
         store: UserStore = ctx.bot_data["store"]

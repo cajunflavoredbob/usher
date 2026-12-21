@@ -634,6 +634,55 @@ def record_card_owner(app, owner_id, message) -> None:
     owners[(chat_id, msg_id)] = (owner_id, now)
 
 
+GROUP_DM_FALLBACK_NOTE: Final = (
+    "\n\nI couldn't DM you, so I'm posting this here. Open a chat with me "
+    "to get these by DM.")
+_DM_TRIES: Final = 3
+
+
+async def send_result_by_dm(ctx, *, chat_id: int, user_id: int, text: str,
+                            reply_markup=None, group_text: Optional[str] = None,
+                            parse_mode: Optional[str] = "HTML"):
+    """Send a Fix result to `user_id` by DM when it belongs to a group chat
+    (negative `chat_id`); a result for a private chat goes there as it is.
+    Falls back to the group only when Telegram refuses the DM (the User never
+    opened a private chat with the bot, or blocked it) or the DM failed
+    _DM_TRIES times on the network. The group copy says it is not a DM
+    (`group_text`, else `text` plus GROUP_DM_FALLBACK_NOTE) and its owner is
+    recorded for the button gate. Returns the sent message; raises when the
+    last send fails."""
+    app = ctx.application
+    if not isinstance(chat_id, int) or chat_id >= 0:
+        sent = await ctx.bot.send_message(
+            chat_id=chat_id, text=text, parse_mode=parse_mode,
+            reply_markup=reply_markup)
+        record_btn(app, user_id, sent)
+        return sent
+    for attempt in range(_DM_TRIES):
+        try:
+            sent = await ctx.bot.send_message(
+                chat_id=user_id, text=text, parse_mode=parse_mode,
+                reply_markup=reply_markup)
+        except (telegram.error.Forbidden, telegram.error.BadRequest) as exc:
+            logger.info("result DM to %s refused; posting in the group: %s",
+                        user_id, exc)
+            break
+        except telegram.error.NetworkError as exc:
+            logger.warning("result DM to %s failed (try %d): %s", user_id,
+                           attempt + 1, exc)
+            continue
+        record_btn(app, user_id, sent)
+        return sent
+    sent = await ctx.bot.send_message(
+        chat_id=chat_id,
+        text=(group_text if group_text is not None
+              else text + GROUP_DM_FALLBACK_NOTE),
+        parse_mode=parse_mode, reply_markup=reply_markup)
+    record_btn(app, user_id, sent)
+    record_card_owner(app, user_id, sent)
+    return sent
+
+
 # Relink-resume executors, keyed by the resume kind stashed at each gated
 # surface. Populated at import time by ticket_flow / resolve_flow / tickets so
 # link_flow can dispatch without importing them (avoids import cycles).
@@ -887,6 +936,51 @@ def _group_tap_is_owner(ctx, message, user_id: int) -> bool:
     return False
 
 
+async def _stored_owner(ctx, message, data) -> Optional[int]:
+    """Who the database says a long-lived group button belongs to: Ping the
+    Admin, the holder of the Progress card (a Request's row, or a Fix's row
+    while it is pending) that carries it; Ask the Admin and the resolve
+    buttons, the Reporter who filed the Ticket they name. None when no row
+    says (or the read fails)."""
+    store = ctx.bot_data.get("store")
+    if store is None or not isinstance(data, str):
+        return None
+    prefix, _, rest = data.partition(":")
+    try:
+        if prefix == STUCK_PING:
+            key = (getattr(message, "chat_id", None),
+                   getattr(message, "message_id", None))
+            for card in await store.list_progress_cards():
+                if (card["chat_id"], card["message_id"]) == key:
+                    return card["user_id"]
+            for fix in await store.list_pending_autofixes():
+                if (fix.chat_id, fix.message_id) == key:
+                    return fix.user_id
+        elif prefix in (ASK_ADMIN, RESOLVE):
+            row = await store.get_ticket_followup(int(rest.split(":")[0]))
+            return None if row is None else row.user_id
+    except Exception:
+        logger.warning("stored owner lookup failed for %r", data, exc_info=True)
+    return None
+
+
+async def _group_tap_allowed(ctx, message, user_id: int, data) -> bool:
+    """The group owner check. Ping the Admin goes by the stored owner of its
+    card when there is one (the memory entry expires after BTN_TTL_SECONDS and
+    is gone after a restart); Ask the Admin and the resolve buttons also pass
+    for the Ticket's Reporter once the memory entry is gone."""
+    prefix = data.split(":", 1)[0] if isinstance(data, str) else ""
+    if prefix == STUCK_PING:
+        stored = await _stored_owner(ctx, message, data)
+        if stored is not None:
+            return stored == user_id
+    if _group_tap_is_owner(ctx, message, user_id):
+        return True
+    if prefix in (ASK_ADMIN, RESOLVE):
+        return await _stored_owner(ctx, message, data) == user_id
+    return False
+
+
 def _message_is_fresh(message, now: datetime) -> bool:
     """Whether a callback's message was sent or last edited within
     BTN_TTL_SECONDS. Telegram stamps a callback's message with its date, and
@@ -996,7 +1090,7 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     data = getattr(q, "data", None)
     user_id = q.from_user.id
     in_group = _is_group_message(q.message)
-    if in_group and not _group_tap_is_owner(ctx, q.message, user_id):
+    if in_group and not await _group_tap_allowed(ctx, q.message, user_id, data):
         # Another member's tap on a menu sent to someone else: nothing runs
         # and the message stays as it is. This covers the exempt prefixes
         # too, since their handlers would otherwise act as the tapper on a

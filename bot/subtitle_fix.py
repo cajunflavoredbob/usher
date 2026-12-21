@@ -117,7 +117,7 @@ from http_util import APIError, user_friendly_message
 from bot.ask_admin import SUBTITLE_ASK_LABEL, ask_admin_button
 from bot.callback_prefixes import RESOLVE, SUBTITLE_CODE_PATTERN
 from bot.ticket_reporter import completion_words, read_ticket_reporter
-from bot.shared import record_btn
+from bot.shared import send_result_by_dm
 # The Subtitle fetch's time-limited call helpers and the "service did not
 # answer" signal are reused so both jobs treat an outage the same way.
 from bot.subtitle_fetch import CALL_DEADLINE_S, _BazarrDown, _bz, _other
@@ -1007,10 +1007,10 @@ async def _comment(ctx, search, text: str) -> None:
 async def _send(ctx, search, lines: list[str],
                 keyboard: list[list[InlineKeyboardButton]]) -> None:
     try:
-        sent = await ctx.bot.send_message(
-            chat_id=search.chat_id, text="\n".join(lines), parse_mode="HTML",
+        await send_result_by_dm(
+            ctx, chat_id=search.chat_id, user_id=search.user_id,
+            text="\n".join(lines),
             reply_markup=InlineKeyboardMarkup(keyboard))
-        record_btn(ctx.application, search.user_id, sent)
     except Exception as exc:
         logger.exception("subtitle fix DM failed for search %d", search.id,
                          exc_info=exc)
