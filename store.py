@@ -233,6 +233,7 @@ class FailedRetry:
     requester_seerr_id: Optional[int]
     tries: int                         # retries already made
     next_try_at: str                   # UTC, "%Y-%m-%d %H:%M:%S"
+    told: bool = False                 # the final failure was already said
 
 
 @dataclass
@@ -884,7 +885,8 @@ class UserStore:
                     requester_chat_id INTEGER,
                     requester_seerr_id INTEGER,
                     tries INTEGER NOT NULL DEFAULT 0,
-                    next_try_at TEXT NOT NULL
+                    next_try_at TEXT NOT NULL,
+                    told INTEGER NOT NULL DEFAULT 0
                 )
                 """
             )
@@ -1021,6 +1023,11 @@ class UserStore:
             # check).
             ("issue_type",           "ALTER TABLE pending_autofixes ADD COLUMN issue_type INTEGER NOT NULL DEFAULT 0"),
             ("reporter_telegram_id", "ALTER TABLE pending_autofixes ADD COLUMN reporter_telegram_id INTEGER"),
+        ],
+        "failed_retries": [
+            # 1 once the final failure was said to the Requester and Admin;
+            # a row made before this column reads as not told.
+            ("told", "ALTER TABLE failed_retries ADD COLUMN told INTEGER NOT NULL DEFAULT 0"),
         ],
         "broadcasts": [
             # A row made before this column is a typed Broadcast, so one that
@@ -1603,12 +1610,21 @@ class UserStore:
                 return c.execute(
                     """
                     SELECT request_id, tmdb_id, media_type, requester_chat_id,
-                           requester_seerr_id, tries, next_try_at
+                           requester_seerr_id, tries, next_try_at, told
                     FROM failed_retries WHERE request_id = ?
                     """,
                     (request_id,)).fetchone()
         row = await self._run(_do)
-        return FailedRetry(*row) if row else None
+        return FailedRetry(*row[:-1], bool(row[-1])) if row else None
+
+    async def mark_failed_retry_told(self, request_id: int) -> None:
+        """Record that the final failure was said; the job then ends the row
+        without a word."""
+        def _do() -> None:
+            with self._conn() as c:
+                c.execute("UPDATE failed_retries SET told = 1 "
+                          "WHERE request_id = ?", (request_id,))
+        await self._run(_do)
 
     async def list_due_failed_retries(self, now: str) -> list[FailedRetry]:
         def _do() -> list[tuple]:
@@ -1616,12 +1632,13 @@ class UserStore:
                 return c.execute(
                     """
                     SELECT request_id, tmdb_id, media_type, requester_chat_id,
-                           requester_seerr_id, tries, next_try_at
+                           requester_seerr_id, tries, next_try_at, told
                     FROM failed_retries WHERE next_try_at <= ?
                     ORDER BY next_try_at, request_id
                     """,
                     (now,)).fetchall()
-        return [FailedRetry(*r) for r in await self._run(_do)]
+        return [FailedRetry(*r[:-1], bool(r[-1]))
+                for r in await self._run(_do)]
 
     async def schedule_failed_retry(self, request_id: int, tries: int,
                                     next_try_at: str) -> None:

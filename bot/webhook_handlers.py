@@ -14,7 +14,8 @@ from seerr import SeerrClient
 from store import AUTO_CLOSE_NOTE_PREFIX, UserStore
 
 from bot import reminder_marks
-from bot.auto_retry import NO_MORE_TRIES, enqueue_failed_request, wait_words
+from bot.auto_retry import (enqueue_failed_request, final_failure_texts,
+                            is_admin_chat, wait_words)
 from bot.callback_prefixes import TK_OPEN, TK_REPLY
 from bot.follows import notice_markup
 from bot.file_languages import ticket_languages_line
@@ -691,15 +692,17 @@ async def handle_seerr_media(app: Application, payload: dict) -> None:
             app, request_id, coerce_tmdb_id(media.get("tmdbId")),
             media.get("media_type"), requester_chat_id, requester_seerr_id)
         if queued is not None and queued.final:
-            # The tries are used up: say it here, once, and name no next try.
-            if (requester_line is None and requester_is_admin
-                    and cfg.tg_notify_admin_failed):
-                # The Admin's own message does not depend on the switch.
-                requester_line = "⚠️ Your request failed to download."
-            if requester_line:
-                requester_line += f" {NO_MORE_TRIES}"
-            if admin_line:
-                admin_line += f"\nAuto-retry gave up. {NO_MORE_TRIES}"
+            # The tries are used up: say it here and name no next try. The
+            # texts and switches are shared with the job's give-up.
+            requester_line, admin_line = final_failure_texts(
+                cfg, admin_is_requester=is_admin_chat(
+                    admin_id, requester_chat_id),
+                requester_head="⚠️ Your request failed to download.",
+                admin_head=_MEDIA_EVENTS["MEDIA_FAILED"][1])
+            if is_admin_chat(admin_id, requester_chat_id):
+                # The one Admin message goes out as the Requester DM, with
+                # Retry (the Admin DM below is skipped for them).
+                requester_line, admin_line = admin_line, None
         elif queued is not None:
             when = wait_words(queued.wait_s)
             if requester_line:
@@ -733,6 +736,12 @@ async def handle_seerr_media(app: Application, payload: dict) -> None:
                   reply_markup=admin_request_kb(
                       nt, request_id,
                       seerr_link(cfg.seerr_public_url, media)))
+    if nt == "MEDIA_FAILED" and queued is not None and queued.final:
+        # Said now; the job ends the row without repeating it.
+        try:
+            await app.bot_data["store"].mark_failed_retry_told(request_id)
+        except Exception:
+            logger.exception("Couldn't mark Request #%s told", request_id)
 
     # Update any Progress cards tracking this media (approved -> grabbing,
     # terminal events paint the final line and close the Progress card).

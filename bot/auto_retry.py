@@ -5,12 +5,16 @@ The MEDIA_FAILED webhook adds a row to the failed_retries table (see
 each due row's Request in Seerr first: any state but failed deletes the row
 quietly (settled, retried by the Admin, or gone). A Request still failed gets
 Seerr's own retry; a 409 from it also deletes the row. The schedule is 1 hour,
-6 hours, then 24 hours for every try after. After the last try has been
-made, the failure that follows (the webhook finds the tries used up) says no
-more automatic tries will be made and deletes the row. When that failure's
-webhook never came, the next check that still finds the Request failed says
-it instead, to the Requester (if the "Request updates to requesters" switch
-is on) and to the Admin, with Retry, and deletes the row.
+6 hours, then 24 hours for every try after. The try is written to the row before
+Seerr is asked, so a fast failure webhook sees the right count. After the last
+try has been made, the failure that follows (the webhook finds the tries used
+up) says no more automatic tries will be made and marks the row told; the row
+stays, so a repeat webhook is final too, and the job ends a told row without a
+word when it comes due. When that failure's webhook never came, the next
+check that still finds the Request failed says it instead, then deletes the
+row. Who hears it, per the "Request updates to requesters" and
+"Failed-download alarm to the admin" switches, is decided by
+`final_failure_texts` for both.
 
 A failure caused by one of our own retries sends MEDIA_FAILED again; the row
 is refreshed, not restarted, so the schedule keeps going."""
@@ -42,10 +46,48 @@ NO_MORE_TRIES = "No more automatic tries will be made."
 
 
 class Queued(NamedTuple):
-    """What enqueue_failed_request did: `wait_s` until the next try, or
-    `final` when the tries are used up (the row is then already deleted)."""
+    """What enqueue_failed_request did: `wait_s` seconds until the next
+    try, or None for the final failure (no try follows; the row is kept,
+    told or not, until the job ends it)."""
     wait_s: Optional[float]
-    final: bool
+
+    @property
+    def final(self) -> bool:
+        return self.wait_s is None
+
+
+class FinalTexts(NamedTuple):
+    """The final-failure messages; None where a switch is off."""
+    requester: Optional[str]
+    admin: Optional[str]
+
+
+def is_admin_chat(admin_id: Optional[int], chat_id: Optional[int]) -> bool:
+    """Whether `chat_id` is the Admin's: the one rule for "the Admin is the
+    Requester", used by the webhook and the job."""
+    return bool(admin_id) and chat_id == admin_id
+
+
+def final_failure_texts(cfg, *, admin_is_requester: bool, requester_head: str,
+                        admin_head: str) -> FinalTexts:
+    """The final-failure messages, switches applied. A Requester who is not
+    the Admin gets theirs with "Request updates to requesters" on, and is
+    told it needs the Admin only with "Failed-download alarm to the admin"
+    on. The Admin gets theirs with that switch on; with the Admin being the
+    Requester, one message (in `admin`, saying "Your request ...") when
+    either switch is on. The heads are each path's opening line."""
+    admin_on = bool(getattr(cfg, "tg_notify_admin_failed", True))
+    req_on = bool(getattr(cfg, "tg_notify_requester", True))
+    tail = f"Auto-retry gave up. {NO_MORE_TRIES}"
+    if admin_is_requester:
+        return FinalTexts(
+            None, f"{requester_head} {tail}" if admin_on or req_on else None)
+    requester = None
+    if req_on:
+        requester = f"{requester_head} {NO_MORE_TRIES}"
+        if admin_on:
+            requester += " It needs the Admin now."
+    return FinalTexts(requester, f"{admin_head}\n{tail}" if admin_on else None)
 
 
 def delay_before_try(tries_made: int) -> int:
@@ -76,9 +118,10 @@ async def enqueue_failed_request(
     requester_seerr_id: Optional[int], now: Optional[datetime] = None,
 ) -> Optional[Queued]:
     """Add (or refresh) the failed Request's row when auto-retry is on.
-    Returns the seconds until its next try; or final=True, with the row
-    deleted, when the tries allowed are already used up; or None when
-    nothing was queued (switch off, no request id, or the store failed)."""
+    Returns the seconds until its next try; or a final Queued (wait_s None)
+    when the tries allowed are used up or the final failure was already said
+    (the row stays, so a repeat webhook is final too); or None when nothing
+    was queued (switch off, no request id, or the store failed)."""
     cfg = app.bot_data["settings_store"].settings
     if not getattr(cfg, "auto_retry_failed", False) or request_id is None:
         return None
@@ -90,14 +133,12 @@ async def enqueue_failed_request(
             requester_seerr_id, _db_time(now + timedelta(
                 seconds=delay_before_try(0))))
         row = await store.get_failed_retry(request_id)
-        if row is not None and row.tries >= max_tries(cfg):
-            await store.delete_failed_retry(request_id)
-            return Queued(None, True)
+        if row is not None and (row.told or row.tries >= max_tries(cfg)):
+            return Queued(None)
     except Exception:
         logger.exception("Couldn't queue failed Request #%s for retry", request_id)
         return None
-    return Queued(max(0.0, (_parse_db_time(next_try) - now).total_seconds()),
-                  False)
+    return Queued(max(0.0, (_parse_db_time(next_try) - now).total_seconds()))
 
 
 async def _send(app, chat_id: Optional[int], request_id: int, text: str,
@@ -130,35 +171,40 @@ async def _title_for(app, row: FailedRetry) -> str:
 
 async def _give_up(app, row: FailedRetry) -> None:
     """Say auto-retry stopped, when the last failure's webhook did not.
-    The Admin always hears it, with Retry; the Requester only with the
-    "Request updates to requesters" switch on, read now. An Admin who is
-    the Requester gets the one Admin DM."""
+    The switches (read now) are applied by `final_failure_texts`."""
     cfg = app.bot_data["settings_store"].settings
     admin_id = app.bot_data.get("admin_id")
     title = await _title_for(app, row)
     subject = f"<b>{html.escape(title)}</b>" if title else "A request"
     n = f"{row.tries} automatic {'retry' if row.tries == 1 else 'retries'}"
     media = {"media_type": row.media_type, "tmdbId": row.tmdb_id}
-    own = bool(admin_id) and row.requester_chat_id == admin_id
-    if getattr(cfg, "tg_notify_admin_failed", True) or own:
+    own = is_admin_chat(admin_id, row.requester_chat_id)
+    your = "⚠️ Your request still failed after"
+    texts = final_failure_texts(
+        cfg, admin_is_requester=own,
+        requester_head=(f"⚠️ {subject} still failed after {n}."
+                        if title and not own else f"{your} {n}."),
+        admin_head=f"⚠️ {subject} still failed after {n}.")
+    if texts.admin:
         kb = admin_request_kb("MEDIA_FAILED", row.request_id,
                               seerr_link(getattr(cfg, "seerr_public_url", ""),
                                          media))
-        who = "Your request" if own else subject
-        await _send(app, admin_id, row.request_id,
-                    f"⚠️ {who} still failed after {n}. Auto-retry gave up. "
-                    f"{NO_MORE_TRIES}", kb)
-    if not own and getattr(cfg, "tg_notify_requester", True):
-        line = (f"⚠️ {subject} still failed after " if title
-                else "⚠️ Your request still failed after ")
+        await _send(app, admin_id, row.request_id, texts.admin, kb)
+    if texts.requester:
         await _send(app, row.requester_chat_id, row.request_id,
-                    f"{line}{n}. It needs the Admin now.")
+                    texts.requester)
 
 
 async def _process(app, row: FailedRetry, tries_allowed: int,
                    now: datetime) -> None:
     seerr = app.bot_data["seerr"]
     store = app.bot_data["store"]
+    if row.told:
+        # The final failure was said by the webhook; nothing left to do.
+        await store.delete_failed_retry(row.request_id)
+        logger.info("Auto-retry: Request #%d already told; row removed",
+                    row.request_id)
+        return
     try:
         current = await seerr.get_request(row.request_id)
     except NotFoundAPIError:
@@ -176,6 +222,12 @@ async def _process(app, row: FailedRetry, tries_allowed: int,
         logger.info("Auto-retry: Request #%d out of tries; row removed",
                     row.request_id)
         return
+    # Record the try before asking Seerr, so a failure webhook that lands
+    # while the call is still open sees the new count.
+    tries = row.tries + 1
+    await store.schedule_failed_retry(
+        row.request_id, tries,
+        _db_time(now + timedelta(seconds=delay_before_try(tries))))
     try:
         await seerr.retry_request(row.request_id)
     except APIError as exc:
@@ -188,10 +240,6 @@ async def _process(app, row: FailedRetry, tries_allowed: int,
         # every pass; the next check still finds out whether it is failed.
         logger.warning("Auto-retry: retry of Request #%d refused: %s",
                        row.request_id, exc)
-    tries = row.tries + 1
-    await store.schedule_failed_retry(
-        row.request_id, tries,
-        _db_time(now + timedelta(seconds=delay_before_try(tries))))
     logger.info("Auto-retry: retried Request #%d (try %d of %d)",
                 row.request_id, tries, tries_allowed)
 
