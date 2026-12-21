@@ -184,3 +184,66 @@ async def test_filter_matches_a_sonarr_v3_series_by_tvdb_id():
                follows=[(5, 77)])
     edit = await _tap(ctx, f"{DISCOVER_WEEK}:1:0")
     assert "Old Sonarr" in edit["text"] and "Other" not in edit["text"]
+
+
+# --- number buttons that open a title's page ---------------------------------
+
+def _open_cbs(edit):
+    return [c for c in _cbs(edit) if c.startswith("dgi:")]
+
+
+async def test_each_entry_is_numbered_and_its_number_opens_the_title_page():
+    d = lambda n: TODAY + timedelta(days=n)  # noqa: E731
+    sonarr = _sonarr([_ep("Early Show", 1, d(1))])
+    radarr = _radarr([_movie("Film A", 10, inCinemas=_iso(d(2)))])
+    edit = await _tap(_ctx(sonarr=sonarr, radarr=radarr))
+    text = edit["text"]
+    assert "1. 📺 Early Show" in text and "2. 🎬 Film A" in text
+    assert _open_cbs(edit) == ["dgi:tv:1", "dgi:movie:10"]
+    labels = [b.text for row in edit["reply_markup"].inline_keyboard
+              for b in row if b.callback_data.startswith("dgi:")]
+    assert labels == ["1️⃣", "2️⃣"]
+
+
+async def test_second_page_numbers_continue_from_the_first():
+    eps = [_ep(f"Show {i:02d}", 100 + i, TODAY + timedelta(days=1))
+           for i in range(WEEK_PAGE_SIZE + 1)]
+    edit = await _tap(_ctx(sonarr=_sonarr(eps)), f"{DISCOVER_WEEK}:0:1")
+    assert "11. 📺 Show 10" in edit["text"]
+    assert _open_cbs(edit) == [f"dgi:tv:{100 + WEEK_PAGE_SIZE}"]
+
+
+async def test_a_title_listed_twice_on_a_page_has_one_button():
+    radarr = _radarr([_movie("Film", 10, inCinemas=_iso(TODAY),
+                             physicalRelease=_iso(TODAY + timedelta(days=2)))])
+    edit = await _tap(_ctx(radarr=radarr))
+    assert edit["text"].count("Film") == 2
+    assert _open_cbs(edit) == ["dgi:movie:10"]
+
+
+async def test_an_entry_without_a_movie_database_id_is_listed_without_a_button():
+    sonarr = _sonarr([_ep("No Id Show", 0, TODAY + timedelta(days=1)),
+                      _ep("Known Show", 5, TODAY + timedelta(days=2))])
+    edit = await _tap(_ctx(sonarr=sonarr))
+    assert "No Id Show" in edit["text"]
+    assert _open_cbs(edit) == ["dgi:tv:5"]
+
+
+async def test_nav_filter_and_back_buttons_stay_beside_the_number_buttons():
+    eps = [_ep(f"Show {i:02d}", 100 + i, TODAY + timedelta(days=1))
+           for i in range(WEEK_PAGE_SIZE + 1)]
+    edit = await _tap(_ctx(sonarr=_sonarr(eps)))
+    cbs = _cbs(edit)
+    assert f"{DISCOVER_WEEK}:0:1" in cbs and f"{DISCOVER_WEEK}:1:0" in cbs
+    assert len(_open_cbs(edit)) == WEEK_PAGE_SIZE
+
+
+async def test_the_page_opens_as_a_new_message_and_a_failed_lookup_says_so():
+    from bot.digest import digest_info
+    ctx = _ctx(linked=True)
+    ctx.bot_data["seerr"].get_media_result = AsyncMock(
+        side_effect=RuntimeError("down"))
+    upd = make_update(callback_data="dgi:tv:1", user_id=USER_ID)
+    await digest_info(upd, ctx)
+    assert "Couldn't load that title" in \
+        ctx.bot.send_message.call_args.kwargs["text"]

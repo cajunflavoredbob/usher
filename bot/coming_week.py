@@ -4,6 +4,10 @@ with an "Only my subscriptions" filter, offered to anyone who may Subscribe
 (the Admin included), that keeps only the shows they are subscribed to and
 leaves movies out.
 
+Each entry is numbered across the pages and its number opens the title's
+page (a `dgi` tap, as a Digest details button); a title listed twice on a
+page has one button and an entry with no TMDb id has none.
+
 The callback is `dchw` from the Hub, then `dchw:<only>:<page>` for the
 filter toggle and Prev/Next. An old Requests Hub button (`rqhw`, and
 `rqhw:<only>:<page>` on an older list) opens the same list. A service that
@@ -19,12 +23,14 @@ from typing import Optional
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
-from bot.callback_prefixes import DISCOVER_WEEK
+from bot.callback_prefixes import DIGEST_INFO, DISCOVER_WEEK
 from bot.discover_hub import DISCOVER_HUB
 from bot.follows import follow_state
 from bot.hub import back_button
 from bot.shared import (
-    edit_or_send, force_end_flow_conversations, record_btn, zone_of)
+    KEYCAP_DIGITS, edit_or_send, force_end_flow_conversations, record_btn,
+    zone_of)
+from const import KB_BUTTONS_PER_ROW
 
 logger = logging.getLogger("usher")
 
@@ -104,7 +110,7 @@ def _render_text(entries: list[dict], page: int, only: bool,
                      if not only else
                      "None of the shows you are subscribed to air in the next 7 days.")
     last_day = None
-    for e in chunk:
+    for n, e in enumerate(chunk, page * WEEK_PAGE_SIZE + 1):
         if e["day"] != last_day:
             if last_day is not None:
                 lines.append("")
@@ -113,7 +119,7 @@ def _render_text(entries: list[dict], page: int, only: bool,
             last_day = e["day"]
         icon = "📺" if e["kind"] == "tv" else "🎬"
         detail = f" ({html.escape(e['detail'])})" if e["detail"] else ""
-        lines.append(f"{icon} {html.escape(e['title'])}{detail}")
+        lines.append(f"{n}. {icon} {html.escape(e['title'])}{detail}")
     if total > WEEK_PAGE_SIZE:
         pages = (total - 1) // WEEK_PAGE_SIZE + 1
         lines.append("")
@@ -125,10 +131,36 @@ def _render_text(entries: list[dict], page: int, only: bool,
     return "\n".join(lines)
 
 
-def _keyboard(page: int, pages: int, only: bool,
+def _number_rows(chunk: list[dict], first: int
+                 ) -> list[list[InlineKeyboardButton]]:
+    """One number button per title on the page (on the first entry of a title
+    listed twice); an entry with no TMDb id gets none."""
+    rows: list[list[InlineKeyboardButton]] = []
+    row: list[InlineKeyboardButton] = []
+    seen: set[tuple[str, int]] = set()
+    for offset, e in enumerate(chunk):
+        key = (e["kind"], e["tmdb_id"])
+        if not e["tmdb_id"] or key in seen:
+            continue
+        seen.add(key)
+        n = first + offset
+        keycap = KEYCAP_DIGITS[n] if n < len(KEYCAP_DIGITS) else str(n + 1)
+        media_type = "tv" if e["kind"] == "tv" else "movie"
+        row.append(InlineKeyboardButton(
+            keycap,
+            callback_data=f"{DIGEST_INFO}:{media_type}:{e['tmdb_id']}"))
+        if len(row) == KB_BUTTONS_PER_ROW:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+    return rows
+
+
+def _keyboard(chunk: list[dict], page: int, pages: int, only: bool,
               can_filter: bool) -> InlineKeyboardMarkup:
     flag = 1 if only else 0
-    rows: list[list[InlineKeyboardButton]] = []
+    rows = _number_rows(chunk, page * WEEK_PAGE_SIZE)
     nav: list[InlineKeyboardButton] = []
     if page > 0:
         nav.append(InlineKeyboardButton(
@@ -217,6 +249,8 @@ async def coming_week_hub(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     page = min(page, pages - 1)
     sent = await edit_or_send(
         q, _render_text(entries, page, only, failed),
-        reply_markup=_keyboard(page, pages, only, can_filter),
+        reply_markup=_keyboard(
+            entries[page * WEEK_PAGE_SIZE:(page + 1) * WEEK_PAGE_SIZE],
+            page, pages, only, can_filter),
         parse_mode="HTML", disable_web_page_preview=True)
     record_btn(ctx.application, user_id, sent)
