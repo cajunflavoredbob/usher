@@ -942,7 +942,7 @@ async def _stored_owner(ctx, message, data) -> Optional[int]:
     while it is pending) that carries it; Ask the Admin and the resolve
     buttons, the Reporter who filed the Ticket they name. None when no row
     says (or the read fails)."""
-    store = ctx.bot_data.get("store")
+    store = ctx.application.bot_data.get("store")
     if store is None or not isinstance(data, str):
         return None
     prefix, _, rest = data.partition(":")
