@@ -579,7 +579,8 @@ class UserStore:
                     bumped INTEGER NOT NULL DEFAULT 0,
                     created_at TEXT NOT NULL DEFAULT (datetime('now')),
                     timeout_at TEXT NOT NULL,
-                    seasons TEXT
+                    seasons TEXT,
+                    stuck_ids TEXT
                 )
                 """
             )
@@ -957,6 +958,10 @@ class UserStore:
             # JSON list of the requested season numbers (TV cards); NULL
             # when unknown (movies, and cards made before this column).
             ("seasons", "ALTER TABLE request_watches ADD COLUMN seasons TEXT"),
+            # JSON list of the download ids the card's Stuck line is about;
+            # NULL when none is remembered (the line is not showing, or it was
+            # painted before this column).
+            ("stuck_ids", "ALTER TABLE request_watches ADD COLUMN stuck_ids TEXT"),
         ],
         "user_mapping": [
             ("plex_token_enc", "ALTER TABLE user_mapping ADD COLUMN plex_token_enc TEXT"),
@@ -1226,6 +1231,11 @@ class UserStore:
         except ValueError:
             parsed = None
         card["seasons"] = parsed if isinstance(parsed, list) else None
+        try:
+            ids = json.loads(card["stuck_ids"]) if card["stuck_ids"] else None
+        except ValueError:
+            ids = None
+        card["stuck_ids"] = ids if isinstance(ids, list) else None
         return card
 
     async def list_progress_cards(self) -> list[dict]:
@@ -1235,7 +1245,8 @@ class UserStore:
                     """
                     SELECT id, chat_id, message_id, user_id, media_type,
                            tmdb_id, label, is4k, status, arr_id,
-                           last_progress, bumped, timeout_at, seasons
+                           last_progress, bumped, timeout_at, seasons,
+                           stuck_ids
                     FROM request_watches ORDER BY id
                     """
                 ).fetchall()
@@ -1243,7 +1254,8 @@ class UserStore:
         rows = await self._run(_do)
         keys = ("id", "chat_id", "message_id", "user_id", "media_type",
                 "tmdb_id", "label", "is4k", "status", "arr_id",
-                "last_progress", "bumped", "timeout_at", "seasons")
+                "last_progress", "bumped", "timeout_at", "seasons",
+                "stuck_ids")
         return [self._card_row(keys, r) for r in rows]
 
     async def find_progress_cards(self, media_type: str,
@@ -1254,7 +1266,8 @@ class UserStore:
                     """
                     SELECT id, chat_id, message_id, user_id, media_type,
                            tmdb_id, label, is4k, status, arr_id,
-                           last_progress, bumped, timeout_at, seasons
+                           last_progress, bumped, timeout_at, seasons,
+                           stuck_ids
                     FROM request_watches
                     WHERE media_type = ? AND tmdb_id = ?
                     """,
@@ -1264,15 +1277,18 @@ class UserStore:
         rows = await self._run(_do)
         keys = ("id", "chat_id", "message_id", "user_id", "media_type",
                 "tmdb_id", "label", "is4k", "status", "arr_id",
-                "last_progress", "bumped", "timeout_at", "seasons")
+                "last_progress", "bumped", "timeout_at", "seasons",
+                "stuck_ids")
         return [self._card_row(keys, r) for r in rows]
 
     async def update_progress_card(self, card_id: int, **fields) -> bool:
         """Update whitelisted columns on one Progress card row. Returns True when
         the row still existed -- the poller uses this to skip painting
         progress over a card the webhook just finalized and deleted."""
-        allowed = {"status", "arr_id", "last_progress", "bumped"}
+        allowed = {"status", "arr_id", "last_progress", "bumped", "stuck_ids"}
         updates = {k: v for k, v in fields.items() if k in allowed}
+        if "stuck_ids" in updates and updates["stuck_ids"] is not None:
+            updates["stuck_ids"] = json.dumps(sorted(updates["stuck_ids"]))
         if not updates:
             return False
 

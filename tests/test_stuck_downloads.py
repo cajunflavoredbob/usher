@@ -1033,8 +1033,8 @@ def _ep(season, has_file, n=1):
 
 
 def _after_exit(ctx, history, episodes=None):
-    """The download is gone from the queue; what the history and the series'
-    episodes then say."""
+    """What the history and the series' episodes say once the download is gone
+    from the queue."""
     sonarr = ctx.bot_data["sonarr"]
     sonarr.get_history_imports_since = (
         AsyncMock(side_effect=history) if isinstance(history, Exception)
@@ -1096,7 +1096,7 @@ async def test_a_removed_download_still_says_looking_for_another_release(
                                     _import_rec(series=11),
                                     {"seriesId": 10, "episodeId": 3,
                                      "downloadId": "D1"}])
-async def test_an_import_of_another_season_or_title_is_not_this_import(
+async def test_an_import_of_another_season_another_title_or_with_no_season_is_not_this_import(
         fresh_store, record):
     ctx, cid = await _stuck_request(fresh_store)
     ctx.bot_data["sonarr"].get_queue_records.return_value = []
@@ -1115,6 +1115,48 @@ async def test_an_import_of_another_download_is_not_the_stuck_one(fresh_store):
     _after_exit(ctx, [_import_rec(did="OTHER")], [_ep(2, True)])
     (call,) = await _poll_card(ctx, fresh_store, cid, None, last=STUCK_CARD_LINE)
     assert call.kwargs["text"].split("\n")[1] == LOOKING_LINE
+
+
+async def _stuck_line_painted_then_row_deleted(store):
+    """The card painted the Stuck line, then check_stuck saw the download
+    leave the queue and deleted its row."""
+    ctx, cid = await _stuck_request(store)
+    await _poll_card(ctx, store, cid, _PROGRESS)
+    ctx.bot.edit_message_text.reset_mock()
+    ctx.bot_data["sonarr"].get_queue_records.return_value = []
+    await check_stuck(ctx, NOW + 5 * MIN)
+    assert await store.list_stuck_downloads() == []
+    return ctx, cid
+
+
+async def test_an_earlier_import_of_another_download_is_not_the_stuck_one_after_its_row_is_gone(
+        fresh_store):
+    ctx, cid = await _stuck_line_painted_then_row_deleted(fresh_store)
+    _after_exit(ctx, [_import_rec(did="OTHER")], [_ep(2, True)])
+    (call,) = await _poll_card(ctx, fresh_store, cid, None, last=STUCK_CARD_LINE)
+    assert call.kwargs["text"].split("\n")[1] == LOOKING_LINE
+
+
+async def test_an_import_of_the_stuck_download_counts_after_its_row_is_gone(
+        fresh_store):
+    ctx, cid = await _stuck_line_painted_then_row_deleted(fresh_store)
+    _after_exit(ctx, [_import_rec(did="OTHER"), _import_rec(did="D1")],
+                [_ep(2, True)])
+    (call,) = await _poll_card(ctx, fresh_store, cid, None, last=STUCK_CARD_LINE)
+    assert call.kwargs["text"].split("\n")[1] == PLEX_WAIT_LINE
+
+
+async def test_the_remembered_stuck_download_goes_when_the_card_moves_on(
+        fresh_store):
+    ctx, cid = await _stuck_request(fresh_store)
+    await _poll_card(ctx, fresh_store, cid, _PROGRESS)
+    (card,) = await fresh_store.list_progress_cards()
+    assert card["stuck_ids"] == ["D1"]
+    ctx.bot_data["sonarr"].get_queue_records.return_value = []
+    await check_stuck(ctx, NOW + 5 * MIN)
+    await _poll_card(ctx, fresh_store, cid, _PROGRESS, last=STUCK_CARD_LINE)
+    (card,) = await fresh_store.list_progress_cards()
+    assert card["stuck_ids"] is None
 
 
 @pytest.mark.parametrize("history", [httpx.ConnectError("down"),

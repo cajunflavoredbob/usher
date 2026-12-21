@@ -350,13 +350,20 @@ async def poll_progress_cards(ctx: ContextTypes.DEFAULT_TYPE) -> None:
 WAITING_CARD_MAX_DAYS = 14
 
 
+def _timeout_at(card: dict) -> Optional[datetime]:
+    """The card's stored timeout as a UTC time, None when it is unreadable."""
+    try:
+        return datetime.fromisoformat(
+            card["timeout_at"].replace(" ", "T")).replace(tzinfo=timezone.utc)
+    except Exception:
+        return None
+
+
 def _past_waiting_backstop(card: dict) -> bool:
     """timeout_at is creation + PROGRESS_CARD_TIMEOUT_HOURS for a card that
     never left waiting."""
-    try:
-        timeout_at = datetime.fromisoformat(
-            card["timeout_at"].replace(" ", "T")).replace(tzinfo=timezone.utc)
-    except Exception:
+    timeout_at = _timeout_at(card)
+    if timeout_at is None:
         return True
     created = timeout_at - timedelta(hours=PROGRESS_CARD_TIMEOUT_HOURS)
     return datetime.now(timezone.utc) >= created + timedelta(
@@ -373,25 +380,36 @@ PART_IMPORTED_LINE = ("📥 Part of it is imported. This card updates when the "
 def _grab_start(card: dict) -> Optional[datetime]:
     """When the card started grabbing (its timeout is that plus the timeout
     hours), None when the stored time is unreadable."""
-    try:
-        timeout_at = datetime.fromisoformat(
-            card["timeout_at"].replace(" ", "T")).replace(tzinfo=timezone.utc)
-    except Exception:
+    timeout_at = _timeout_at(card)
+    if timeout_at is None:
         return None
     return timeout_at - timedelta(hours=PROGRESS_CARD_TIMEOUT_HOURS)
 
 
-async def _imported_state(ctx, store: UserStore, card: dict, arr_id: int
-                          ) -> Optional[str]:
-    """What the app's history says about a card whose stuck download left the
-    queue: "all" (imported, and no requested episode is left without a file),
-    "part" (imported, but a requested episode has no file or that is not
-    known), "none" (the history was read and holds no import of it), None
-    when it could not be read.
+async def _card_stuck_ids(store: UserStore, card: dict, app: str) -> set[str]:
+    """The download ids of the card's Stuck rows for `app` still stored."""
+    try:
+        return {r.download_id for r in await store.list_stuck_downloads()
+                if r.card_id == card["id"] and r.app == app}
+    except Exception:
+        logger.debug("stuck rows unreadable for card %d", card["id"],
+                     exc_info=True)
+        return set()
 
-    Only an import recorded since the card started grabbing counts, so a file
-    from before the Request is not this import; when the Stuck download's own
-    row is still stored its download id must match too."""
+
+async def _line_after_stuck_exit(ctx, store: UserStore, card: dict,
+                                 arr_id: int) -> Optional[str]:
+    """The line for a card that showed the Stuck line once its download left
+    the queue: PLEX_WAIT_LINE when the app's history holds an import of it and
+    every requested episode has a file (a movie: any import), PART_IMPORTED_LINE
+    when an episode has no file or the episodes cannot be read, LOOKING_LINE
+    when the history holds no import of it. None (the card is left alone) when
+    the history, the app client or the stored grab time cannot be used.
+
+    Only an import recorded since the card started grabbing counts. The
+    download must be one remembered on the card when its Stuck line was
+    painted, else one of the card's Stuck rows still stored; a card with
+    neither takes any import of the Request."""
     since = _grab_start(card)
     if since is None:
         return None
@@ -400,9 +418,9 @@ async def _imported_state(ctx, store: UserStore, card: dict, arr_id: int
     client = ctx.bot_data.get(app)
     if client is None:
         return None
+    ids = set(card.get("stuck_ids") or ())
     try:
-        ids = {r.download_id for r in await store.list_stuck_downloads()
-               if r.card_id == card["id"] and r.app == app}
+        ids = ids or await _card_stuck_ids(store, card, app)
         records = await client.get_history_imports_since(
             since.strftime("%Y-%m-%dT%H:%M:%SZ"))
     except Exception:
@@ -413,36 +431,26 @@ async def _imported_state(ctx, store: UserStore, card: dict, arr_id: int
             if isinstance(r, dict) and (not ids or r.get("downloadId") in ids)
             and belongs_to_request(app, r, {**card, "arr_id": arr_id})]
     if not mine:
-        return "none"
+        return LOOKING_LINE
     if movie:
-        return "all"
+        return PLEX_WAIT_LINE
     try:
         episodes = await client.get_series_episodes(arr_id)
     except Exception:
-        return "part"
+        return PART_IMPORTED_LINE
     wanted = card.get("seasons")
     scope = [e for e in episodes
              if (e.season in wanted if wanted else e.season)]
-    return "all" if scope and all(e.has_file for e in scope) else "part"
-
-
-async def _line_after_stuck_exit(ctx, store: UserStore, card: dict,
-                                 arr_id: int) -> Optional[str]:
-    """The line for a card that showed the stuck line once its download left
-    the queue; None leaves the card as it is (the history was unreadable)."""
-    state = await _imported_state(ctx, store, card, arr_id)
-    return {"all": PLEX_WAIT_LINE, "part": PART_IMPORTED_LINE,
-            "none": LOOKING_LINE}.get(state)
+    if scope and all(e.has_file for e in scope):
+        return PLEX_WAIT_LINE
+    return PART_IMPORTED_LINE
 
 
 async def _poll_one(ctx, store: UserStore, card: dict) -> None:
     # Timeout: one final honest edit, then drop the row.
-    try:
-        timeout_at = datetime.fromisoformat(
-            card["timeout_at"].replace(" ", "T")).replace(tzinfo=timezone.utc)
-        timed_out = datetime.now(timezone.utc) >= timeout_at
-    except Exception:
-        timed_out = True
+    timeout_at = _timeout_at(card)
+    timed_out = (timeout_at is None
+                 or datetime.now(timezone.utc) >= timeout_at)
     # Pending-approval cards have nothing to poll; the MEDIA_APPROVED
     # webhook flips them to grabbing (and restarts the timeout). The 24h
     # download timeout is for grabbing cards: a Request can wait days for
@@ -483,7 +491,8 @@ async def _poll_one(ctx, store: UserStore, card: dict) -> None:
         # The same when the card showed the stuck line and the download left
         # the queue: the stuck line and its Ping the Admin button must not
         # stay. Imported (the Admin's Import, or in the app) is told from
-        # removed first; a read that fails claims neither.
+        # removed first (by the download ids remembered on the card); a read
+        # that fails claims neither.
         if card["last_progress"] in (STUCK_CARD_LINE, STUCK_CARD_LINE_ADMIN):
             line = await _line_after_stuck_exit(ctx, store, card, arr_id)
         elif card["last_progress"].startswith("⚠️"):
@@ -491,14 +500,16 @@ async def _poll_one(ctx, store: UserStore, card: dict) -> None:
         else:
             line = None
         if line is not None:
-            if await store.update_progress_card(card["id"],
-                                                last_progress=line):
+            # The remembered Stuck download goes with the Stuck line.
+            if await store.update_progress_card(card["id"], last_progress=line,
+                                                stuck_ids=None):
                 if not await _edit_card(ctx, card, line):
                     # Roll back so the next tick retries the edit (persist-
                     # first is the race guard, but a swallowed failure on a
                     # static line would otherwise never repaint).
                     await store.update_progress_card(
-                        card["id"], last_progress=card["last_progress"])
+                        card["id"], last_progress=card["last_progress"],
+                        stuck_ids=card.get("stuck_ids"))
         return
 
     if not card["bumped"]:
@@ -512,8 +523,15 @@ async def _poll_one(ctx, store: UserStore, card: dict) -> None:
     # away again once the normal line is back.
     ping = None
     stuck = await request_card_state(ctx, card)
+    remembered = card.get("stuck_ids") or []
     if stuck is not None:
         line, ping = stuck
+        app = "radarr" if card["media_type"] == "movie" else "sonarr"
+        ids = sorted(set(remembered) | await _card_stuck_ids(store, card, app))
+        if ids != remembered:
+            await store.update_progress_card(card["id"], stuck_ids=ids)
+    elif remembered:
+        await store.update_progress_card(card["id"], stuck_ids=None)
     markup = InlineKeyboardMarkup([[ping]]) if ping is not None else None
     if line == card["last_progress"]:
         return  # nothing changed; skip the edit
