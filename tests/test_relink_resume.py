@@ -97,7 +97,8 @@ async def test_gated_ticket_reply_stashes_typed_text():
     await tk_reply_text(upd, ctx)
     marker = ctx.user_data["relink_resume"]
     assert marker["kind"] == "ticket_reply"
-    assert marker["payload"] == {"ticket_id": 7, "text": "any update on this?"}
+    assert marker["payload"] == {"ticket_id": 7, "text": "any update on this?",
+                                 "origin": ""}
 
 
 # --- executors -----------------------------------------------------------------
