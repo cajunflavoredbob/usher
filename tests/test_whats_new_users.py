@@ -98,7 +98,11 @@ def _running_version(monkeypatch):
 
 
 def _tap(prefix, version="0.27.0", user_id=ADMIN):
-    return make_update(callback_data=f"{prefix}:{version}", user_id=user_id)
+    upd = make_update(callback_data=f"{prefix}:{version}", user_id=user_id)
+    upd.callback_query.message.text_html = (
+        "🆕 What's new in Usher 0.27.0\n\n<b>Added</b>\n• H\n\n"
+        "Users will get:\n• x")
+    return upd
 
 
 async def _drain(ctx):
@@ -485,11 +489,13 @@ async def test_a_resumed_whats_new_job_keeps_its_kind(fresh_store):
     ctx = _ctx(fresh_store)
     await resume_broadcasts(ctx.application)
     await _drain(ctx)
-    for c in ctx.bot.send_message.await_args_list:
+    *sent, report = ctx.bot.send_message.await_args_list
+    for c in sent:
         assert c.kwargs["text"] == "🆕 What's new\n\n• x"
         assert c.kwargs["parse_mode"] == "HTML"
-    assert ctx.bot.edit_message_text.await_args.kwargs["text"].startswith(
-        "🆕 What's new done.")
+    # The headlines are gone after a restart: the DM stays, the report is new.
+    ctx.bot.edit_message_text.assert_not_awaited()
+    assert report.kwargs["text"].startswith("🆕 What's new done.")
 
 
 async def test_a_broadcast_row_from_before_the_kind_column_resumes_as_plain_text(

@@ -110,7 +110,6 @@ from bot.media_card import STATUS_NOTES, FromSearch, send_detail_card
 from bot.progress_card import APPROVED_LINE, card_text
 from bot.remaining import requestable_seasons
 from bot.requests_hub import REQUESTS_HUB
-from bot.tickets_hub import TICKETS_HUB
 from bot.shared import (
     DECRYPT_FAILED_MSG,
     NOT_LINKED_MSG,
@@ -156,6 +155,7 @@ from const import (
     SEASON_BUTTONS_PER_ROW,
 )
 
+from bot.tickets_hub import TICKETS_HUB
 from bot.title_languages import schedule_title_languages
 
 logger = logging.getLogger("usher")

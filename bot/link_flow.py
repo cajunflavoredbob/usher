@@ -51,7 +51,9 @@ from bot.hub import (
     back_button,
     end_flow,
     end_markup,
+    HUBS,
     hub_origin,
+    message_hub,
     register_hub,
     send_hub,
     set_hub_origin,
@@ -68,6 +70,7 @@ from bot.shared import (
     run_relink_resume,
     track_flow_generation,
     timeout_is_live,
+    user_in_conversation,
 )
 from const import (
     LINK_FLOW_TIMEOUT_S,
@@ -247,6 +250,7 @@ async def cmd_link_consent(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> in
     await q.answer()
     choice = q.data.split(":")[1]
     if choice == "no":
+        ctx.user_data.pop("relink_resume", None)
         await end_flow(update, ctx, "Cancelled.", hub_origin(ctx),
                        typed_text="Cancelled. /link to try again later.")
         return ConversationHandler.END
@@ -650,9 +654,24 @@ async def cmd_link_didnt_work(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
         logger.debug("edit_message_reply_markup failed", exc_info=exc)
 
 
+def _link_flow_running(ctx, update) -> bool:
+    """True while this user's sign-in is open: the /link conversation, or a
+    PIN poll that outlived it (the code-entry step)."""
+    return (user_in_conversation(ctx, update, "link")
+            or bool(ctx.user_data.get("link_active_loop")))
+
+
 async def link_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     """/cancel or the 🛑 Cancel button under a sign-in step. Ends the
     conversation and, with a Hub origin, offers the way back to it."""
+    q = update.callback_query
+    if q is not None and not _link_flow_running(ctx, update):
+        # A stale button: tidy its own message and leave other flows' state.
+        await q.answer("Cancelled")
+        back = message_hub(q.message, HUBS)
+        extra = {"reply_markup": end_markup(back)} if back else {}
+        await edit_or_send(q, "Cancelled.", **extra)
+        return ConversationHandler.END
     # Drop the loop key so an in-flight PIN poll exits on its next check;
     # otherwise it kept polling for up to 28 minutes and a late success or
     # timeout DM landed after "Cancelled".
@@ -660,7 +679,6 @@ async def link_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     ctx.user_data.pop(LINK_RETRY_KEY, None)
     # Abandoning the sign-in drops the action it would have resumed.
     ctx.user_data.pop("relink_resume", None)
-    q = update.callback_query
     if q is not None:
         await q.answer("Cancelled")
     await end_flow(update, ctx, "Cancelled.", hub_origin(ctx),

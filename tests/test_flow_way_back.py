@@ -4,12 +4,12 @@ on History keeps the comment DM and opens History after signing in; What's new
 keeps its headlines after Send or Don't send. (#178)"""
 from __future__ import annotations
 
-import sqlite3
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from telegram import InlineKeyboardMarkup
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ConversationHandler
 
 import bot.broadcast as bc
@@ -21,14 +21,14 @@ from bot.callback_prefixes import (ADMIN_INVITE, HUB_OPEN, LINK_CONSENT,
                                    RQ_FROM_ISSUE_MARK, RQ_FROM_TICKET,
                                    TK_OPEN, WHATS_NEW_SEND, WHATS_NEW_SKIP)
 from bot.invite_flow import (_invite_conversation, invite_cancel,
-                             invite_hub_start)
+                             invite_hub_start, invite_start)
 from bot.release_notes import TELEGRAM_LIMIT, _units
 from bot.request_flow import (_request_conversation, request_cancel,
                               request_from_ticket, request_hub_behalf,
                               request_behalf_pick, request_hub_new)
 from bot.requests_hub import REQUESTS_HUB
 from bot.shared import (INV_EMAIL, RQ_TITLE, RELINK_RESUME_EXECUTORS,
-                        run_relink_resume)
+                        global_btn_gate, record_btn, run_relink_resume)
 from bot.tickets import (_resume_ticket_open, tk_open, tk_reply_timeout)
 from bot.tickets_hub import TICKETS_HUB
 from bot.whats_new import (ADMIN_MARK, USERS_MARK, whats_new_send,
@@ -126,25 +126,20 @@ def test_platform_step_has_a_cancel_row():
     assert rows[-1] == ("🛑 Cancel", f"{LINK_CONSENT}:no")
 
 
-async def test_the_sign_in_step_has_cancel_under_both_pin_kinds():
-    for platform in ("desktop", "mobile"):
-        plex = SimpleNamespace(request_pin=AsyncMock(return_value=SimpleNamespace(
-            id=1, auth_url="https://example.com/a", code="ABCD")))
-        ctx = make_ctx(admin_id=ADMIN_ID, bot_data_overrides={"plex": plex})
-        upd = make_update(callback_data=f"{LINK_PLATFORM}:{platform}",
-                          user_id=USER_ID)
-
-        async def stop(*a, **k):
-            return None
-        ctx.user_data["link_active_loop"] = "x"
-        orig = link_flow._poll_with_cancel
-        link_flow._poll_with_cancel = stop
-        try:
-            await link_flow._start_plex_auth(upd, ctx, platform)
-        finally:
-            link_flow._poll_with_cancel = orig
-        first = upd.callback_query.edits[0]["reply_markup"]
-        assert _flat(first)[-1] == ("🛑 Cancel", f"{LINK_CONSENT}:no")
+@pytest.mark.parametrize("platform", ["desktop", "mobile"])
+async def test_the_sign_in_step_has_cancel_under_both_pin_kinds(
+        platform, monkeypatch):
+    plex = SimpleNamespace(request_pin=AsyncMock(return_value=SimpleNamespace(
+        id=1, auth_url="https://example.com/a", code="ABCD")))
+    ctx = make_ctx(admin_id=ADMIN_ID, bot_data_overrides={"plex": plex})
+    upd = make_update(callback_data=f"{LINK_PLATFORM}:{platform}",
+                      user_id=USER_ID)
+    ctx.user_data["link_active_loop"] = "x"
+    monkeypatch.setattr(link_flow, "_poll_with_cancel",
+                        AsyncMock(return_value=None))
+    await link_flow._start_plex_auth(upd, ctx, platform)
+    first = upd.callback_query.edits[0]["reply_markup"]
+    assert _flat(first)[-1] == ("🛑 Cancel", f"{LINK_CONSENT}:no")
 
 
 async def test_cancel_button_on_a_sign_in_step_ends_with_the_hub_back_and_stops_the_poll():
@@ -206,7 +201,7 @@ async def test_request_it_instead_from_the_tickets_hub_ends_at_the_tickets_hub()
 def _history_tap(ctx):
     upd = make_update(callback_data=f"{TK_OPEN}:5", user_id=USER_ID)
     upd.callback_query.message.reply_markup = InlineKeyboardMarkup([[
-        __import__("telegram").InlineKeyboardButton(
+        InlineKeyboardButton(
             "📜 History", callback_data=f"{TK_OPEN}:5")]])
     return upd
 
@@ -231,7 +226,7 @@ async def test_after_signing_in_again_history_opens(monkeypatch):
     upd = make_update(user_id=USER_ID)
     ctx.user_data["relink_resume"] = {
         "kind": "ticket_open", "payload": {"ticket_id": 5},
-        "saved_at": __import__("time").time()}
+        "saved_at": time.time()}
     assert await run_relink_resume(upd, ctx) is True
     assert upd.effective_message.reply_calls[-1]["text"] == "Ticket #5 detail"
     assert ctx.application.bot_data["btn_msgs"][USER_ID]
@@ -309,7 +304,7 @@ async def _drain(ctx):
         await task
 
 
-async def test_send_keeps_the_headlines_with_no_buttons_and_the_report_keeps_them(_wn):
+async def test_send_keeps_the_headlines_without_the_send_buttons_and_the_report_keeps_them(_wn):
     heads = "<b>Added</b>\n• H27"
     ctx, upd = await _ctx_for(_wn, heads)
     await whats_new_send(upd, ctx)
@@ -343,7 +338,8 @@ async def test_long_headlines_are_cut_by_whole_lines_to_fit_the_limit(_wn):
     await whats_new_send(upd, ctx)
     text = upd.callback_query.edits[0]["text"]
     assert _units(text) + wn._REPORT_ROOM <= TELEGRAM_LIMIT
-    assert "• line 0 " in text and text.endswith("Older notes were left out.")
+    assert "• line 0 " in text
+    assert text.endswith("\n\nOlder notes were left out.")
     await _drain(ctx)
     assert _units(ctx.bot.edit_message_text.await_args.kwargs["text"]) <= TELEGRAM_LIMIT
 
@@ -367,3 +363,108 @@ async def test_the_code_entry_step_has_cancel(monkeypatch):
     await link_flow.cmd_link_didnt_work(upd, ctx)
     first = upd.callback_query.edits[0]["reply_markup"]
     assert _flat(first)[-1] == ("🛑 Cancel", f"{LINK_CONSENT}:no")
+
+
+# --- Fix round ----------------------------------------------------------------
+
+def _seed_history(ctx, user_id, ids=(900, 901, 902)):
+    for mid in ids:
+        record_btn(ctx.application, user_id,
+                   SimpleNamespace(message_id=mid, chat_id=100))
+
+
+def _gate_update(user_id, message_id, chat_id=100):
+    q = SimpleNamespace(
+        message=SimpleNamespace(message_id=message_id, chat_id=chat_id),
+        from_user=SimpleNamespace(id=user_id), answers=[])
+
+    async def _answer(text="", show_alert=False):
+        q.answers.append(text)
+
+    async def _edit_reply_markup(reply_markup=None):
+        pass
+
+    q.answer = _answer
+    q.edit_message_reply_markup = _edit_reply_markup
+    return SimpleNamespace(callback_query=q)
+
+
+async def test_typed_invite_prompt_is_recorded_and_its_cancel_passes_the_gate():
+    ctx = _invite_ctx()
+    _seed_history(ctx, ADMIN_ID)
+    upd = make_update(text="/invite", user_id=ADMIN_ID)
+    assert await invite_start(upd, ctx) == INV_EMAIL
+    prompt_id = ctx.application.bot_data["btn_msgs"][ADMIN_ID][-1]["message_id"]
+    assert prompt_id not in (900, 901, 902)
+    await global_btn_gate(_gate_update(ADMIN_ID, prompt_id),
+                          SimpleNamespace(application=ctx.application))
+
+
+async def test_cancel_on_the_consent_step_drops_the_relink_resume_marker():
+    ctx = make_ctx(admin_id=ADMIN_ID)
+    ctx.user_data["relink_resume"] = {"kind": "x", "payload": {}, "saved_at": 0}
+    upd = make_update(callback_data=f"{LINK_CONSENT}:no", user_id=USER_ID)
+    assert await link_flow.cmd_link_consent(upd, ctx) == ConversationHandler.END
+    assert "relink_resume" not in ctx.user_data
+
+
+async def test_a_stale_link_cancel_tidies_only_its_own_message():
+    ctx = make_ctx(admin_id=ADMIN_ID)
+    marker = {"kind": "x", "payload": {}, "saved_at": 0}
+    ctx.user_data["relink_resume"] = marker
+    hub.set_hub_origin(ctx, "account")
+    upd = make_update(callback_data=f"{LINK_CONSENT}:no", user_id=USER_ID)
+    upd.callback_query.message.reply_markup = hub.end_markup(REQUESTS_HUB)
+    await link_flow.link_cancel(upd, ctx)
+    edit = upd.callback_query.edits[0]
+    assert edit["text"] == "Cancelled."
+    assert _flat(edit["reply_markup"]) == [("⬅️ Requests", f"{HUB_OPEN}:requests")]
+    assert ctx.user_data["relink_resume"] is marker
+    assert hub.hub_origin(ctx) == "account"
+
+
+async def test_a_stale_link_cancel_on_a_message_with_no_back_shows_none():
+    ctx = make_ctx(admin_id=ADMIN_ID)
+    hub.set_hub_origin(ctx, "account")
+    upd = make_update(callback_data=f"{LINK_CONSENT}:no", user_id=USER_ID)
+    await link_flow.link_cancel(upd, ctx)
+    edit = upd.callback_query.edits[0]
+    assert edit["text"] == "Cancelled." and "reply_markup" not in edit
+
+
+async def test_a_resumed_whats_new_job_reports_in_a_new_message(_wn):
+    job = await _wn.create_whats_new_broadcast(
+        USERS_MARK, None, "0.27.0", "• x", 100, 200, [1])
+    ctx = make_ctx(admin_id=ADMIN_ID)
+    ctx.bot_data["store"] = _wn
+    ctx.bot.send_message = AsyncMock(
+        return_value=SimpleNamespace(message_id=700, chat_id=100))
+    ctx.bot.edit_message_text = AsyncMock()
+    ctx.application.bot = ctx.bot
+    await bc.run_broadcast(ctx.application, job)
+    ctx.bot.edit_message_text.assert_not_awaited()
+    last = ctx.bot.send_message.await_args.kwargs
+    assert last["chat_id"] == 100
+    assert last["text"].startswith("🆕 What's new done.")
+
+
+async def test_an_ordinary_broadcast_report_still_edits_its_preview(_wn):
+    bid = await _wn.create_broadcast("hi", 100, 200, [1])
+    ctx = make_ctx(admin_id=ADMIN_ID)
+    ctx.bot_data["store"] = _wn
+    ctx.bot.send_message = AsyncMock(
+        return_value=SimpleNamespace(message_id=700, chat_id=100))
+    ctx.bot.edit_message_text = AsyncMock(
+        return_value=SimpleNamespace(message_id=200, chat_id=100))
+    ctx.application.bot = ctx.bot
+    await bc.run_broadcast(ctx.application, bid)
+    assert ctx.bot.edit_message_text.await_args.kwargs["text"].startswith(
+        "📣 Broadcast done.")
+
+
+async def test_the_kept_headlines_entry_is_dropped_when_the_run_ends_early(_wn):
+    ctx = make_ctx(admin_id=ADMIN_ID)
+    ctx.bot_data["store"] = _wn
+    ctx.application.bot_data.setdefault(bc.HEADLINES_KEY, {})[999] = "<b>x</b>"
+    await bc.run_broadcast(ctx.application, 999)
+    assert 999 not in ctx.application.bot_data[bc.HEADLINES_KEY]

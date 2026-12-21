@@ -32,7 +32,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from _version import __version__ as USHER_VERSION
 from bot.admin_hub import ADMIN_HUB, refuse_outside_admin_dm
-from bot.broadcast import start_broadcast
+from bot.broadcast import HEADLINES_KEY, start_broadcast
 from bot.callback_prefixes import WHATS_NEW_SEND, WHATS_NEW_SKIP, WHATS_NEW_VIEW
 from bot.hub import end_markup
 from bot.release_notes import (CHANGELOG_PATH, LEFT_OUT, TELEGRAM_LIMIT,
@@ -199,7 +199,6 @@ async def _checked_tap(update, ctx) -> Optional[tuple[str, Optional[str]]]:
 
 # Room kept free in the edited DM for the report that later joins it.
 _REPORT_ROOM = 200
-HEADLINES_KEY = "whats_new_headlines"
 
 
 def _kept_headlines(message, status: str, reserve: int = 0) -> str:
@@ -213,9 +212,11 @@ def _kept_headlines(message, status: str, reserve: int = 0) -> str:
     dropped = bool(lines) and lines[-1] == LEFT_OUT
     if dropped:
         lines.pop()
+        while len(lines) > 1 and not lines[-1]:
+            lines.pop()
 
     def build() -> str:
-        return "\n".join(lines + [LEFT_OUT] if dropped else lines)
+        return "\n".join(lines + ["", LEFT_OUT] if dropped else lines)
 
     room = TELEGRAM_LIMIT - _units(status) - 2 - reserve
     while len(lines) > 1 and _units(build()) > room:

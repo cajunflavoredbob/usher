@@ -68,6 +68,11 @@ _KINDS = {
 }
 
 
+# bot_data key of the What's new headlines kept for a running job (job id ->
+# HTML). Written by bot.whats_new at Send; read and dropped here.
+HEADLINES_KEY = "whats_new_headlines"
+
+
 def _style(kind: str) -> _KindStyle:
     return _KINDS.get(kind) or _KINDS[BROADCAST_KIND]
 
@@ -401,6 +406,7 @@ async def run_broadcast(app: Application, broadcast_id: int) -> None:
         logger.exception("broadcast %d stopped on an error", broadcast_id)
     finally:
         running.discard(broadcast_id)
+        app.bot_data.get(HEADLINES_KEY, {}).pop(broadcast_id, None)
 
 
 def report_text(sent: int, failed: int, kind: str = BROADCAST_KIND) -> str:
@@ -419,7 +425,7 @@ async def _report(app: Application, broadcast) -> None:
     counts = await store.broadcast_counts(broadcast.id)
     text = report_text(counts["sent"], counts["failed"], broadcast.kind)
     # A What's new job keeps the headlines it was sent with under the report.
-    headlines = app.bot_data.get("whats_new_headlines", {}).pop(broadcast.id, "")
+    headlines = app.bot_data.get(HEADLINES_KEY, {}).pop(broadcast.id, "")
     kwargs = {}
     if headlines:
         text = f"{text}\n\n{headlines}"
@@ -427,7 +433,10 @@ async def _report(app: Application, broadcast) -> None:
     markup = end_markup(ADMIN_HUB)
     sent: Optional[object] = None
     try:
-        if broadcast.message_id is not None:
+        # A What's new job that lost its headlines (the bot restarted while
+        # it sent) leaves the DM as it is and reports in a new message.
+        keeps_dm = headlines or broadcast.kind != WHATS_NEW_KIND
+        if broadcast.message_id is not None and keeps_dm:
             sent = await app.bot.edit_message_text(
                 chat_id=broadcast.chat_id, message_id=broadcast.message_id,
                 text=text, reply_markup=markup, **kwargs)

@@ -240,8 +240,9 @@ async def invite_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     arg = " ".join(ctx.args or ()).strip()
     if arg:
         return await _accept_email(update, ctx, arg)
-    await update.effective_message.reply_text(
+    sent = await update.effective_message.reply_text(
         _EMAIL_PROMPT, reply_markup=_email_cancel_markup(ctx))
+    record_btn(ctx.application, update.effective_user.id, sent)
     return INV_EMAIL
 
 
