@@ -952,9 +952,9 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     #    on once (the ask's status is re-read before anything happens).
     #  - Notification settings (ntop) sits on a first Digest or Coming soon,
     #    which are not recorded and can be a day old when tapped. Its handler
-    #    acts as the tapper and only sends the tapper's own Notifications
-    #    menu (recorded, with its own gated buttons) as a new message; the
-    #    Digest stays as it is. In a group the owner check below still applies.
+    #    acts as the tapper and only sends a new message (the tapper's own
+    #    Notifications menu, recorded with its own gated buttons, or a link
+    #    notice); the Digest stays as it is. In a group the owner check below still applies.
     #  - More like this sits on detail cards, which are not in the history. It
     #    is read-only: it only sends a new list.
     #  - Plex watchlist sits on detail cards too. It only adds to the tapper's

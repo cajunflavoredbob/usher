@@ -1,5 +1,6 @@
-"""The settings button on a Digest or Coming soon (ntop) passes the button
-gate however old its message is, and the keyboard is left alone (#173)."""
+"""In a private chat, the settings button on a Digest or Coming soon (ntop)
+passes the button gate however old its message is, and the keyboard is left
+alone (#173)."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
