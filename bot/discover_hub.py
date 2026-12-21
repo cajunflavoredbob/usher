@@ -14,6 +14,7 @@ from bot.callback_prefixes import (
     DISCOVER_TRENDING,
     DISCOVER_WEEK,
 )
+from bot.digest import is_linked
 from bot.hub import HubView, register_hub
 from bot.notifications import subscriptions_live
 
@@ -29,7 +30,9 @@ async def render_discover_hub(update, ctx) -> HubView:
     ]
     text = ("🔎 <b>Discover</b>\nSearch for a movie or show, browse what's "
             "trending or coming this week, and open a title to Subscribe to it.")
-    if subscriptions_live(ctx.bot_data):
+    user = getattr(update, "effective_user", None)
+    if (subscriptions_live(ctx.bot_data) and user is not None
+            and await is_linked(ctx, user.id)):
         buttons.append(InlineKeyboardButton("🔔 My subscriptions",
                                             callback_data=DISCOVER_SUBS))
         text += " My subscriptions lists what you already Subscribe to."

@@ -126,6 +126,11 @@ def came_from_hub(message, hub: str) -> bool:
     return f"{HUB_OPEN}:{hub}" in keyboard_callbacks(message)
 
 
+def message_hub(message, hubs) -> Optional[str]:
+    """The first of `hubs` whose back button `message` holds, or None."""
+    return next((h for h in hubs if came_from_hub(message, h)), None)
+
+
 async def reply_end(ctx, reply_method, text: str, hub: Optional[str],
                     retry: Optional[str] = None, *, user_id: int) -> None:
     """Send `text` through `reply_method` as the end of a list render. With a

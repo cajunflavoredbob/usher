@@ -27,9 +27,9 @@ _REQUESTS = (
 _DISCOVER = (
     "🔎 <b>Discover</b> (/discover)\n"
     "Search for a movie or show, browse Trending and see what is Coming "
-    "this week.{stats} Tap a title to open its page. Tap Subscribe on a title to hear about "
-    "it. For a movie, once when it arrives. For a show, when it arrives and "
-    "about each new episode after.")
+    "this week.{stats} Tap a title to open its page. Tap Subscribe on a "
+    "title to hear about it. For a movie, once when it arrives. For a show, "
+    "when it arrives and about each new episode after.")
 _TICKETS = (
     "🎫 <b>Tickets</b> (/tickets)\n"
     "Report a problem with a movie or show and check how your report is "

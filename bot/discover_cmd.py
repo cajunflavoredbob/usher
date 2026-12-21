@@ -35,7 +35,7 @@ from bot.callback_prefixes import (
 )
 from bot.digest import is_linked
 from bot.discover_hub import DISCOVER_HUB
-from bot.hub import back_button, came_from_hub, end_markup, reply_end
+from bot.hub import back_button, end_markup, message_hub, reply_end
 from bot.media_card import STATUS_NOTES, send_detail_card
 from bot.requests_hub import REQUESTS_HUB
 from bot.shared import (
@@ -76,18 +76,14 @@ POPULAR_CATEGORY = "popular"
 POPULAR_LABEL = "🏆 Popular here this week"
 POPULAR_PER_STAT = 10
 
-_STALE_BROWSE_TOAST = "That browse list is stale: run /trending again."
-_POPULAR_GONE_TOAST = "Popular here isn't available now: run /trending again."
-
+_STALE_BROWSE_TOAST = "That browse list is stale: open /discover again."
+_POPULAR_GONE_TOAST = "Popular here isn't available now: open /discover again."
 
 
 def browse_hub(message):
     """The Hub a browse message was opened from: Discover, or the Requests
     Hub for a list drawn by an older version, or None for a typed command."""
-    for hub in (DISCOVER_HUB, REQUESTS_HUB):
-        if came_from_hub(message, hub):
-            return hub
-    return None
+    return message_hub(message, (DISCOVER_HUB, REQUESTS_HUB))
 
 
 async def _may_browse(ctx: ContextTypes.DEFAULT_TYPE, user_id: int) -> bool:

@@ -27,7 +27,7 @@ from bot.callback_prefixes import (DISCOVER_SUBS, FOLLOW_REMOVE, HUB_OPEN,
                                    SUBSCRIPTION_DEL)
 from bot.discover_hub import DISCOVER_HUB
 from bot.follows import notice_markup, subscribe_show, swap_button
-from bot.hub import back_button, came_from_hub, end_markup
+from bot.hub import back_button, end_markup, message_hub
 from bot.notifications import NOTIFICATIONS_HUB, auto_switch_buttons
 from bot.shared import (
     DECRYPT_FAILED_MSG,
@@ -143,12 +143,9 @@ async def subscriptions_hub(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
 
 def _page_hub(message) -> str:
     """The Hub a Subscriptions page was opened from, read off the tapped
-    message: Discover when it carries Discover's back button and not
-    Notifications' (a Notifications page has Discover's open button too)."""
-    if (came_from_hub(message, DISCOVER_HUB)
-            and not came_from_hub(message, NOTIFICATIONS_HUB)):
-        return DISCOVER_HUB
-    return NOTIFICATIONS_HUB
+    message. Notifications is checked first: its page also holds Discover's
+    open button."""
+    return message_hub(message, (NOTIFICATIONS_HUB, DISCOVER_HUB)) or NOTIFICATIONS_HUB
 
 
 async def _merged_list(store: UserStore, user_id: int) -> list[tuple]:

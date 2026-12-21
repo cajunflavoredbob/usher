@@ -210,7 +210,20 @@ def _via_discover(ctx: ContextTypes.DEFAULT_TYPE) -> bool:
 def _new_cb(ctx: ContextTypes.DEFAULT_TYPE) -> str:
     """The Try again callback that starts this flow's kind of search over: a
     Discover search from Discover, a New request otherwise."""
-    return DISCOVER_SEARCH if hub_origin(ctx) == DISCOVER_HUB else REQUESTS_NEW
+    return DISCOVER_SEARCH if _via_discover(ctx) else REQUESTS_NEW
+
+
+def _start_over(ctx: ContextTypes.DEFAULT_TYPE) -> str:
+    """The "<command> to start over." tail of a typed-flow text: /discover for
+    a Discover search, /request otherwise."""
+    return f"{'/discover' if _via_discover(ctx) else '/request'} to start over."
+
+
+def _begin_flow(ctx: ContextTypes.DEFAULT_TYPE, hub: Optional[str]) -> None:
+    """Start a new search's marks: its Hub origin, and not a Discover search
+    until the entry point says so."""
+    set_hub_origin(ctx, hub)
+    ctx.user_data.pop(RQ_DISCOVER_KEY, None)
 
 
 async def _request_timeout(update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
@@ -380,8 +393,7 @@ def _forget_behalf_pick(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def request_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     # A typed /request is never a Hub flow, even if a Hub left its mark behind.
-    set_hub_origin(ctx, None)
-    ctx.user_data.pop(RQ_DISCOVER_KEY, None)
+    _begin_flow(ctx, None)
     _forget_behalf_pick(update, ctx)
     # Bare `/request` opens the Requests Hub; it needs no gate (each button
     # runs the same checks as its typed command).
@@ -406,8 +418,7 @@ async def request_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
 async def discover_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     """/discover: bare opens the Discover Hub; with a title it searches at once
     (the same search and results as /request, worded for Discover)."""
-    set_hub_origin(ctx, None)
-    ctx.user_data.pop(RQ_DISCOVER_KEY, None)
+    _begin_flow(ctx, None)
     _forget_behalf_pick(update, ctx)
     query = " ".join(ctx.args or ()).strip()
     if not query:
@@ -431,8 +442,7 @@ async def discover_hub_search(update: Update,
     q = update.callback_query
     await q.answer()
     force_end_flow_conversations(ctx, update)
-    set_hub_origin(ctx, DISCOVER_HUB)
-    ctx.user_data.pop(RQ_DISCOVER_KEY, None)
+    _begin_flow(ctx, DISCOVER_HUB)
     _forget_behalf_pick(update, ctx)
     await send_typing(update, ctx)
     if not await _gate_entry(update, ctx, hub=DISCOVER_HUB,
@@ -451,8 +461,7 @@ async def request_hub_new(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int
     q = update.callback_query
     await q.answer()
     force_end_flow_conversations(ctx, update)
-    set_hub_origin(ctx, REQUESTS_HUB)
-    ctx.user_data.pop(RQ_DISCOVER_KEY, None)
+    _begin_flow(ctx, REQUESTS_HUB)
     _forget_behalf_pick(update, ctx)
     await send_typing(update, ctx)
     if not await _gate_entry(update, ctx, hub=REQUESTS_HUB):
@@ -504,8 +513,7 @@ async def request_hub_behalf(update: Update,
         return ConversationHandler.END
     await q.answer()
     force_end_flow_conversations(ctx, update)
-    set_hub_origin(ctx, REQUESTS_HUB)
-    ctx.user_data.pop(RQ_DISCOVER_KEY, None)
+    _begin_flow(ctx, REQUESTS_HUB)
     _forget_behalf_pick(update, ctx)
     await send_typing(update, ctx)
     if not await _gate_entry(update, ctx, hub=REQUESTS_HUB):
@@ -640,8 +648,8 @@ def _coverage_verdict(ctx: ContextTypes.DEFAULT_TYPE, media_type: str,
 
 def _split_jump(data: Optional[str]) -> tuple[str, int, bool]:
     """(media_type, tmdb_id, from_issue) of an rqfi tap. The /issue dead-end
-    button carries a trailing ":i"; /trending's buttons, and /issue buttons
-    sent before the marker existed, do not. Raises ValueError on a bad tap."""
+    button carries a trailing ":i"; the buttons of an older /trending list,
+    and /issue buttons sent before the marker existed, do not. Raises ValueError on a bad tap."""
     parts = (data or "").split(":")
     if len(parts) == 4 and parts[3] == RQ_FROM_ISSUE_MARK:
         parts = parts[:3]
@@ -692,9 +700,12 @@ def _start_draft_from_tap(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     # cached by the gate) among them, so put it back: the confirm needs it
     # for the 4K button.
     perms = ctx.user_data.get("rq_perms")
+    discover = _via_discover(ctx)
     force_end_flow_conversations(ctx, update)
     if perms is not None:
         ctx.user_data["rq_perms"] = perms
+    if discover:
+        ctx.user_data[RQ_DISCOVER_KEY] = True
     claim_draft(ctx, update, RQ_OWNER_KEY, hub=hub)
 
 
@@ -786,7 +797,7 @@ async def request_from_ticket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
         media_type, tmdb_id, _ = _split_jump(q.data)
     except (ValueError, AttributeError):
         await end_flow(update, ctx, "Couldn't parse selection.", hub, _new_cb(ctx),
-                       typed_text="Couldn't parse selection. /request to start over.")
+                       typed_text=f"Couldn't parse selection. {_start_over(ctx)}")
         return ConversationHandler.END
     # Title travels via user_data (stashed by ticket_flow only while its
     # parent re-search keeps the /issue conversation open); otherwise, or if
@@ -1031,7 +1042,7 @@ async def request_pick_media(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     except (ValueError, AttributeError):
         await q.answer()
         await end_flow(update, ctx, "Couldn't parse selection.", hub, _new_cb(ctx),
-                       typed_text="Couldn't parse selection. /request to start over.")
+                       typed_text=f"Couldn't parse selection. {_start_over(ctx)}")
         return ConversationHandler.END
     current = ctx.user_data.get("rq_search_results") or {}
     if version != _current_version(ctx) or current.get("version") != version:
@@ -1043,7 +1054,7 @@ async def request_pick_media(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     if selected is None:
         await q.answer()
         await end_flow(update, ctx, "Lost that selection.", hub, _new_cb(ctx),
-                       typed_text="Lost that selection. /request to start over.")
+                       typed_text=f"Lost that selection. {_start_over(ctx)}")
         return ConversationHandler.END
     if _replaced(update, ctx):
         return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,
@@ -1281,7 +1292,7 @@ async def request_toggle_season(update: Update, ctx: ContextTypes.DEFAULT_TYPE) 
         await q.answer()
         await end_flow(update, ctx, "That selection expired.", hub_origin(ctx),
                        _new_cb(ctx),
-                       typed_text="That selection expired. /request to start over.")
+                       typed_text=f"That selection expired. {_start_over(ctx)}")
         return ConversationHandler.END
     if n in selected:
         selected.discard(n)
@@ -1330,7 +1341,7 @@ async def request_select_all(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
         await q.answer()
         await end_flow(update, ctx, "That selection expired.", hub_origin(ctx),
                        _new_cb(ctx),
-                       typed_text="That selection expired. /request to start over.")
+                       typed_text=f"That selection expired. {_start_over(ctx)}")
         return ConversationHandler.END
     selected = {s.season_number for s in seasons if s.requestable}
     ctx.user_data["rq_selected"] = selected
@@ -1358,7 +1369,7 @@ async def request_seasons_done(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -
         await q.answer()
         await end_flow(update, ctx, "That selection expired.", hub_origin(ctx),
                        _new_cb(ctx),
-                       typed_text="That selection expired. /request to start over.")
+                       typed_text=f"That selection expired. {_start_over(ctx)}")
         return ConversationHandler.END
     if not selected:
         await q.answer("Pick at least one season first.", show_alert=True)
@@ -1545,7 +1556,7 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     media = ctx.user_data.get("rq_media")
     if not media:
         await end_flow(update, ctx, "Lost conversation state.", hub, _new_cb(ctx),
-                       typed_text="Lost conversation state. /request to start over.",
+                       typed_text=f"Lost conversation state. {_start_over(ctx)}",
                        edit=edit)
         return ConversationHandler.END
     is_admin, token, decrypt_failed = await token_for(ctx, update.effective_user.id)
@@ -1553,7 +1564,7 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         await end_flow(update, ctx,
                        "Your Plex link is incomplete. Link again from /account.",
                        hub,
-                       typed_text="Your /link is incomplete. /link then /request to start over.",
+                       typed_text=f"Your /link is incomplete. /link then {_start_over(ctx)}",
                        edit=edit)
         return ConversationHandler.END
     # Only the Admin can request for someone, so only the Admin's submit needs
@@ -1564,7 +1575,7 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         if confirm is None:
             await end_flow(update, ctx, "Lost conversation state.", hub,
                            _new_cb(ctx),
-                           typed_text="Lost conversation state. /request to start over.",
+                           typed_text=f"Lost conversation state. {_start_over(ctx)}",
                            edit=edit)
             return ConversationHandler.END
         target = confirm.get("target")
@@ -1583,7 +1594,7 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         seasons = sorted(ctx.user_data.get("rq_selected") or ())
         if not seasons:
             await end_flow(update, ctx, "No seasons selected.", hub, _new_cb(ctx),
-                           typed_text="No seasons selected. /request to start over.",
+                           typed_text=f"No seasons selected. {_start_over(ctx)}",
                            edit=edit)
             return ConversationHandler.END
 
@@ -1705,13 +1716,14 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                 "Waiting for approval."
                 + (f" I'll DM {dm_to} when it moves." if dms_on else ""))
     # The result stays on the flow message (or goes under the title page),
-    # with the way back to the Hub.
+    # with the way back to the flow's Hub (Requests for a typed flow).
+    back = hub or (DISCOVER_HUB if _via_discover(ctx) else REQUESTS_HUB)
     if reply:
         sent = await q.message.reply_text(
-            text, parse_mode="HTML", reply_markup=end_markup(REQUESTS_HUB))
+            text, parse_mode="HTML", reply_markup=end_markup(back))
     else:
         sent = await edit_or_send(q, text, parse_mode="HTML",
-                                  reply_markup=end_markup(REQUESTS_HUB))
+                                  reply_markup=end_markup(back))
     record_btn(ctx.application, update.effective_user.id, sent)
     # The card lives in this chat, but its row is owned by the picked user
     # when requesting on behalf of someone (webhook events and cancels match
@@ -2073,7 +2085,7 @@ async def request_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                        typed_text="Cancelled. /request to start over.")
         return ConversationHandler.END
     await end_flow(update, ctx, "Cancelled.", hub_origin(ctx),
-                   typed_text="Cancelled. /request to start over.")
+                   typed_text=f"Cancelled. {_start_over(ctx)}")
     # A running submit's marker is its own: it pops it when it finishes.
     submitting = ctx.user_data.get("rq_submitting")
     _clear_rq_state(ctx)

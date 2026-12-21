@@ -1129,6 +1129,7 @@ async def reset_stale_flows(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
         # A bare /weather in a group is as likely meant for another bot there;
         # only this bot's own commands (or ones addressed to it) end a flow.
         return
+    discover = bool(ctx.user_data.get(RQ_DISCOVER_KEY))
     ended = force_end_flow_conversations(ctx, update)
     if not ended:
         return
@@ -1144,6 +1145,9 @@ async def reset_stale_flows(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
              for name, conv in ctx.application.bot_data.get("conversations", {}).items()
              if name in _FLOW_COMMANDS}
     flows = {names.get(id(conv)) for conv in ended}
+    if discover and "request" in flows:
+        # The /request conversation ran a Discover search.
+        flows = (flows - {"request"}) | {"discover"}
     if flows == {cmd}:
         return
     flows.discard(None)

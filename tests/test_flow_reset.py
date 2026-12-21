@@ -244,3 +244,22 @@ async def test_a_bare_unknown_command_still_ends_the_flow_in_a_dm():
     conv = _live_conv()
     await reset_stale_flows(_update("/weather", is_command=True), _group_ctx(conv))
     assert (CHAT_ID, USER_ID) not in conv._conversations
+
+
+async def test_a_command_that_stops_a_discover_search_names_discover():
+    conv = _make_conv()
+    conv._conversations[(CHAT_ID, USER_ID)] = 1
+    upd = _update("/tickets", is_command=True)
+    await reset_stale_flows(upd, _ctx([conv], {"rq_discover": True},
+                                      {"request": conv}))
+    upd.effective_message.reply_text.assert_awaited_once_with(
+        "Stopped your unfinished /discover.")
+
+
+async def test_a_command_that_stops_a_request_search_still_names_request():
+    conv = _make_conv()
+    conv._conversations[(CHAT_ID, USER_ID)] = 1
+    upd = _update("/tickets", is_command=True)
+    await reset_stale_flows(upd, _ctx([conv], {}, {"request": conv}))
+    upd.effective_message.reply_text.assert_awaited_once_with(
+        "Stopped your unfinished /request.")

@@ -168,7 +168,7 @@ A command in the bot's menu that opens one message of buttons for an area of the
 _Avoid_: menu (the command list itself), panel (the web admin panel)
 
 **Discover**:
-The Hub for finding a title and Subscribing to it, opened by /discover. It holds Search, Trending, Coming this week and My subscriptions, which is left out when the server can send no Subscription message. /discover followed by a title searches at once. Its Search is New request's search and results, worded for Discover, and ends back at Discover. A number in any of its lists opens the title's page. The Requests Hub keeps New request, My requests and, for the Admin, Request for someone.
+The Hub for finding a title and Subscribing to it, opened by /discover. It holds Search, Trending, Coming this week and My subscriptions, which is left out when the server can send no Subscription message. /discover followed by a title searches at once. Its Search is New request's search and results, worded for Discover, and ends back at Discover. A number in a search or Trending list (its categories, genres and More like this too) opens the title's page. The Requests Hub keeps New request, My requests and, for the Admin, Request for someone.
 _Avoid_: Browse, Explore
 
 **Settings**:

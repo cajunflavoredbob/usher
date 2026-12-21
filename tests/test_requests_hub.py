@@ -11,8 +11,7 @@ from telegram.ext import ConversationHandler
 
 from bot import hub
 from bot.callback_prefixes import (DISCOVER_TRENDING, HUB_OPEN, REQUESTS_MINE,
-                                   REQUESTS_NEW, REQUESTS_TRENDING,
-                                   REQUESTS_WEEK)
+                                   REQUESTS_NEW)
 from bot.discover_cmd import (cmd_trending, dv_category, dv_page,
                               trending_hub)
 from bot.request_flow import (_request_conversation, _request_timeout,
