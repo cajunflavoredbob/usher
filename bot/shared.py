@@ -64,6 +64,8 @@ from bot.callback_prefixes import (
     TK_FIX,
     TK_OPEN,
     TK_REPLY,
+    RESOLVE,
+    TK_REPORTER_CLOSE,
 )
 from const import RELINK_RESUME_TTL_S
 from local_time import date_text, zone_for
@@ -833,6 +835,7 @@ _GATE_EXEMPT_PREFIXES: Final = frozenset({
     SHARE_EXTEND, SHARE_LET_END, SHARE_REMOVE_NOW, SHARE_RETRY,
     SHARE_REMOVE_YES, SHARE_KEEP, SHARE_REMOVE_RETRY,
     TK_OPEN, TK_REPLY, TK_FIX, TK_CLOSE,
+    RESOLVE, TK_REPORTER_CLOSE,
 })
 
 
@@ -975,8 +978,15 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     #    Admin-only and only open a sub-menu, whose own buttons stay gated.
     #    Mark Failed (tkfm) is NOT exempt: it deletes the file, it shares its
     #    prefix with the Fix sub-menu, and a stale tap could delete a file a
-    #    later Fix just brought back. Same for the Redownload, Close and Back
-    #    buttons and the post-Fix resolve buttons: they stay gated.
+    #    later Fix just brought back. Same for the Redownload, Close-menu and Back
+    #    buttons: they stay gated.
+    #  - The completion DM's and the follow-up's resolve buttons (Yes, close
+    #    it / No, add a comment / No, leave it) and the Reporter's Close
+    #    (tkrc) and its confirm sit on DMs that can be days old when tapped,
+    #    after which no command brings the choice back. Each handler checks
+    #    the tapper itself: resolve_start the Plex link (or the Admin) and
+    #    Seerr's own permission for the tapper's token, tk_reporter_close that
+    #    the tapper filed the Ticket, and neither trusts the callback data.
     data = getattr(q, "data", None)
     user_id = q.from_user.id
     in_group = _is_group_message(q.message)
@@ -1638,16 +1648,26 @@ def truncate_message(text: str, limit: int = 4000, html: bool = True) -> str:
 
 # Ticket detail keyboard
 
+def reporter_close_button(ticket_id: int) -> InlineKeyboardButton:
+    """The Reporter's Close of their own Ticket (it asks to confirm)."""
+    return InlineKeyboardButton(
+        "✅ Close", callback_data=f"{TK_REPORTER_CLOSE}:{ticket_id}")
+
+
 def ticket_detail_kb(ticket_id: int, is_admin: bool,
-                     resolved: bool = False) -> InlineKeyboardMarkup:
+                     resolved: bool = False,
+                     reporter_close: bool = False) -> InlineKeyboardMarkup:
     """Top-level row for a ticket's detail view. Reply goes straight to the
     reply input (no submenu); only Close and Fix have submenus. A resolved
     Ticket keeps Reply only: Fix would delete the current file again,
-    and there is nothing left to Close."""
+    and there is nothing left to Close. `reporter_close` (the viewer filed
+    this Ticket and is not the Admin) adds the Reporter's Close."""
     row = [InlineKeyboardButton("💬 Reply", callback_data=f"{TK_REPLY}:{ticket_id}")]
     if is_admin and not resolved:
         row.append(InlineKeyboardButton("🔧 Fix", callback_data=f"{TK_FIX}:{ticket_id}"))
         row.append(InlineKeyboardButton("✅ Close", callback_data=f"{TK_CLOSE}:{ticket_id}"))
+    elif reporter_close and not is_admin and not resolved:
+        row.append(reporter_close_button(ticket_id))
     return InlineKeyboardMarkup([row])
 
 

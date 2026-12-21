@@ -29,6 +29,7 @@ from bot.shared import (
     format_scope_label,
     new_ticket_dm_kb,
     record_btn,
+    reporter_close_button,
     truncate_message,
     watch_now_button,
 )
@@ -236,6 +237,11 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
         row.append(InlineKeyboardButton("💬 Reply", callback_data=f"{TK_REPLY}:{ticket_id}"))
     row.append(InlineKeyboardButton("📜 History", callback_data=f"{TK_OPEN}:{ticket_id}"))
     reply_kb = InlineKeyboardMarkup([row])
+    # The Reporter's own DM on an open Ticket also offers Close (the Admin
+    # has theirs on the Ticket card).
+    reporter_kb = (InlineKeyboardMarkup([
+        [*row[:-1], reporter_close_button(ticket_id), row[-1]]])
+        if ticket_status == "OPEN" else reply_kb)
 
     async def _notify(chat_id: int, who: str) -> None:
         try:
@@ -244,7 +250,8 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
                 text=text,
                 parse_mode="HTML",
                 disable_web_page_preview=True,
-                reply_markup=reply_kb,
+                reply_markup=(reporter_kb if who == "reporter" and chat_id != admin_id
+                              else reply_kb),
             )
             record_btn(app, chat_id, sent)
             logger.info(

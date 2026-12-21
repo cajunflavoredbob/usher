@@ -157,6 +157,11 @@ DEFAULT_AUTOCLOSE_DAYS = 7
 # The Ticket reminder text for a Reporter (one text for the DM and the Seerr
 # comment); {title} stands for the Ticket's title.
 DEFAULT_FOLLOWUP_REMINDER_TEXT = (
+    "Just checking in on {title}. Is it still a problem? Reply here, or "
+    "close it if it's working now.")
+# The default before it named the Ticket. A panel that saved it as it was
+# shown gets the current default; any other text is left as written.
+_PREVIOUS_FOLLOWUP_REMINDER_TEXT = (
     "Just checking in on this Ticket. Is it still a problem? Reply here, or "
     "close it if it's working now.")
 # The most characters the panel accepts for it (a Telegram message holds
@@ -170,9 +175,13 @@ DEFAULT_BAZARR_SEARCHES_PER_PASS = 20
 
 def reminder_text_or_default(value) -> str:
     """The Ticket reminder text trimmed, or the default when it is not text
-    or is empty."""
+    or is empty. The previous default, saved as it was, reads as the current
+    one."""
     if isinstance(value, str) and value.strip():
-        return value.strip()
+        text = value.strip()
+        if text == _PREVIOUS_FOLLOWUP_REMINDER_TEXT:
+            return DEFAULT_FOLLOWUP_REMINDER_TEXT
+        return text
     return DEFAULT_FOLLOWUP_REMINDER_TEXT
 
 

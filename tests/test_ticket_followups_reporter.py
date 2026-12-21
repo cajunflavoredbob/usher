@@ -14,7 +14,8 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from bot import app as bot_app
 from bot.callback_prefixes import (FOLLOWUP_ANSWER, RESOLVE, TK_FIX,
                                    TK_OPEN)
-from bot.resolve_flow import _resume_resolve_close, resolve_start
+from bot.resolve_flow import (_resume_resolve_close, resolve_comment,
+                              resolve_start)
 from bot.shared import _GATE_EXEMPT_PREFIXES
 from bot.ticket_followup_job import followup_answer, run_ticket_followups
 from bot.tickets import tk_close_direct
@@ -388,7 +389,7 @@ async def test_a_tap_by_someone_else_does_nothing(fresh_store):
 # --- the completion message's buttons ----------------------------------------
 
 
-@pytest.mark.parametrize("choice", ["yes", "no", "skip"])
+@pytest.mark.parametrize("choice", ["yes", "skip"])
 async def test_answering_the_completion_message_marks_it_answered_and_nothing_follows(
         fresh_store, choice):
     ctx = await _ctx(fresh_store)
@@ -559,7 +560,18 @@ async def test_a_no_from_a_stranger_leaves_the_record_unanswered(fresh_store):
     assert await _answered(fresh_store) is False
 
 
-@pytest.mark.parametrize("choice", ["no", "skip", "yes"])
+async def test_tapping_add_a_comment_marks_it_answered_only_once_the_comment_is_sent(
+        fresh_store):
+    ctx = await _ctx(fresh_store)
+    await resolve_start(
+        make_update(callback_data=f"{RESOLVE}:7:no", user_id=REPORTER), ctx)
+    assert await _answered(fresh_store) is False
+    await resolve_comment(make_update(text="still broken", user_id=REPORTER),
+                          ctx)
+    assert await _answered(fresh_store) is True
+
+
+@pytest.mark.parametrize("choice", ["skip", "yes"])
 async def test_the_admin_who_filed_the_ticket_answers_it_with_their_own_taps(
         fresh_store, choice):
     ctx = await _ctx(fresh_store, user_id=ADMIN)

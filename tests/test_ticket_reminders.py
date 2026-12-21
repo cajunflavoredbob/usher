@@ -93,12 +93,12 @@ async def test_the_reporter_dm_goes_to_their_private_chat_not_the_filing_chat(
     assert _to(app, REPORTER_CHAT) == []
 
 
-async def test_the_reporter_dm_has_reply_and_history_buttons(fresh_store):
+async def test_the_reporter_dm_has_reply_close_and_history_buttons(fresh_store):
     app, _ = await _setup_last(fresh_store, last=ADMIN_SEERR)
     await run_ticket_followups(app, _day(3))
     kb = _sent(app)[0]["reply_markup"].inline_keyboard
     assert [b.callback_data for row in kb for b in row] == [
-        "tkr:7", "tkopen:7"]
+        "tkr:7", "tkrc:7", "tkopen:7"]
 
 
 async def test_a_ticket_the_admin_account_reported_reminds_the_admin(
@@ -216,9 +216,9 @@ async def test_the_reporter_dm_is_recorded_with_the_button_gate(fresh_store):
 async def test_a_blank_saved_text_sends_the_default(fresh_store):
     app, seerr = await _setup_last(fresh_store, last=ADMIN_SEERR, text="  ")
     await run_ticket_followups(app, _day(3))
-    assert _sent(app)[0]["text"] == DEFAULT_FOLLOWUP_REMINDER_TEXT
-    assert seerr.add_issue_comment.await_args.args[1] == (
-        DEFAULT_FOLLOWUP_REMINDER_TEXT)
+    named = DEFAULT_FOLLOWUP_REMINDER_TEXT.replace("{title}", "Movie (2026)")
+    assert _sent(app)[0]["text"] == named
+    assert seerr.add_issue_comment.await_args.args[1] == named
 
 
 async def test_the_dm_is_escaped_and_the_comment_is_not(fresh_store):
@@ -243,7 +243,7 @@ async def test_a_text_longer_than_a_telegram_message_is_cut_for_the_dm(
 def test_a_blank_template_is_the_default_text():
     for blank in ("", "   \n", None):
         assert reporter_reminder_text(blank, "Movie", for_html=False) == (
-            DEFAULT_FOLLOWUP_REMINDER_TEXT)
+            DEFAULT_FOLLOWUP_REMINDER_TEXT.replace("{title}", "Movie"))
 
 
 def test_title_becomes_the_label_or_your_ticket():

@@ -341,7 +341,7 @@ async def test_gate_admits_unrecorded_dm_buttons_when_old_and_buried(prefix):
     await global_btn_gate(upd, _Ctx(app))  # no raise
 
 
-@pytest.mark.parametrize("prefix", ["tkfm", "tkfd", "tkcd", "tkcc", "resolve"])
+@pytest.mark.parametrize("prefix", ["tkfm", "tkfd", "tkcd", "tkcc"])
 async def test_gate_still_blocks_destructive_and_flow_buttons(prefix):
     app = _make_app()
     record_btn(app, 42, _make_message(1001))

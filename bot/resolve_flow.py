@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-from telegram import InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
@@ -17,11 +17,11 @@ from telegram.ext import (
 )
 
 from http_util import user_friendly_message
-from seerr import PlexTokenInvalidError, SeerrClient
+from seerr import ISSUE_STATUS_RESOLVED, PlexTokenInvalidError, SeerrClient
 
 from bot.ask_admin import (DEFAULT_ASK_LABEL, SUBTITLE_ASK_LABEL,
                            ask_admin_button, is_subtitle_ticket)
-from bot.callback_prefixes import RESOLVE
+from bot.callback_prefixes import RESOLVE, TK_OPEN, TK_REPORTER_CLOSE
 from bot.ticket_reporter import read_ticket_reporter
 from bot.shared import (
     REPLACED_PROMPT_TEXT,
@@ -55,6 +55,8 @@ _REPLACED_CHATS_KEY = "awaiting_comment_replaced"
 # when whose Ticket it is can't be told. Absent for a Reporter and for the
 # Admin's own Ticket.
 _NOTE_FOR_KEY = "awaiting_comment_note_for"
+# The keyboard the tapped message carried, put back by /cancel.
+_PROMPT_KB_KEY = "awaiting_comment_kb"
 # Shown on a prompt whose Reporter read ended after a newer prompt, /cancel or
 # a timeout took its markers.
 _PROMPT_CLOSED_TEXT = "That reply prompt is no longer open."
@@ -74,6 +76,7 @@ def _clear_comment_prompt(ctx, update) -> None:
         ctx.user_data.pop("awaiting_comment_for", None)
         ctx.user_data.pop(_COMMENT_CHAT_KEY, None)
         ctx.user_data.pop(_NOTE_FOR_KEY, None)
+        ctx.user_data.pop(_PROMPT_KB_KEY, None)
 
 
 async def _resolve_timeout(update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
@@ -207,6 +210,68 @@ async def close_as_reporter(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         end_action(ctx, f"close:{ticket_id}")
 
 
+async def tk_reporter_close(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """The Reporter's Close of their own Ticket: `tkrc:<id>` asks to confirm,
+    `:yes` closes it, `:no` leaves it open. Every tap, the confirm's too,
+    checks the tapper's own Link against the Ticket's creator, read now: the
+    callback data names only the Ticket. The Admin has their own Close and is
+    sent there. An already closed Ticket is told so and nothing is closed."""
+    q = update.callback_query
+    await q.answer()
+    parts = q.data.split(":")
+    try:
+        ticket_id = int(parts[1])
+    except (ValueError, IndexError):
+        return
+    step = parts[2] if len(parts) > 2 else None
+    user_id = update.effective_user.id
+    if user_id == ctx.bot_data.get("admin_id"):
+        await q.edit_message_text(
+            f"Close ticket #{ticket_id} with the Close button on the Ticket "
+            "in /tickets.")
+        return
+    identity = await reporter_identity(q, ctx, user_id)
+    if identity is None:
+        return
+    token = identity[1]
+    link = await ctx.bot_data["store"].get(user_id)
+    try:
+        issue = await ctx.bot_data["seerr"].get_issue(ticket_id)
+    except Exception as exc:
+        logger.exception("couldn't read ticket #%d to close it", ticket_id)
+        await q.edit_message_text(
+            f"Couldn't check ticket #{ticket_id}. {user_friendly_message(exc)}")
+        return
+    filed_by = getattr(issue, "created_by_id", None)
+    if (link is None or not isinstance(filed_by, int)
+            or filed_by != link.seerr_id):
+        await q.edit_message_text(
+            f"Only the person who filed ticket #{ticket_id} can close it here.")
+        return
+    if issue.status == ISSUE_STATUS_RESOLVED:
+        await mark_followup(ctx.bot_data, ticket_id, closed=True)
+        await q.edit_message_text(f"Ticket #{ticket_id} is already closed.")
+        return
+    if step == "yes":
+        await close_as_reporter(update, ctx, ticket_id, token)
+    elif step == "no":
+        await q.edit_message_text(
+            f"OK, ticket #{ticket_id} stays open.",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                "📜 History", callback_data=f"{TK_OPEN}:{ticket_id}")]]))
+    else:
+        await q.edit_message_text(
+            f"Close ticket #{ticket_id}?",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    "✅ Yes, close it",
+                    callback_data=f"{TK_REPORTER_CLOSE}:{ticket_id}:yes"),
+                InlineKeyboardButton(
+                    "↩️ Keep it open",
+                    callback_data=f"{TK_REPORTER_CLOSE}:{ticket_id}:no"),
+            ]]))
+
+
 async def resolve_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     q = update.callback_query
     await q.answer()
@@ -261,7 +326,9 @@ async def resolve_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     ctx.user_data["awaiting_comment_for"] = ticket_id
     ctx.user_data[_COMMENT_CHAT_KEY] = chat_id
     ctx.user_data.pop(_NOTE_FOR_KEY, None)
-    await mark_followup_for(ctx, ticket_id, update.effective_user.id)
+    # The buttons the prompt replaces, for /cancel to give back. The follow-up
+    # is marked answered when the comment is sent, not by this tap.
+    ctx.user_data[_PROMPT_KB_KEY] = getattr(q.message, "reply_markup", None)
     if not is_admin:
         await q.edit_message_text(
             "Sorry it's still broken. What's still wrong? "
@@ -364,6 +431,7 @@ async def resolve_comment(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int
         await update.effective_message.reply_text(f"Couldn't add comment. {user_friendly_message(exc)}")
         _clear_comment_prompt(ctx, update)
         return ConversationHandler.END
+    await mark_followup_for(ctx, ticket_id, update.effective_user.id)
     await _reply_comment_added(update, ctx, ticket_id, is_admin,
                                is_admin and note_as_fixer)
     _clear_comment_prompt(ctx, update)
@@ -407,6 +475,7 @@ async def _resume_resolve_comment(update: Update, ctx: ContextTypes.DEFAULT_TYPE
         await update.effective_message.reply_text(
             f"Couldn't add comment. {user_friendly_message(exc)}")
         return
+    await mark_followup_for(ctx, ticket_id, update.effective_user.id)
     await _reply_comment_added(update, ctx, ticket_id, is_admin)
 
 
@@ -415,8 +484,12 @@ RELINK_RESUME_EXECUTORS["resolve_comment"] = _resume_resolve_comment
 
 
 async def resolve_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
+    # A prompt this chat owns gives its buttons back, so a mistaken "add a
+    # comment" does not lose Yes, close it.
+    keyboard = (ctx.user_data.get(_PROMPT_KB_KEY)
+                if _owns_comment_prompt(ctx, update) else None)
     _clear_comment_prompt(ctx, update)
-    await update.effective_message.reply_text("Cancelled.")
+    await update.effective_message.reply_text("Cancelled.", reply_markup=keyboard)
     return ConversationHandler.END
 
 

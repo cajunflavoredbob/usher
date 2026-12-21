@@ -31,6 +31,9 @@ TK_FIX_SUB_LANG: Final = "tkfl"       # tkfl:<ticket_id>:<none|wrong|sync>:<code
                                       # the language picked for one of the three
 TK_CLOSE_WITH_COMMENT: Final = "tkcc"
 TK_CLOSE_DIRECT: Final = "tkcd"
+TK_REPORTER_CLOSE: Final = "tkrc"     # tkrc:<ticket_id>[:yes|no] the Reporter's
+                                      # Close of their own Ticket and its confirm
+                                      # (global handler, gate-exempt)
 
 # /link flow
 LINK_CONSENT: Final = "link_consent"  # link_consent:yes / link_consent:no

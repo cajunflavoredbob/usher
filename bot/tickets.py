@@ -347,7 +347,8 @@ async def tk_open(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     from_list = (came_from_hub(q.message, TICKETS_HUB)
                  or TICKETS_LIST in keyboard_callbacks(q.message))
     try:
-        text, kb = await _build_ticket_detail(ctx, ticket_id, is_admin, token)
+        text, kb = await _build_ticket_detail(ctx, ticket_id, is_admin, token,
+                                              tg_id)
     except PlexTokenInvalidError:
         await prompt_plex_relink(
             update, ctx, back=list_back_button() if from_list else None)
@@ -371,10 +372,13 @@ async def _build_ticket_detail(
     ticket_id: int,
     is_admin: bool,
     token: Optional[str],
+    viewer_id: Optional[int] = None,
 ) -> tuple[str, Optional[InlineKeyboardMarkup]]:
     """Render the ticket detail message text + keyboard. Shared between tk_open
     (sending a new message) and tk_back (editing an existing one). Keyboard is
-    None when the ticket couldn't be loaded (no actions over unknown state)."""
+    None when the ticket couldn't be loaded (no actions over unknown state).
+    A linked non-Admin viewer (`viewer_id`, with their `token`) who filed an
+    open Ticket gets the Reporter's Close."""
     seerr: SeerrClient = ctx.bot_data["seerr"]
     media_label = ""
     type_emoji = "📝"
@@ -386,8 +390,13 @@ async def _build_ticket_detail(
     playback: list = []
     languages: list = []
     resolved = False
+    own = False
     try:
         ticket = await seerr.get_issue(ticket_id, as_plex_token=None if is_admin else token)
+        if not is_admin and token is not None and viewer_id is not None:
+            link = await ctx.bot_data["store"].get(viewer_id)
+            own = (link is not None and isinstance(ticket.created_by_id, int)
+                   and ticket.created_by_id == link.seerr_id)
         if is_admin:  # a Reporter never sees their own playback details
             # Neither lookup raises, and both are time-limited.
             playback, languages = await asyncio.gather(
@@ -449,7 +458,8 @@ async def _build_ticket_detail(
             if age_c:
                 head += f" · {age_c}"
             lines.append(f"{head}: <i>\"{html.escape(c.message)}\"</i>")
-    return truncate_message("\n".join(lines)), ticket_detail_kb(ticket_id, is_admin, resolved)
+    return truncate_message("\n".join(lines)), ticket_detail_kb(
+        ticket_id, is_admin, resolved, reporter_close=own)
 
 
 async def tk_back(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -482,7 +492,8 @@ async def tk_back(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await q.message.reply_text("DM me /link first so I can act on tickets as you.")
         return
     try:
-        text, kb = await _build_ticket_detail(ctx, ticket_id, view_admin, token)
+        text, kb = await _build_ticket_detail(ctx, ticket_id, view_admin, token,
+                                              tg_id)
     except PlexTokenInvalidError:
         await prompt_plex_relink(
             update, ctx, back=list_back_button() if from_list else None)

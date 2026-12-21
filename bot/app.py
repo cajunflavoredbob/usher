@@ -144,6 +144,7 @@ from bot.callback_prefixes import (
     TK_FIX_SUB_SEARCH,
     TK_FIX_SUB_SYNC,
     TK_OPEN,
+    TK_REPORTER_CLOSE,
 )
 from bot.ticket_flow import _new_ticket_conversation
 from bot.admin_hub import ADMIN_HUB, cmd_admin, refuse_outside_admin_dm
@@ -213,7 +214,7 @@ from bot.request_flow import (_RQ_KEYS, _request_conversation,
                               title_page_request_ended)
 from bot.requests_cmd import cmd_requests, requests_hub_mine, rq_list_cancel
 from bot.request_admin import rq_admin_action
-from bot.resolve_flow import _resolve_conversation
+from bot.resolve_flow import _resolve_conversation, tk_reporter_close
 from bot.ask_admin import ask_admin
 from bot.stuck_downloads import stuck_import, stuck_ping, stuck_remove
 from bot.shared import (
@@ -688,6 +689,8 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(CallbackQueryHandler(tk_open, pattern=fr"^{TK_OPEN}:\d+$"))
     app.add_handler(CallbackQueryHandler(tk_close_menu, pattern=fr"^{TK_CLOSE}:\d+$"))
     app.add_handler(CallbackQueryHandler(tk_close_direct, pattern=fr"^{TK_CLOSE_DIRECT}:\d+$"))
+    app.add_handler(CallbackQueryHandler(
+        tk_reporter_close, pattern=fr"^{TK_REPORTER_CLOSE}:\d+(:(yes|no))?$"))
     app.add_handler(CallbackQueryHandler(tk_fix, pattern=fr"^{TK_FIX}:\d+$"))
     app.add_handler(CallbackQueryHandler(tk_fix_redownload, pattern=fr"^{TK_FIX_REDOWNLOAD}:\d+$"))
     app.add_handler(CallbackQueryHandler(tk_fix_mark_failed, pattern=fr"^{TK_FIX_MARK_FAILED}:\d+$"))

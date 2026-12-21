@@ -333,7 +333,7 @@ async def test_panel_refuses_bad_ages_with_a_message(client, delay, close):
 def test_the_reminder_text_defaults_and_round_trips():
     s = Settings()
     assert s.followup_reminder_text == DEFAULT_FOLLOWUP_REMINDER_TEXT
-    assert "{title}" not in DEFAULT_FOLLOWUP_REMINDER_TEXT
+    assert "{title}" in DEFAULT_FOLLOWUP_REMINDER_TEXT
     s.followup_reminder_text = "Any news on {title}?"
     again = Settings.from_dict(s.to_dict())
     assert again.followup_reminder_text == "Any news on {title}?"
@@ -346,6 +346,29 @@ def test_the_reminder_text_defaults_and_round_trips():
 def test_an_old_file_or_an_empty_text_loads_the_default(saved):
     assert Settings.from_dict(saved).followup_reminder_text == (
         DEFAULT_FOLLOWUP_REMINDER_TEXT)
+
+
+def test_the_default_reminder_names_the_ticket_title():
+    from bot.ticket_followup_job import reporter_reminder_text
+    assert reporter_reminder_text(None, "Movie (2026)", for_html=False) == (
+        "Just checking in on Movie (2026). Is it still a problem? Reply here, "
+        "or close it if it's working now.")
+
+
+def test_the_previous_default_saved_as_shown_loads_as_the_current_default():
+    old = ("Just checking in on this Ticket. Is it still a problem? Reply "
+           "here, or close it if it's working now.")
+    assert Settings.from_dict({"followup_reminder_text": old}
+                              ).followup_reminder_text == (
+        DEFAULT_FOLLOWUP_REMINDER_TEXT)
+
+
+def test_a_customised_text_without_the_placeholder_is_left_alone():
+    custom = "Just checking in on this Ticket. Any luck?"
+    s = Settings.from_dict({"followup_reminder_text": custom})
+    assert s.followup_reminder_text == custom
+    from bot.ticket_followup_job import reporter_reminder_text
+    assert reporter_reminder_text(custom, "Movie", for_html=False) == custom
 
 
 def test_a_saved_text_loads_trimmed():

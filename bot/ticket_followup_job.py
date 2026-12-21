@@ -48,7 +48,8 @@ from bot.callback_prefixes import (FOLLOWUP_ANSWER, RESOLVE, TK_FIX, TK_OPEN,
 from bot.hub import keyboard_callbacks
 from bot.resolve_flow import close_as_reporter, reporter_identity
 from bot.shared import (ISSUE_TYPES, end_action, mark_followup, record_btn,
-                        truncate_message, try_begin_action)
+                        reporter_close_button, truncate_message,
+                        try_begin_action)
 from bot.webhook_handlers import admin_seerr_ids, issue_party_ids
 
 logger = logging.getLogger("usher")
@@ -158,6 +159,7 @@ async def _remind_reporter(app, store: UserStore, row: TicketFollowup,
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton(
                     "💬 Reply", callback_data=f"{TK_REPLY}:{row.ticket_id}"),
+                reporter_close_button(row.ticket_id),
                 InlineKeyboardButton(
                     "📜 History", callback_data=f"{TK_OPEN}:{row.ticket_id}"),
             ]]))
