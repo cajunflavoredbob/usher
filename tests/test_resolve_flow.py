@@ -59,9 +59,11 @@ async def test_admin_resolves_with_admin_key():
 
 
 async def test_skip_needs_no_link():
-    """'No, leave it' touches nothing in Seerr, so no link is required."""
+    """'No, leave it' touches nothing in Seerr, so the Reporter needs no link."""
     upd = make_update(callback_data="resolve:42:skip", user_id=42)
     ctx = make_ctx(admin_id=999, link=None)
+    ctx.bot_data["store"].get_ticket_followup.return_value = SimpleNamespace(
+        user_id=42)
     await resolve_start(upd, ctx)
     assert "leaving the ticket open" in upd.callback_query.edits[0]["text"]
     ctx.bot_data["seerr"].resolve_issue.assert_not_called()

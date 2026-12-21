@@ -494,3 +494,91 @@ async def test_the_no_reply_note_is_not_announced_to_the_reporter(
         "media": {}})
     chats = [c.kwargs["chat_id"] for c in ctx.bot.send_message.await_args_list]
     assert (REPORTER in chats) is announced
+
+
+# --- only the Reporter's own tap marks the record answered -------------------
+
+
+async def _answered(store):
+    return (await store.get_ticket_followup(7)).answered
+
+
+async def test_the_admins_add_a_note_on_the_reporters_ticket_leaves_the_record_unanswered(
+        fresh_store):
+    ctx = await _ctx(fresh_store)
+    ctx.bot_data["seerr"].get_issue.return_value = _issue()
+    upd = make_update(callback_data=f"{RESOLVE}:7:no", user_id=ADMIN)
+    await resolve_start(upd, ctx)
+    assert ctx.user_data["awaiting_comment_for"] == 7
+    assert await _answered(fresh_store) is False
+
+
+async def test_the_admins_no_leave_it_on_the_reporters_ticket_leaves_the_record_unanswered(
+        fresh_store):
+    ctx = await _ctx(fresh_store)
+    upd = make_update(callback_data=f"{RESOLVE}:7:skip", user_id=ADMIN)
+    await resolve_start(upd, ctx)
+    assert "leaving the ticket open" in upd.callback_query.edits[-1]["text"]
+    assert await _answered(fresh_store) is False
+
+
+async def test_the_admins_close_of_the_reporters_ticket_closes_the_record_but_does_not_answer_it(
+        fresh_store):
+    ctx = await _ctx(fresh_store)
+    upd = make_update(callback_data=f"{RESOLVE}:7:yes", user_id=ADMIN)
+    await resolve_start(upd, ctx)
+    row = await fresh_store.get_ticket_followup(7)
+    assert row.closed is True and row.answered is False
+
+
+async def test_a_forged_skip_from_a_linked_stranger_changes_nothing(fresh_store):
+    ctx = await _ctx(fresh_store)
+    ctx.bot_data["store"].get = AsyncMock(
+        return_value=make_link(telegram_id=77))
+    upd = make_update(callback_data=f"{RESOLVE}:7:skip", user_id=77)
+    await resolve_start(upd, ctx)
+    assert await _answered(fresh_store) is False
+
+
+async def test_a_forged_skip_from_an_unlinked_stranger_is_refused_and_changes_nothing(
+        fresh_store):
+    ctx = await _ctx(fresh_store)
+    ctx.bot_data["store"].get = AsyncMock(return_value=None)
+    upd = make_update(callback_data=f"{RESOLVE}:7:skip", user_id=77)
+    await resolve_start(upd, ctx)
+    assert "/link" in upd.callback_query.edits[-1]["text"]
+    assert await _answered(fresh_store) is False
+
+
+async def test_a_no_from_a_stranger_leaves_the_record_unanswered(fresh_store):
+    ctx = await _ctx(fresh_store)
+    ctx.bot_data["store"].get = AsyncMock(
+        return_value=make_link(telegram_id=77))
+    upd = make_update(callback_data=f"{RESOLVE}:7:no", user_id=77)
+    await resolve_start(upd, ctx)
+    assert await _answered(fresh_store) is False
+
+
+@pytest.mark.parametrize("choice", ["no", "skip", "yes"])
+async def test_the_admin_who_filed_the_ticket_answers_it_with_their_own_taps(
+        fresh_store, choice):
+    ctx = await _ctx(fresh_store, user_id=ADMIN)
+    upd = make_update(callback_data=f"{RESOLVE}:7:{choice}", user_id=ADMIN)
+    await resolve_start(upd, ctx)
+    assert await _answered(fresh_store) is True
+
+
+async def test_the_reporters_still_broken_follow_up_taps_still_mark_the_record(
+        fresh_store):
+    ctx = await _ctx(fresh_store)
+    await followup_answer(_tap(f"{FOLLOWUP_ANSWER}:7:no"), ctx)
+    assert await _answered(fresh_store) is True
+
+
+async def test_a_resumed_close_by_the_admin_does_not_answer_the_reporters_record(
+        fresh_store):
+    ctx = await _ctx(fresh_store)
+    upd = make_update(user_id=ADMIN, text="x")
+    await _resume_resolve_close(upd, ctx, {"ticket_id": 7})
+    row = await fresh_store.get_ticket_followup(7)
+    assert row.closed is True and row.answered is False

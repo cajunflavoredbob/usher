@@ -131,6 +131,26 @@ def _resolve_conversation() -> ConversationHandler:
     )
 
 
+async def is_followup_reporter(ctx, ticket_id: int, user_id: int) -> bool:
+    """True when `user_id` is the Reporter on the Ticket's follow-up record,
+    the identity `followup_answer` checks. False with no record or on a read
+    failure."""
+    try:
+        row = await ctx.bot_data["store"].get_ticket_followup(ticket_id)
+    except Exception:
+        logger.exception("couldn't read ticket #%d's follow-up record",
+                         ticket_id)
+        return False
+    return row is not None and row.user_id == user_id
+
+
+async def mark_followup_for(ctx, ticket_id: int, user_id: int) -> None:
+    """Mark the follow-up record answered when `user_id` is its Reporter; an
+    Admin's tap on the Reporter's Ticket leaves it alone."""
+    if await is_followup_reporter(ctx, ticket_id, user_id):
+        await mark_followup(ctx.bot_data, ticket_id)
+
+
 async def reporter_identity(q, ctx, user_id: int):
     """(is_admin, token) for a Reporter acting on a Ticket, or None after
     telling them (on `q`'s message) why they cannot. Same identity gate as
@@ -179,7 +199,7 @@ async def close_as_reporter(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             logger.exception("resolve_issue failed")
             await q.edit_message_text(f"Couldn't close ticket #{ticket_id}. {user_friendly_message(exc)}")
             return
-        await mark_followup(ctx.bot_data, ticket_id)
+        await mark_followup_for(ctx, ticket_id, update.effective_user.id)
         await mark_followup(ctx.bot_data, ticket_id, closed=True)
         await q.edit_message_text(
             f"✅ Ticket #{ticket_id} closed." + ("" if as_fixer else " Thanks!"))
@@ -198,7 +218,15 @@ async def resolve_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
             "Couldn't parse selection. Manage the ticket with /tickets.")
         return ConversationHandler.END
     if choice == "skip":
-        await mark_followup(ctx.bot_data, ticket_id)
+        user_id = update.effective_user.id
+        # Touches nothing in Seerr, so the Reporter and the Admin need no
+        # link; anyone else passes the same identity gate as the other taps
+        # and changes nothing.
+        if (user_id != ctx.bot_data.get("admin_id")
+                and not await is_followup_reporter(ctx, ticket_id, user_id)
+                and await reporter_identity(q, ctx, user_id) is None):
+            return ConversationHandler.END
+        await mark_followup_for(ctx, ticket_id, user_id)
         await q.edit_message_text("OK, leaving the ticket open.")
         return ConversationHandler.END
     identity = await reporter_identity(q, ctx, update.effective_user.id)
@@ -233,7 +261,7 @@ async def resolve_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     ctx.user_data["awaiting_comment_for"] = ticket_id
     ctx.user_data[_COMMENT_CHAT_KEY] = chat_id
     ctx.user_data.pop(_NOTE_FOR_KEY, None)
-    await mark_followup(ctx.bot_data, ticket_id)
+    await mark_followup_for(ctx, ticket_id, update.effective_user.id)
     if not is_admin:
         await q.edit_message_text(
             "Sorry it's still broken. What's still wrong? "
@@ -358,7 +386,7 @@ async def _resume_resolve_close(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         await update.effective_message.reply_text(
             f"Couldn't close ticket #{ticket_id}. {user_friendly_message(exc)}")
         return
-    await mark_followup(ctx.bot_data, ticket_id)
+    await mark_followup_for(ctx, ticket_id, update.effective_user.id)
     await mark_followup(ctx.bot_data, ticket_id, closed=True)
     await update.effective_message.reply_text(f"✅ Ticket #{ticket_id} closed. Thanks!")
 
