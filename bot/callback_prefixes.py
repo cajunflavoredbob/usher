@@ -167,7 +167,9 @@ HUB_RETRY: Final = "hubry"            # hubry:<step>[:<arg>] Try again for steps
                                       # buttons reuse their entry callback
 ACCOUNT_LINK: Final = "acclk"         # Account Hub "Link" button (enters the
                                       # link conversation)
-ACCOUNT_UNLINK: Final = "accul"       # Account Hub "Unlink" button
+ACCOUNT_UNLINK: Final = "accul"       # Account Hub "Unlink" button (opens the confirm)
+ACCOUNT_UNLINK_GO: Final = "accug"    # the Unlink confirm's yes (does the unlink)
+ACCOUNT_UNLINK_KEEP: Final = "accuk"  # a typed /unlink confirm's Keep
 REQUESTS_NEW: Final = "rqhn"          # Requests Hub "New request" (request
                                       # conversation entry point)
 REQUESTS_MINE: Final = "rqhm"         # Requests Hub "My requests" (global handler)

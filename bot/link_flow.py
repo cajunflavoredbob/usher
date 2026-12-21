@@ -36,6 +36,8 @@ from bot.callback_prefixes import (
     ACCOUNT_NOTICES,
     ACCOUNT_SUBTITLES,
     ACCOUNT_UNLINK,
+    ACCOUNT_UNLINK_GO,
+    ACCOUNT_UNLINK_KEEP,
     HUB_RETRY,
     LINK_CONSENT,
     LINK_HELP,
@@ -44,6 +46,7 @@ from bot.callback_prefixes import (
 )
 from bot.hub import (
     HubView,
+    back_button,
     end_flow,
     end_markup,
     hub_origin,
@@ -594,7 +597,7 @@ async def link_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
 
 
 async def _do_unlink(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> str:
-    """Shared by /unlink and the Account Hub's Unlink button: unlink the user
+    """The confirm's yes (typed or Hub): unlink the user
     and return the reply text."""
     store: UserStore = ctx.bot_data["store"]
     # A voluntary unlink is an intent to abandon whatever was interrupted;
@@ -607,11 +610,59 @@ async def _do_unlink(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> str:
             "For extra safety, you can also remove 'Usher' from your Plex "
             "authorized devices at app.plex.tv → Settings → Authorized Devices."
         )
-    return "You weren't linked."
+    return _NOT_LINKED_TEXT
+
+
+_NOT_LINKED_TEXT = "You weren't linked."
+
+# What each line needs the Admin's Link for: Invite and Shares and /uninvite
+# stop at invite_flow._admin_gate or its own link check, the Share expiry job
+# skips removal without a token, and Report a problem asks for a Link.
+_ADMIN_UNLINK_LINE = (
+    "\n\nWhile unlinked, Invite, Shares, /uninvite and Report a problem ask "
+    "you to /link first, and the Share expiry job can't remove Shares that "
+    "are due."
+)
+
+
+def _unlink_confirm_text(ctx: ContextTypes.DEFAULT_TYPE, user_id: int) -> str:
+    text = (
+        "Unlink your Plex account?\n"
+        "Your Link and your Subtitle languages will be removed. To get back "
+        "you sign in with Plex again."
+    )
+    if user_id == ctx.bot_data.get("admin_id"):
+        text += _ADMIN_UNLINK_LINE
+    return text
+
+
+def _unlink_yes_button() -> InlineKeyboardButton:
+    return InlineKeyboardButton("✅ Unlink", callback_data=ACCOUNT_UNLINK_GO)
 
 
 async def cmd_unlink(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.effective_message.reply_text(await _do_unlink(update, ctx))
+    """Typed /unlink: ask first. Yes and Keep are recorded with the button
+    gate, so in a group only the person it was sent to can tap them."""
+    store: UserStore = ctx.bot_data["store"]
+    user_id = update.effective_user.id
+    if await store.get(user_id) is None:
+        await update.effective_message.reply_text(_NOT_LINKED_TEXT)
+        return
+    sent = await update.effective_message.reply_text(
+        _unlink_confirm_text(ctx, user_id),
+        reply_markup=InlineKeyboardMarkup([[
+            _unlink_yes_button(),
+            InlineKeyboardButton("🛑 Keep", callback_data=ACCOUNT_UNLINK_KEEP),
+        ]]),
+    )
+    record_btn(ctx.application, user_id, sent)
+
+
+async def account_unlink_keep(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """A typed /unlink confirm's Keep: nothing is removed."""
+    q = update.callback_query
+    await q.answer("Cancelled")
+    await edit_or_send(q, "Cancelled, nothing changed.")
 
 
 # Account Hub (/account)
@@ -650,8 +701,26 @@ async def cmd_account(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def account_unlink(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Account Hub 'Unlink' tap: same work as /unlink, result edited into the
-    Hub message with a back button."""
+    """Account Hub 'Unlink' tap (also on an older message): the confirm,
+    edited into the same message. Nothing is removed until the yes."""
+    q = update.callback_query
+    await q.answer()
+    user_id = update.effective_user.id
+    store: UserStore = ctx.bot_data["store"]
+    if await store.get(user_id) is None:
+        text, markup = _NOT_LINKED_TEXT, end_markup("account")
+    else:
+        text = _unlink_confirm_text(ctx, user_id)
+        markup = InlineKeyboardMarkup(
+            [[_unlink_yes_button(), back_button("account")]])
+    sent = await edit_or_send(q, text, reply_markup=markup)
+    record_btn(ctx.application, user_id, sent)
+
+
+async def account_unlink_go(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """The confirm's yes: unlink the tapper (never anyone else: the work
+    keys on the tapper's id) and edit the result into the message. Already
+    unlinked says so."""
     q = update.callback_query
     await q.answer()
     text = await _do_unlink(update, ctx)

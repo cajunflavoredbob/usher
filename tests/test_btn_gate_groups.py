@@ -52,6 +52,8 @@ FAMILIES = {
     "tk_back": f"{cp.TK_BACK}:9",
     "tickets_hub_list": cp.TICKETS_LIST,
     "account_unlink": cp.ACCOUNT_UNLINK,
+    "account_unlink_go": cp.ACCOUNT_UNLINK_GO,
+    "account_unlink_keep": cp.ACCOUNT_UNLINK_KEEP,
     "account_notices": cp.ACCOUNT_NOTICES,
     "notice_toggle": f"{cp.NOTICE_TOGGLE}:auto",
     "notify_subscriptions": cp.NOTIFY_SUBS,

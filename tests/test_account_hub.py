@@ -65,8 +65,9 @@ from telegram.constants import ChatType
 from telegram.ext import ConversationHandler
 
 from bot import link_flow
-from bot.callback_prefixes import (ACCOUNT_LINK, ACCOUNT_UNLINK, LINK_CONSENT,
-                                   LINK_PLATFORM, RELINK)
+from bot.callback_prefixes import (ACCOUNT_LINK, ACCOUNT_UNLINK,
+                                   ACCOUNT_UNLINK_GO, ACCOUNT_UNLINK_KEEP,
+                                   LINK_CONSENT, LINK_PLATFORM, RELINK)
 from bot.shared import (AWAIT_LINK_CONSENT, AWAIT_PLATFORM_CHOICE,
                         global_btn_gate, record_btn)
 
@@ -145,11 +146,48 @@ async def test_account_hub_message_recorded_with_gate():
                           SimpleNamespace(application=ctx.application))
 
 
-async def test_hub_unlink_ends_with_back_button_then_shows_unlinked_hub():
+UNLINK_NAMES = ("Link", "Subtitle languages", "sign in with Plex again")
+
+
+async def test_hub_unlink_tap_opens_confirm_and_deletes_nothing():
     ctx = make_ctx(link=make_link())
     upd = make_update(callback_data=ACCOUNT_UNLINK)
     ctx.user_data["relink_resume"] = {"kind": "x"}
     await link_flow.account_unlink(upd, ctx)
+    ctx.bot_data["store"].unlink.assert_not_called()
+    assert ctx.user_data["relink_resume"] == {"kind": "x"}
+    edit = upd.callback_query.edits[0]
+    assert all(n in edit["text"] for n in UNLINK_NAMES)
+    assert "Invite" not in edit["text"]
+    assert _flat(edit["reply_markup"]) == [
+        ("✅ Unlink", ACCOUNT_UNLINK_GO), BACK]
+
+
+async def test_hub_unlink_confirm_for_admin_names_what_stops_working():
+    ctx = make_ctx(link=make_link(), admin_id=42)
+    upd = make_update(callback_data=ACCOUNT_UNLINK)
+    await link_flow.account_unlink(upd, ctx)
+    text = upd.callback_query.edits[0]["text"]
+    for name in ("Invite", "Shares", "/uninvite", "Share expiry", "Report a problem"):
+        assert name in text
+    ctx.bot_data["store"].unlink.assert_not_called()
+
+
+async def test_hub_unlink_confirm_when_not_linked_says_so_with_back():
+    ctx = make_ctx(link=None)
+    upd = make_update(callback_data=ACCOUNT_UNLINK)
+    await link_flow.account_unlink(upd, ctx)
+    edit = upd.callback_query.edits[0]
+    assert edit["text"] == "You weren't linked."
+    assert _flat(edit["reply_markup"]) == [BACK]
+    ctx.bot_data["store"].unlink.assert_not_called()
+
+
+async def test_hub_unlink_yes_unlinks_then_shows_unlinked_hub():
+    ctx = make_ctx(link=make_link())
+    upd = make_update(callback_data=ACCOUNT_UNLINK_GO)
+    ctx.user_data["relink_resume"] = {"kind": "x"}
+    await link_flow.account_unlink_go(upd, ctx)
     ctx.bot_data["store"].unlink.assert_called_once_with(42)
     assert "relink_resume" not in ctx.user_data
     edit = upd.callback_query.edits[0]
@@ -164,14 +202,45 @@ async def test_hub_unlink_ends_with_back_button_then_shows_unlinked_hub():
     assert _flat(shown["reply_markup"]) == [("🔗 Link", ACCOUNT_LINK)]
 
 
-async def test_hub_unlink_when_not_linked_says_so_with_back():
+async def test_hub_unlink_yes_when_already_unlinked_says_so_with_back():
     ctx = make_ctx(link=None)
     ctx.bot_data["store"].unlink.return_value = False
-    upd = make_update(callback_data=ACCOUNT_UNLINK)
-    await link_flow.account_unlink(upd, ctx)
+    upd = make_update(callback_data=ACCOUNT_UNLINK_GO)
+    await link_flow.account_unlink_go(upd, ctx)
     edit = upd.callback_query.edits[0]
     assert edit["text"] == "You weren't linked."
     assert _flat(edit["reply_markup"]) == [BACK]
+
+
+async def test_typed_unlink_asks_first_with_yes_and_keep():
+    ctx = make_ctx(link=make_link())
+    upd = make_update(text="/unlink")
+    await link_flow.cmd_unlink(upd, ctx)
+    ctx.bot_data["store"].unlink.assert_not_called()
+    reply = upd.effective_message.reply_calls[0]
+    assert all(n in reply["text"] for n in UNLINK_NAMES)
+    assert _flat(reply["reply_markup"]) == [
+        ("✅ Unlink", ACCOUNT_UNLINK_GO), ("🛑 Keep", ACCOUNT_UNLINK_KEEP)]
+    assert ctx.application.bot_data["btn_msgs"][42]
+
+
+async def test_typed_unlink_when_not_linked_says_so_without_buttons():
+    ctx = make_ctx(link=None)
+    upd = make_update(text="/unlink")
+    await link_flow.cmd_unlink(upd, ctx)
+    reply = upd.effective_message.reply_calls[0]
+    assert reply["text"] == "You weren't linked."
+    assert "reply_markup" not in reply
+
+
+async def test_unlink_keep_changes_nothing():
+    ctx = make_ctx(link=make_link())
+    upd = make_update(callback_data=ACCOUNT_UNLINK_KEEP)
+    await link_flow.account_unlink_keep(upd, ctx)
+    ctx.bot_data["store"].unlink.assert_not_called()
+    edit = upd.callback_query.edits[0]
+    assert edit["text"] == "Cancelled, nothing changed."
+    assert edit.get("reply_markup") is None
 
 
 async def test_hub_open_ignores_unknown_hub():

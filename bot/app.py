@@ -54,6 +54,8 @@ from bot.callback_prefixes import (
     ACCOUNT_NOTICES,
     ACCOUNT_SUBTITLES,
     ACCOUNT_UNLINK,
+    ACCOUNT_UNLINK_GO,
+    ACCOUNT_UNLINK_KEEP,
     ADMIN_INACTIVE,
     ADMIN_SHARES,
     ADMIN_STATUS,
@@ -161,7 +163,8 @@ from bot.access_asks import (access_ask_cancel, access_ask_ignore,
                             access_ask_send, access_ask_start)
 from bot.help import build_help
 from bot.hub import end_markup, hub_open_callback
-from bot.link_flow import (_link_conversation, account_unlink, cmd_account,
+from bot.link_flow import (_link_conversation, account_unlink,
+                           account_unlink_go, account_unlink_keep, cmd_account,
                            cmd_link_didnt_work, cmd_unlink)
 from bot.mystats_cmd import cmd_mystats, mystats_button
 from bot.watchlist import watchlist_add
@@ -745,6 +748,10 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
                                          pattern=fr"^{SUBTITLE_NONE}$"))
     app.add_handler(CallbackQueryHandler(account_unlink,
                                          pattern=fr"^{ACCOUNT_UNLINK}$"))
+    app.add_handler(CallbackQueryHandler(account_unlink_go,
+                                         pattern=fr"^{ACCOUNT_UNLINK_GO}$"))
+    app.add_handler(CallbackQueryHandler(account_unlink_keep,
+                                         pattern=fr"^{ACCOUNT_UNLINK_KEEP}$"))
     # Requests Hub list button (New request is a request-conversation entry).
     app.add_handler(CallbackQueryHandler(requests_hub_mine,
                                          pattern=fr"^{REQUESTS_MINE}$"))

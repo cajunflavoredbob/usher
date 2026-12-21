@@ -11,7 +11,8 @@ from unittest.mock import AsyncMock
 import pytest
 
 from bot import shared, ticket_flow  # noqa: F401  (registers the submit_ticket executor)
-from bot.link_flow import _finalize_link, cmd_unlink
+from bot.callback_prefixes import ACCOUNT_UNLINK_GO
+from bot.link_flow import _finalize_link, account_unlink_go, cmd_unlink
 from bot.resolve_flow import resolve_comment, resolve_start
 from bot.shared import RELINK_RESUME_EXECUTORS, run_relink_resume
 from bot.tickets import tk_reply_text
@@ -164,6 +165,9 @@ async def test_voluntary_unlink_abandons_marker():
     ctx = make_ctx(user_data={"relink_resume": _fresh_marker("resolve_close",
                                                              {"ticket_id": 42})})
     await cmd_unlink(upd, ctx)
+    assert "relink_resume" in ctx.user_data  # the ask alone abandons nothing
+    await account_unlink_go(
+        make_update(callback_data=ACCOUNT_UNLINK_GO, user_id=42), ctx)
     assert "relink_resume" not in ctx.user_data
 
 
