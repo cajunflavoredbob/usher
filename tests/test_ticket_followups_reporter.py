@@ -531,7 +531,7 @@ async def test_the_admins_close_of_the_reporters_ticket_closes_the_record_but_do
     assert row.closed is True and row.answered is False
 
 
-async def test_a_forged_skip_from_a_linked_stranger_changes_nothing(fresh_store):
+async def test_a_forged_skip_from_a_linked_stranger_leaves_the_record_unanswered(fresh_store):
     ctx = await _ctx(fresh_store)
     ctx.bot_data["store"].get = AsyncMock(
         return_value=make_link(telegram_id=77))
@@ -540,7 +540,7 @@ async def test_a_forged_skip_from_a_linked_stranger_changes_nothing(fresh_store)
     assert await _answered(fresh_store) is False
 
 
-async def test_a_forged_skip_from_an_unlinked_stranger_is_refused_and_changes_nothing(
+async def test_a_forged_skip_from_an_unlinked_stranger_is_refused_and_leaves_the_record_unanswered(
         fresh_store):
     ctx = await _ctx(fresh_store)
     ctx.bot_data["store"].get = AsyncMock(return_value=None)

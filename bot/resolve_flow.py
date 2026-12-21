@@ -221,7 +221,7 @@ async def resolve_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         user_id = update.effective_user.id
         # Touches nothing in Seerr, so the Reporter and the Admin need no
         # link; anyone else passes the same identity gate as the other taps
-        # and changes nothing.
+        # and does not mark the record answered.
         if (user_id != ctx.bot_data.get("admin_id")
                 and not await is_followup_reporter(ctx, ticket_id, user_id)
                 and await reporter_identity(q, ctx, user_id) is None):
