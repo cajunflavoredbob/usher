@@ -993,7 +993,10 @@ def test_an_error_clears_the_marker_chats_too():
 
 
 async def test_the_movie_auto_fix_confirm_names_the_title_it_deletes(rig):
+    # A User (not the Admin) gets the offer; allow-all is on in the rig.
     await rig.issue_to_description(DM_ID, "movie x", 1)
+    rig.app.bot_data["admin_id"] = USER_ID + 1
+    rig.app.bot_data["settings_store"].settings.daily_autofix_unlimited = True
     await rig.say(DM_ID, "the picture is green")
     version = rig.user_data["search_version"]
     await rig.tap(DM_ID, f"{TICKET_AUTOFIX_OFFER}:{version}:yes",

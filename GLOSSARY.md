@@ -87,7 +87,7 @@ A Fix that deletes the file and searches for it again.
 A Fix that blocklists the current release (when one is found), deletes the file, then searches again.
 
 **Auto-fix**:
-A Fix the Reporter starts themselves on one episode or movie, allowed by the Admin's Auto-fix list or Allow all users, and by the daily limit unless it is Unlimited: a Redownload, or a Mark failed on an Audio Ticket. On an Audio Ticket the release on disk is skipped if it can be identified, so it is not grabbed again. The Admin approved Users triggering a blocklist this way for Audio Tickets only.
+A Fix the Reporter starts themselves on one episode or movie, allowed by the Admin's Auto-fix list or Allow all users, and by the daily limit unless it is Unlimited: a Redownload, or a Mark failed on an Audio Ticket. On an Audio Ticket the release on disk is skipped if it can be identified, so it is not grabbed again. The Admin approved Users triggering a blocklist this way for Audio Tickets only. The Admin has no Auto-fix: they fix a Ticket, their own included, from its Fix menu, and are offered no Auto-fix or Report to Admin when they file one.
 _Avoid_: self-fix, re-search
 
 **Auto-fix list**:

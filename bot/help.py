@@ -35,6 +35,10 @@ _TICKETS = (
     "Report a problem with a movie or show and check how your report is "
     "going.{autofix}")
 _AUTOFIX_LINE = " On some problems you can fix it yourself with Auto-fix."
+_ADMIN_TICKETS = (
+    "🎫 <b>Tickets</b> (/tickets)\n"
+    "Report a problem with a movie or show and see every Ticket. Open one "
+    "and tap Fix to fix it yourself.")
 _ASK_ADMIN_LINE = (" If a fix brings back the same file or does not help, "
                    "you can Ask the Admin.")
 _DIGEST_LINE = ("The Digest lists the new movies and shows added to the "
@@ -46,13 +50,14 @@ _UNLINKED = ("Link your Plex account first: open /account and tap Link. "
 
 
 def can_autofix(bot_data, user_id: int) -> bool:
-    """True when this User may use Auto-fix: the Admin, anyone while Allow all
-    users is on, or a User on the Auto-fix list, and the server has a download
-    manager for a movie or a show."""
+    """True when this User may use Auto-fix: anyone while Allow all users is
+    on, or a User on the Auto-fix list, and the server has a download manager
+    for a movie or a show. The Admin fixes from the Fix menu, not Auto-fix."""
     if bot_data.get("radarr") is None and bot_data.get("sonarr") is None:
         return False
-    return (user_id == bot_data.get("admin_id")
-            or bool(bot_data.get("autofix_allow_all"))
+    if user_id == bot_data.get("admin_id"):
+        return False
+    return (bool(bot_data.get("autofix_allow_all"))
             or user_id in (bot_data.get("allowlist") or ()))
 
 
@@ -126,14 +131,13 @@ async def build_help(ctx, user_id: int, *, in_group: bool = False,
              if bot_data.get("tautulli") is not None else "")
     autofix = ""
     if can_autofix(bot_data, user_id):
-        autofix = _AUTOFIX_LINE
-        if not is_admin:
-            # Ask the Admin is offered only to a non-Admin who can use
-            # Auto-fix; a subtitle fix runs on the same gate.
-            autofix += _ASK_ADMIN_LINE
+        # Ask the Admin is offered only to a non-Admin who can use
+        # Auto-fix; a subtitle fix runs on the same gate.
+        autofix = _AUTOFIX_LINE + _ASK_ADMIN_LINE
     blocks.append(_REQUESTS)
     blocks.append(_DISCOVER.format(stats=stats))
-    blocks.append(_TICKETS.format(autofix=autofix))
+    blocks.append(_ADMIN_TICKETS if is_admin
+                  else _TICKETS.format(autofix=autofix))
     blocks.append(_account_paragraph(bot_data))
     if is_admin:
         blocks.append(_admin_paragraph(bot_data))

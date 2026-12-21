@@ -63,6 +63,7 @@ from bot.title_languages import default_language
 from bot.shared import (
     DECRYPT_FAILED_MSG,
     keycap_label,
+    ticket_detail_kb,
     AUTOFIX_ELIGIBLE_TYPES,
     CONFIRM_AUTOFIX,
     DESCRIPTION,
@@ -904,31 +905,28 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     is_admin = tg_id == ctx.bot_data.get("admin_id")
     eligible = (
         issue_type in AUTOFIX_ELIGIBLE_TYPES
-        # The Admin is always on the allowlist and skips the daily limit.
-        and (is_admin or allow_all or tg_id in allowlist_snapshot)
+        # The Admin has no Reporter offer: they fix from the Fix menu.
+        and not is_admin
+        and (allow_all or tg_id in allowlist_snapshot)
         and _has_arr_for_media(ctx)
         and not is_whole_season
     )
     if not eligible:
         return await _submit_ticket(update, ctx, autofix=False)
-    # Admin bypasses the daily rate limit
-    if not is_admin:
-        settings_store: SettingsStore = ctx.bot_data["settings_store"]
-        s = settings_store.settings
-        if s.daily_autofix_unlimited:
-            remaining_msg = ""
-        else:
-            daily_limit = s.daily_autofix_limit
-            used = await store.count_autofix_24h(tg_id)
-            if used >= daily_limit:
-                await update.effective_message.reply_text(
-                    f"(You've used your {daily_limit} auto-fixes today; "
-                    f"submitting the Ticket without auto-fix.)"
-                )
-                return await _submit_ticket(update, ctx, autofix=False)
-            remaining_msg = f"\n(Auto-fixes remaining today: {daily_limit - used})"
-    else:
+    settings_store: SettingsStore = ctx.bot_data["settings_store"]
+    s = settings_store.settings
+    if s.daily_autofix_unlimited:
         remaining_msg = ""
+    else:
+        daily_limit = s.daily_autofix_limit
+        used = await store.count_autofix_24h(tg_id)
+        if used >= daily_limit:
+            await update.effective_message.reply_text(
+                f"(You've used your {daily_limit} auto-fixes today; "
+                f"submitting the Ticket without auto-fix.)"
+            )
+            return await _submit_ticket(update, ctx, autofix=False)
+        remaining_msg = f"\n(Auto-fixes remaining today: {daily_limit - used})"
     # The offer a Subtitles Ticket gets with the subtitle service set up is
     # the subtitle choice (_offer_subtitle_fix); every other offer is the
     # delete-and-search one.
@@ -1604,6 +1602,10 @@ async def _submit_ticket_inner(
     # an admin fix and a user auto-fix racing on the same media must not
     # interleave delete/blocklist/search.
     quota: Optional[int] = None
+    # The Admin never runs a Reporter Auto-fix (a resumed draft included).
+    is_admin_reporter = update.effective_user.id == ctx.bot_data.get("admin_id")
+    if autofix and is_admin_reporter:
+        autofix = False
     if autofix:
         # Re-check eligibility at execution time: the offer-time checks can be
         # raced by the same user confirming concurrently in two chats
@@ -1612,25 +1614,24 @@ async def _submit_ticket_inner(
         # delete+search below is destructive. The daily quota is reserved
         # atomically just before the action runs (see log_autofix below).
         tg_id = update.effective_user.id
-        if tg_id != ctx.bot_data.get("admin_id"):
-            s_cfg = ctx.bot_data["settings_store"].settings
-            if not (ctx.bot_data.get("autofix_allow_all")
-                    or tg_id in (ctx.bot_data.get("allowlist") or ())):
+        s_cfg = ctx.bot_data["settings_store"].settings
+        if not (ctx.bot_data.get("autofix_allow_all")
+                or tg_id in (ctx.bot_data.get("allowlist") or ())):
+            autofix = False
+            lines.append("⚠️ Auto-fix skipped: it's no longer turned on for you.")
+            fix_note = (_FIX_NOTE_SKIPPED
+                        + "the reporter is no longer allowed to use Auto-fix.")
+        elif not s_cfg.daily_autofix_unlimited:
+            quota = s_cfg.daily_autofix_limit
+            used = await store.count_autofix_24h(tg_id)
+            if used >= quota:
                 autofix = False
-                lines.append("⚠️ Auto-fix skipped: it's no longer turned on for you.")
+                lines.append(
+                    f"⚠️ Auto-fix skipped: you've used your "
+                    f"{quota} auto-fixes today."
+                )
                 fix_note = (_FIX_NOTE_SKIPPED
-                            + "the reporter is no longer allowed to use Auto-fix.")
-            elif not s_cfg.daily_autofix_unlimited:
-                quota = s_cfg.daily_autofix_limit
-                used = await store.count_autofix_24h(tg_id)
-                if used >= quota:
-                    autofix = False
-                    lines.append(
-                        f"⚠️ Auto-fix skipped: you've used your "
-                        f"{quota} auto-fixes today."
-                    )
-                    fix_note = (_FIX_NOTE_SKIPPED
-                                + "the reporter's daily Auto-fix limit was reached.")
+                            + "the reporter's daily Auto-fix limit was reached.")
     # A Subtitle fix runs here and leaves the Auto-fix path below alone: the
     # video is never deleted. The checks above (allowlist, daily limit) are
     # the same ones, and may already have turned `autofix` off.
@@ -1770,8 +1771,16 @@ async def _submit_ticket_inner(
         logger.exception("couldn't record the follow-up for ticket #%d",
                          created.id)
 
-    lines.append("\nUse /tickets to manage it.")
-    markup = None if hub is None else end_markup(hub)
+    if is_admin_reporter:
+        # The Admin fixes from the Fix menu: the Ticket's own row, Fix included.
+        lines.append("\nTap Fix to fix it, or use /tickets.")
+        rows = list(ticket_detail_kb(created.id, True).inline_keyboard)
+        if hub is not None:
+            rows.extend(end_markup(hub).inline_keyboard)
+        markup = InlineKeyboardMarkup(rows)
+    else:
+        lines.append("\nUse /tickets to manage it.")
+        markup = None if hub is None else end_markup(hub)
     # The Ticket exists now: a failed reply is logged, never "run it again".
     sent = await reply_after_write(update, "\n".join(lines), reply_markup=markup)
     if markup is not None and sent is not None:

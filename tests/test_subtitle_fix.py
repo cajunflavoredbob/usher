@@ -902,7 +902,7 @@ async def test_a_reporter_outside_the_allowlist_gets_no_subtitle_offer(
     assert ctx.bot_data["bazarr"].movie_searches == []
 
 
-async def test_a_reporter_at_the_daily_limit_gets_no_subtitle_offer_but_the_admin_does(
+async def test_a_reporter_at_the_daily_limit_gets_no_subtitle_offer_and_the_admin_none_either(
         fresh_store):
     ctx = await _wire(fresh_store, limit=1)
     await fresh_store.log_autofix(USER, "movie", 1)
@@ -912,8 +912,9 @@ async def test_a_reporter_at_the_daily_limit_gets_no_subtitle_offer_but_the_admi
         update.effective_message.reply_calls[0]["text"]
     admin_ctx = await _wire(fresh_store, limit=1, admin=True)
     await fresh_store.log_autofix(ADMIN, "movie", 1)
-    state, _, _ = await _describe(admin_ctx, user=ADMIN)
-    assert state == PICK_SUBTITLE_FIX
+    state, _, reply = await _describe(admin_ctx, user=ADMIN)
+    assert state != PICK_SUBTITLE_FIX
+    assert "Report to Admin" not in reply["text"]
 
 
 async def test_a_fix_that_ran_recently_is_named_above_the_subtitle_choice(
@@ -1186,16 +1187,6 @@ async def test_a_use_taken_by_an_overlapping_fix_after_the_count_still_refuses_t
     assert "Subtitle fix skipped: you've used your 1 auto-fixes today" in _text(update)
     assert ctx.bot_data["bazarr"].movie_searches == []
     assert await fresh_store.count_autofix_24h(USER) == 1
-
-
-async def test_the_admin_is_not_limited(fresh_store):
-    ctx = await _wire(fresh_store, admin=True)
-    ctx.bot_data["settings_store"].settings.daily_autofix_unlimited = False
-    ctx.bot_data["settings_store"].settings.daily_autofix_limit = 1
-    for n in range(3):
-        await fresh_store.log_autofix(ADMIN, "movie", n)
-    await _run_fix(ctx, user=ADMIN)
-    assert ctx.bot_data["bazarr"].movie_searches == [(60, "en", 1)]
 
 
 async def test_a_second_fix_on_a_title_whose_first_is_running_is_refused_by_the_lock(

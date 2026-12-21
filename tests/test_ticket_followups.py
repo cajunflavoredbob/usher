@@ -86,11 +86,13 @@ async def test_filing_a_ticket_writes_one_followup_record():
 
 
 async def test_the_record_holds_the_autofix_and_its_poller_row():
-    ctx = make_ctx(admin_id=ADMIN, link=make_link(telegram_id=ADMIN),
+    ctx = make_ctx(admin_id=ADMIN, link=make_link(telegram_id=REPORTER),
                    user_data={"issue_type": 1, "media": {
                        "type": "movie", "tmdb_id": 5, "seerr_media_id": 15,
                        "title": "Movie", "year": "2026"},
                        "season": None, "episode": None, "description": "x"})
+    ctx.bot_data["autofix_allow_all"] = True
+    ctx.bot_data["settings_store"].settings.daily_autofix_unlimited = True
     ctx.bot_data["seerr"].create_issue = AsyncMock(
         return_value=CreatedIssue(id=7, url="http://seerr.example/issues/7"))
     store = ctx.bot_data["store"]
@@ -100,7 +102,7 @@ async def test_the_record_holds_the_autofix_and_its_poller_row():
     run = AsyncMock(return_value=FixResult.success(
         "ok", steps_done=["delete", "search"],
         poll_info={"movie_id": 3}))
-    upd = make_update(callback_data="x", user_id=ADMIN)
+    upd = make_update(callback_data="x", user_id=REPORTER)
     with patch.object(ticket_flow, "run_arr_action", run):
         await ticket_flow._submit_ticket_inner(upd, ctx, autofix=True)
     kw = store.add_ticket_followup.await_args.kwargs

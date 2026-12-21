@@ -144,8 +144,11 @@ async def test_admin_dm_has_status_block_and_admin_paragraph():
                  "Access asks"):
         assert word in text
     assert "Downloads" not in text
-    # The Admin can always use Auto-fix.
-    assert "Auto-fix" in text
+    # The Admin fixes from the Fix menu on a Ticket, not with Auto-fix.
+    assert "Auto-fix" not in text
+    assert ("see every Ticket. Open one and tap Fix to fix it yourself."
+            ) in text
+    assert "check how your report is going" not in text
     # The Admin is not told to link first.
     assert "Link your Plex account first" not in text
 

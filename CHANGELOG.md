@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The Admin filing a Ticket gets the Fix menu, not the Reporter's Auto-fix offer** (#163): after the description the Ticket is filed at once, for Video, Audio and Subtitles Tickets alike, with the Ticket's own Reply, Fix and Close buttons. The Admin is offered no "Try to auto-fix?", no "Report to Admin" and no subtitle choice, and nothing is logged as an Auto-fix or noted "requested by reporter" for them; a draft resumed after a relink files without a fix too. /help gives the Admin a Tickets paragraph of their own, and the glossary's Auto-fix entry no longer says the Admin always has Auto-fix. A User's offer and the Auto-fix list from #183 are unchanged.
 - **Auto-fix changes made in the bot take effect at once** (#183): a tick or untick on the Auto-fix list or Allow all users in Settings, Auto-fix, the Auto-fix button on a Share card, and "Add new Linked users to the Auto-fix list" at Link time now refresh the same values the admin panel's save refreshes (`bot_data["allowlist"]` and `bot_data["autofix_allow_all"]`), through one `refresh_autofix` helper that startup and the panel reload use too. Before, the offer, the run-time re-check and /help followed the old list until a restart or a panel save.
 
 ### For users
