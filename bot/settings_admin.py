@@ -145,9 +145,9 @@ AUTOFIX = Page(
     "On a Video Ticket, Auto-fix deletes the file and searches for a "
     "replacement. On an Audio Ticket it first blocklists the release on "
     "disk when it can be identified, then does the same. On a Subtitles "
-    "Ticket it fixes the subtitles and leaves the video alone when "
-    "the subtitle service is connected, and deletes the file and searches "
-    "otherwise. "
+    "Ticket for one episode or a movie, it fixes the subtitles and leaves "
+    "the video alone when the subtitle service is connected, and deletes "
+    "the file and searches otherwise. "
     "The Admin has no Auto-fix and fixes a Ticket from its Fix menu. "
     "Unlimited keeps the daily number for later, and the Auto-fix list is "
     "kept while Allow all users is on.",
@@ -308,9 +308,9 @@ def _picker_tap(field: Field, raw: str, cfg, users: list,
     """(ids to save, page to draw): ids is the list a tap on a users field's
     picker sets, None when it changes nothing (a name already on the list or
     not Linked, a name not on the list to remove, a page tap, or a clear tap
-    when no listed ID is missing from the Linked users). A clear tap (c)
-    removes every listed ID that is not a Linked user and keeps the Linked
-    ones. The page is the one holding the tapped name when it is a Linked
+    when every listed ID is a Linked user or the Admin id). A clear tap (c)
+    removes every listed ID that is neither a Linked user nor the Admin id
+    and keeps the rest. The page is the one holding the tapped name when it is a Linked
     user, the one asked for on a p or c tap, and page 0 for an a or r tap of
     an id that is not Linked, or a tap that is none of these."""
     current = list(getattr(cfg, field.key))

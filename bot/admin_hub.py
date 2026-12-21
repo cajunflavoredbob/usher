@@ -29,7 +29,7 @@ def admin_button_sentence(bot_data) -> str:
     Now playing only with the watch stats connection."""
     downloads = (" Downloads shows and controls the download queue."
                  if bot_data.get("sabnzbd") else "")
-    playing = " (with Now playing)" if bot_data.get("tautulli") else ""
+    playing = " (with Now playing)" if bot_data.get("tautulli") is not None else ""
     return ("Invite someone to Plex, see and remove Shares, check Status"
             f"{playing}, send a Broadcast to every Linked user, set "
             f"the Digests and change Settings.{downloads}")

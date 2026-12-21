@@ -1,6 +1,6 @@
 """An Audio Ticket's Auto-fix is a Mark failed (the current release is
 blocklisted if it can be identified, the file deleted, a new search started);
-Video and Subtitles Auto-fixes stay a plain delete and search."""
+a Video Auto-fix, and a Subtitles Auto-fix without the subtitle service, stay a plain delete and search."""
 from __future__ import annotations
 
 import inspect
