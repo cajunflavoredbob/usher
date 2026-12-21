@@ -99,10 +99,10 @@ from bot.discover_hub import DISCOVER_HUB
 from bot.follows import subscribe_button, subscribe_state
 from bot.hub import (
     back_button,
-    came_from_hub,
     end_flow,
     end_markup,
     hub_origin,
+    message_hub,
     send_hub,
     set_hub_origin,
 )
@@ -110,6 +110,7 @@ from bot.media_card import STATUS_NOTES, FromSearch, send_detail_card
 from bot.progress_card import APPROVED_LINE, card_text
 from bot.remaining import requestable_seasons
 from bot.requests_hub import REQUESTS_HUB
+from bot.tickets_hub import TICKETS_HUB
 from bot.shared import (
     DECRYPT_FAILED_MSG,
     NOT_LINKED_MSG,
@@ -268,6 +269,13 @@ async def _request_expect_text_title(update: Update, ctx: ContextTypes.DEFAULT_T
     await update.effective_message.reply_text(
         "I can only read text here: type the title, or /cancel to stop.")
     return RQ_TITLE
+
+
+def _title_cancel_markup(ctx: ContextTypes.DEFAULT_TYPE) -> InlineKeyboardMarkup:
+    """The 🛑 Cancel button under a title prompt, stamped with the current
+    search version like the other steps' Cancel."""
+    return InlineKeyboardMarkup([[InlineKeyboardButton(
+        "🛑 Cancel", callback_data=f"{RQ_CANCEL}:{_current_version(ctx)}")]])
 
 
 def _request_conversation() -> ConversationHandler:
@@ -456,8 +464,10 @@ async def discover_hub_search(update: Update,
         return ConversationHandler.END
     claim_draft(ctx, update, RQ_OWNER_KEY, hub=DISCOVER_HUB)
     ctx.user_data[RQ_DISCOVER_KEY] = True
-    await edit_or_send(
-        q, "What movie or show are you looking for? (Reply with the title.)")
+    sent = await edit_or_send(
+        q, "What movie or show are you looking for? (Reply with the title, or /cancel.)",
+        reply_markup=_title_cancel_markup(ctx))
+    record_btn(ctx.application, update.effective_user.id, sent)
     return RQ_TITLE
 
 
@@ -473,7 +483,10 @@ async def request_hub_new(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int
     if not await _gate_entry(update, ctx, hub=REQUESTS_HUB):
         return ConversationHandler.END
     claim_draft(ctx, update, RQ_OWNER_KEY, hub=REQUESTS_HUB)
-    await edit_or_send(q, "What movie or show do you want? (Reply with the title.)")
+    sent = await edit_or_send(
+        q, "What movie or show do you want? (Reply with the title, or /cancel.)",
+        reply_markup=_title_cancel_markup(ctx))
+    record_btn(ctx.application, update.effective_user.id, sent)
     return RQ_TITLE
 
 
@@ -579,7 +592,8 @@ async def request_behalf_pick(update: Update,
     ctx.user_data[_PICKED_KEY] = True
     sent = await edit_or_send(
         q, f"Requesting for <b>{html.escape(name)}</b>. What movie or show "
-           "do you want? (Reply with the title.)", parse_mode="HTML")
+           "do you want? (Reply with the title, or /cancel.)", parse_mode="HTML",
+        reply_markup=_title_cancel_markup(ctx))
     record_btn(ctx.application, update.effective_user.id, sent)
     return RQ_TITLE
 
@@ -791,9 +805,10 @@ async def request_from_ticket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
                             "to pick from the new one.")
         await update.effective_message.reply_text(refusal_text)
         return None
-    # A pick from a Hub's list (the tapped message carries the back button)
-    # ends back at that Hub; any other pick behaves like a typed /request.
-    hub = REQUESTS_HUB if came_from_hub(q.message, REQUESTS_HUB) else None
+    # A pick from a Hub's list, or the Tickets Hub's "Request it instead" (the
+    # tapped message carries the back button), ends back at that Hub; any
+    # other pick behaves like a typed /request.
+    hub = message_hub(q.message, (REQUESTS_HUB, TICKETS_HUB))
     await send_typing(update, ctx)  # gate + title fetch can be slow
     if not await _gate_entry(update, ctx, hub=hub):
         set_hub_origin(ctx, hub)

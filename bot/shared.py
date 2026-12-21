@@ -877,6 +877,7 @@ _RELINK_RESUME_COMMANDS: Final = {
     "submit_request": "/request",
     "submit_ticket": "/issue",
     "ticket_reply": "/tickets",
+    "ticket_open": "/tickets",
     "resolve_close": "/tickets",
     "resolve_comment": "/tickets",
 }

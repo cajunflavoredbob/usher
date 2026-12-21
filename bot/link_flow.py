@@ -104,6 +104,9 @@ def _link_conversation() -> ConversationHandler:
                 pattern=fr"^{HUB_RETRY}:linkplat:(desktop|mobile)$"),
             # Revoked-token recovery button (bot.shared.prompt_plex_relink)
             CallbackQueryHandler(cmd_relink, pattern=fr"^{RELINK}$"),
+            # Cancel under a sign-in step whose conversation has ended
+            # (the code-entry fallback's message).
+            CallbackQueryHandler(link_cancel, pattern=fr"^{LINK_CONSENT}:no$"),
         ],
         states={
             AWAIT_LINK_CONSENT: [CallbackQueryHandler(cmd_link_consent, pattern=fr"^{LINK_CONSENT}:")],
@@ -113,7 +116,11 @@ def _link_conversation() -> ConversationHandler:
             # never fires when the flow was abandoned at a button step.
             ConversationHandler.TIMEOUT: [TypeHandler(Update, _link_timeout)],
         },
-        fallbacks=[CommandHandler("cancel", link_cancel)],
+        fallbacks=[
+            CommandHandler("cancel", link_cancel),
+            # Cancel under the platform and sign-in steps.
+            CallbackQueryHandler(link_cancel, pattern=fr"^{LINK_CONSENT}:no$"),
+        ],
         per_user=True,
         per_chat=True,
         allow_reentry=True,
@@ -121,6 +128,20 @@ def _link_conversation() -> ConversationHandler:
         persistent=False,
         conversation_timeout=LINK_FLOW_TIMEOUT_S,  # 30 min covers the 28-min strong-PIN window
     )
+
+
+def _cancel_row() -> list[InlineKeyboardButton]:
+    """The 🛑 Cancel row under the platform and sign-in steps (the consent
+    step's own Cancel callback)."""
+    return [InlineKeyboardButton("🛑 Cancel", callback_data=f"{LINK_CONSENT}:no")]
+
+
+def _platform_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("💻 Desktop", callback_data=f"{LINK_PLATFORM}:desktop"),
+         InlineKeyboardButton("📱 iOS / Android", callback_data=f"{LINK_PLATFORM}:mobile")],
+        _cancel_row(),
+    ])
 
 
 def _consent_prompt() -> tuple[str, InlineKeyboardMarkup]:
@@ -211,10 +232,7 @@ async def cmd_relink(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     # The old link stays until _finalize_link stores the new one: Seerr's
     # "Unable to authenticate." also comes back for plex.tv outages, and
     # unlinking here would strand a working user on a transient failure.
-    kb = InlineKeyboardMarkup([[
-        InlineKeyboardButton("💻 Desktop", callback_data=f"{LINK_PLATFORM}:desktop"),
-        InlineKeyboardButton("📱 iOS / Android", callback_data=f"{LINK_PLATFORM}:mobile"),
-    ]])
+    kb = _platform_keyboard()
     sent = await q.edit_message_text(
         "🔓 Your old Plex sign-in is no longer valid.\n\n"
         "Now let's get you signed back in. Where are you using Telegram?",
@@ -232,10 +250,7 @@ async def cmd_link_consent(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> in
         await end_flow(update, ctx, "Cancelled.", hub_origin(ctx),
                        typed_text="Cancelled. /link to try again later.")
         return ConversationHandler.END
-    kb = InlineKeyboardMarkup([[
-        InlineKeyboardButton("💻 Desktop", callback_data=f"{LINK_PLATFORM}:desktop"),
-        InlineKeyboardButton("📱 iOS / Android", callback_data=f"{LINK_PLATFORM}:mobile"),
-    ]])
+    kb = _platform_keyboard()
     sent = await q.edit_message_text(
         "Where are you using Telegram?",
         reply_markup=kb,
@@ -495,6 +510,7 @@ async def _start_plex_auth(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         kb = InlineKeyboardMarkup([
             [InlineKeyboardButton("🌐 Open Plex authorization", url=pin.auth_url)],
             [InlineKeyboardButton("❌ Having trouble?", callback_data=LINK_HELP)],
+            _cancel_row(),
         ])
         text = "Authorize Usher in Plex:\n\nSign in and tap Allow."
     else:  # mobile
@@ -502,6 +518,7 @@ async def _start_plex_auth(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             [InlineKeyboardButton("📋 Copy auth link",
                                   copy_text=CopyTextButton(text=pin.auth_url))],
             [InlineKeyboardButton("❌ Didn't work?", callback_data=LINK_HELP)],
+            _cancel_row(),
         ])
         text = "Tap to copy the auth link, then paste it into a browser."
 
@@ -586,11 +603,11 @@ async def cmd_link_didnt_work(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
     kb = InlineKeyboardMarkup([[
         InlineKeyboardButton("📋 Copy plex.tv/link",
                              copy_text=CopyTextButton(text="https://plex.tv/link")),
-    ]])
+    ], _cancel_row()])
     # Tell the user to tap the copy button. Don't mention plex.tv/link in the
     # body text -- Telegram would auto-link it AND show a preview card. The
     # trailing line gives breathing room above the inline button.
-    await q.edit_message_text(
+    sent = await q.edit_message_text(
         f"Enter this code in the page from the button below:\n\n"
         f"*{code}*\n\n"
         f"Code expires in 15 minutes.",
@@ -598,6 +615,7 @@ async def cmd_link_didnt_work(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
         parse_mode="Markdown",
         disable_web_page_preview=True,
     )
+    record_btn(ctx.application, update.effective_user.id, sent)
 
     # Weak PIN window: under the 15-min lifetime; see const.py.
     auth_token = await _poll_with_cancel(plex, pin.id,
@@ -633,18 +651,20 @@ async def cmd_link_didnt_work(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
 
 
 async def link_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
+    """/cancel or the 🛑 Cancel button under a sign-in step. Ends the
+    conversation and, with a Hub origin, offers the way back to it."""
     # Drop the loop key so an in-flight PIN poll exits on its next check;
     # otherwise it kept polling for up to 28 minutes and a late success or
     # timeout DM landed after "Cancelled".
     ctx.user_data.pop("link_active_loop", None)
     ctx.user_data.pop(LINK_RETRY_KEY, None)
-    hub = hub_origin(ctx)
-    if hub is None:
-        await update.effective_message.reply_text("Cancelled. /link to try again later.")
-    else:
-        sent = await update.effective_message.reply_text(
-            "Cancelled.", reply_markup=end_markup(hub))
-        record_btn(ctx.application, update.effective_user.id, sent)
+    # Abandoning the sign-in drops the action it would have resumed.
+    ctx.user_data.pop("relink_resume", None)
+    q = update.callback_query
+    if q is not None:
+        await q.answer("Cancelled")
+    await end_flow(update, ctx, "Cancelled.", hub_origin(ctx),
+                   typed_text="Cancelled. /link to try again later.")
     return ConversationHandler.END
 
 

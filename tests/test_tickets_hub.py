@@ -536,7 +536,9 @@ async def test_detail_from_dm_relink_prompt_has_relink_only():
     ctx.bot_data["seerr"].get_issue.side_effect = PlexTokenInvalidError()
     upd = make_update(callback_data=f"{TK_OPEN}:5", user_id=USER_ID)
     await tk_open(upd, ctx)
-    assert _flat(upd.callback_query.edits[-1]["reply_markup"]) == [RELINK]
+    # The comment DM is kept; the prompt is a new message.
+    assert upd.callback_query.edits == []
+    assert _flat(upd.callback_query.message.reply_calls[-1]["reply_markup"]) == [RELINK]
 
 
 # --- Reply, Close and Fix results of a detail opened from the list ----------------

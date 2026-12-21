@@ -158,8 +158,8 @@ async def test_hub_new_request_edits_hub_into_title_prompt():
     assert state == RQ_TITLE
     assert hub.hub_origin(ctx) == REQUESTS_HUB
     edit = upd.callback_query.edits[0]
-    assert edit["text"] == "What movie or show do you want? (Reply with the title.)"
-    assert "reply_markup" not in edit
+    assert edit["text"] == "What movie or show do you want? (Reply with the title, or /cancel.)"
+    assert _flat(edit["reply_markup"]) == [("🛑 Cancel", "rqcancel:0")]
     assert upd.callback_query.message.reply_calls == []
 
 

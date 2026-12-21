@@ -338,7 +338,7 @@ async def test_hub_invite_edits_hub_into_email_prompt():
     state = await invite_hub_start(upd, ctx)
     assert state == INV_EMAIL
     assert upd.callback_query.edits[0]["text"] == (
-        "Who am I inviting? Reply with their email (or Plex username).")
+        "Who am I inviting? Reply with their email (or Plex username), or /cancel.")
     assert hub.hub_origin(ctx) == ADMIN_HUB
 
 

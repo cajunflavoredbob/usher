@@ -196,7 +196,7 @@ async def test_the_hub_search_asks_for_a_title_in_discover_wording():
     assert state == RQ_TITLE
     assert hub.hub_origin(ctx) == DISCOVER_HUB
     assert upd.callback_query.edits[0]["text"] == (
-        "What movie or show are you looking for? (Reply with the title.)")
+        "What movie or show are you looking for? (Reply with the title, or /cancel.)")
 
 
 async def test_the_hub_search_runs_the_new_request_search_and_shows_discover_results():

@@ -418,19 +418,26 @@ async def _report(app: Application, broadcast) -> None:
         return
     counts = await store.broadcast_counts(broadcast.id)
     text = report_text(counts["sent"], counts["failed"], broadcast.kind)
+    # A What's new job keeps the headlines it was sent with under the report.
+    headlines = app.bot_data.get("whats_new_headlines", {}).pop(broadcast.id, "")
+    kwargs = {}
+    if headlines:
+        text = f"{text}\n\n{headlines}"
+        kwargs["parse_mode"] = "HTML"
     markup = end_markup(ADMIN_HUB)
     sent: Optional[object] = None
     try:
         if broadcast.message_id is not None:
             sent = await app.bot.edit_message_text(
                 chat_id=broadcast.chat_id, message_id=broadcast.message_id,
-                text=text, reply_markup=markup)
+                text=text, reply_markup=markup, **kwargs)
     except TelegramError as exc:
         logger.info("couldn't edit the broadcast preview: %s", exc)
     try:
         if sent is None:
             sent = await app.bot.send_message(
-                chat_id=broadcast.chat_id, text=text, reply_markup=markup)
+                chat_id=broadcast.chat_id, text=text, reply_markup=markup,
+                **kwargs)
         record_btn(app, broadcast.chat_id, sent)
     except TelegramError as exc:
         logger.warning("couldn't send the broadcast report: %s", exc)

@@ -35,7 +35,8 @@ from bot.admin_hub import ADMIN_HUB, refuse_outside_admin_dm
 from bot.broadcast import start_broadcast
 from bot.callback_prefixes import WHATS_NEW_SEND, WHATS_NEW_SKIP, WHATS_NEW_VIEW
 from bot.hub import end_markup
-from bot.release_notes import (CHANGELOG_PATH, admin_dm, parse_changelog,
+from bot.release_notes import (CHANGELOG_PATH, LEFT_OUT, TELEGRAM_LIMIT,
+                               USERS_LABEL, _units, admin_dm, parse_changelog,
                                latest_user_notes, parse_version,
                                previous_release, user_text)
 from bot.shared import edit_or_send, record_btn
@@ -196,6 +197,40 @@ async def _checked_tap(update, ctx) -> Optional[tuple[str, Optional[str]]]:
     return version, mark
 
 
+# Room kept free in the edited DM for the report that later joins it.
+_REPORT_ROOM = 200
+HEADLINES_KEY = "whats_new_headlines"
+
+
+def _kept_headlines(message, status: str, reserve: int = 0) -> str:
+    """The headlines part of the tapped What's new DM (HTML), cut by whole
+    lines so `status`, a blank line, the headlines and `reserve` units fit
+    Telegram's limit; empty when the DM's text can't be read."""
+    shown = getattr(message, "text_html", None)
+    if not isinstance(shown, str):
+        return ""
+    lines = shown.partition(f"\n\n{USERS_LABEL}")[0].strip().split("\n")
+    dropped = bool(lines) and lines[-1] == LEFT_OUT
+    if dropped:
+        lines.pop()
+
+    def build() -> str:
+        return "\n".join(lines + [LEFT_OUT] if dropped else lines)
+
+    room = TELEGRAM_LIMIT - _units(status) - 2 - reserve
+    while len(lines) > 1 and _units(build()) > room:
+        dropped = True
+        lines.pop()
+        # no blank line or group title left hanging at the end
+        while len(lines) > 1 and (not lines[-1] or lines[-1].startswith("<b>")):
+            lines.pop()
+    return build() if _units(build()) <= room else ""
+
+
+def _with_headlines(status: str, headlines: str) -> str:
+    return f"{status}\n\n{headlines}" if headlines else status
+
+
 async def whats_new_send(update, ctx) -> None:
     """Send to users: rebuild the User text for (Users mark, version], then
     create the job and set the Users mark in one transaction."""
@@ -230,11 +265,16 @@ async def whats_new_send(update, ctx) -> None:
         await q.answer("Already handled.", show_alert=True)
         return
     # The job and the mark are committed: whatever fails below, it must start.
+    status = (f"🆕 Sending to {len(recipients)} Linked user"
+              f"{'' if len(recipients) == 1 else 's'}…")
+    headlines = _kept_headlines(q.message, status, _REPORT_ROOM)
+    if headlines:
+        # The report edits the DM again; it keeps the headlines too.
+        ctx.application.bot_data.setdefault(HEADLINES_KEY, {})[job] = headlines
     try:
         await q.answer()
-        await edit_or_send(
-            q, f"🆕 Sending to {len(recipients)} Linked user"
-               f"{'' if len(recipients) == 1 else 's'}…")
+        await edit_or_send(q, _with_headlines(status, headlines),
+                           parse_mode="HTML")
     except Exception as exc:
         logger.warning("What's new send: the tap's reply failed; sending "
                        "anyway: %s", exc, exc_info=exc)
@@ -258,7 +298,8 @@ async def whats_new_skip(update, ctx) -> None:
     except Exception as exc:
         logger.warning("What's new skip: the tap's answer failed: %s", exc,
                        exc_info=exc)
+    status = f"🙅 Not sent. Users won't get the notes up to {version}."
     sent = await edit_or_send(
-        q, f"🙅 Not sent. Users won't get the notes up to {version}.",
-        reply_markup=end_markup(ADMIN_HUB))
+        q, _with_headlines(status, _kept_headlines(q.message, status)),
+        parse_mode="HTML", reply_markup=end_markup(ADMIN_HUB))
     record_btn(ctx.application, update.effective_user.id, sent)

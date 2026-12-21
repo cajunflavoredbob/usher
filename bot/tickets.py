@@ -417,8 +417,14 @@ async def tk_open(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         text, kb = await _build_ticket_detail(ctx, ticket_id, is_admin, token,
                                               tg_id)
     except PlexTokenInvalidError:
-        await prompt_plex_relink(
-            update, ctx, back=list_back_button() if from_list else None)
+        if from_list:
+            await prompt_plex_relink(update, ctx, back=list_back_button())
+        else:
+            # The sign-in prompt is a new message: the DM keeps its text and
+            # buttons, and History opens once the person is signed in again.
+            await prompt_plex_relink(
+                update, ctx, resume_kind="ticket_open",
+                resume_payload={"ticket_id": ticket_id}, reply=True)
         return
     if from_list:
         msg = await edit_or_send(
@@ -1851,15 +1857,42 @@ async def _resume_ticket_reply(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             await seerr.add_issue_comment(ticket_id, text, as_plex_token=token)
     except Exception as exc:
         logger.exception("resumed add_issue_comment failed for #%d", ticket_id)
-        await update.effective_message.reply_text(
-            f"Couldn't post comment on #{ticket_id}. {user_friendly_message(exc)}")
+        await _reply_result(
+            update, ctx,
+            f"Couldn't post comment on #{ticket_id}. {user_friendly_message(exc)}",
+            _result_markup(origin, ticket_id))
         return
     _drop_draft(ctx, ticket_id)
-    await reply_after_write(update, f"💬 Replied to ticket #{ticket_id}.",
-                            reply_markup=_result_markup(origin, ticket_id))
+    await _reply_result(update, ctx, f"💬 Replied to ticket #{ticket_id}.",
+                        _result_markup(origin, ticket_id))
 
 
 RELINK_RESUME_EXECUTORS["ticket_reply"] = _resume_ticket_reply
+
+
+async def _resume_ticket_open(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
+                              payload: dict) -> None:
+    """Relink-resume executor: open the History the revoked token blocked, as
+    a new message like a tap on History."""
+    ticket_id = payload["ticket_id"]
+    tg_id = update.effective_user.id
+    is_admin, token, _ = await token_for(ctx, tg_id,
+                                         admin=admin_view(update, ctx))
+    if not is_admin and token is None:
+        return  # can't happen right after a successful link; guard anyway
+    try:
+        text, kb = await _build_ticket_detail(ctx, ticket_id, is_admin, token,
+                                              tg_id)
+    except PlexTokenInvalidError:
+        await update.effective_message.reply_text(
+            f"Couldn't open #{ticket_id}. Tap History on the ticket again.")
+        return
+    sent = await update.effective_message.reply_text(
+        text, parse_mode="HTML", reply_markup=kb)
+    record_btn(ctx.application, tg_id, sent)
+
+
+RELINK_RESUME_EXECUTORS["ticket_open"] = _resume_ticket_open
 
 
 async def tk_reply_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
@@ -1885,13 +1918,15 @@ async def tk_reply_timeout(update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     ticket_id = ctx.user_data.get("tk_reply_id")
     markup = (None if ticket_id is None else _result_markup(
         _reply_origin(ctx), ticket_id, _reply_retry(ctx, ticket_id)))
+    button = ("Close, Comment" if ctx.user_data.get("tk_close_after")
+              else "Reply")
     _clear_reply_state(ctx, update)
     try:
         if update is not None and update.effective_chat is not None:
             sent = await ctx.bot.send_message(
                 chat_id=update.effective_chat.id,
-                text="⏱️ Timed out waiting for your reply. Tap Reply on the "
-                     "ticket again from /tickets.",
+                text="⏱️ Timed out waiting for your reply. Tap "
+                     f"{button} on the ticket again from /tickets.",
                 reply_markup=markup,
             )
             if markup is not None and update.effective_user is not None:

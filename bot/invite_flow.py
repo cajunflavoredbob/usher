@@ -126,6 +126,17 @@ _NOT_LINKED = ("I need your Plex sign-in for this: run /link first. Sharing "
                "changes are made from YOUR Plex account.")
 
 
+_EMAIL_PROMPT = ("Who am I inviting? Reply with their email (or Plex "
+                 "username), or /cancel.")
+
+
+def _email_cancel_markup(ctx: ContextTypes.DEFAULT_TYPE) -> InlineKeyboardMarkup:
+    """The 🛑 Cancel button under the email prompt, stamped with the current
+    invite version like the later steps' Cancel."""
+    return InlineKeyboardMarkup([[InlineKeyboardButton(
+        "🛑 Cancel", callback_data=f"{INV_CANCEL}:{_current_version(ctx)}")]])
+
+
 def _admin_origin(ctx: ContextTypes.DEFAULT_TYPE) -> Optional[str]:
     """ADMIN_HUB when the running invite was started from the Admin Hub. Any
     other Hub's mark counts as none."""
@@ -230,7 +241,7 @@ async def invite_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if arg:
         return await _accept_email(update, ctx, arg)
     await update.effective_message.reply_text(
-        "Who am I inviting? Reply with their email (or Plex username).")
+        _EMAIL_PROMPT, reply_markup=_email_cancel_markup(ctx))
     return INV_EMAIL
 
 
@@ -248,8 +259,9 @@ async def invite_hub_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> in
     if await _admin_gate(update, ctx, ADMIN_HUB) is None:
         return ConversationHandler.END
     claim_draft(ctx, update, _OWNER_KEY, hub=ADMIN_HUB)
-    await edit_or_send(
-        q, "Who am I inviting? Reply with their email (or Plex username).")
+    sent = await edit_or_send(q, _EMAIL_PROMPT,
+                              reply_markup=_email_cancel_markup(ctx))
+    record_btn(ctx.application, update.effective_user.id, sent)
     return INV_EMAIL
 
 
