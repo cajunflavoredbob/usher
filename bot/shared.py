@@ -636,7 +636,8 @@ def record_card_owner(app, owner_id, message) -> None:
 
 
 GROUP_DM_FALLBACK_NOTE: Final = "\n\nI couldn't DM you, so I'm posting this here."
-# Added when Telegram refused the DM, where opening a chat fixes it.
+# Added when Telegram refused the DM (Forbidden or BadRequest), which is
+# usually fixed by opening a chat.
 GROUP_DM_REFUSED_NOTE: Final = (
     GROUP_DM_FALLBACK_NOTE + " Open a chat with me to get these by DM.")
 _DM_TRIES: Final = 3
@@ -673,13 +674,14 @@ async def send_result_by_dm(ctx, *, chat_id: int, user_id: int, text: str,
     (negative `chat_id`); a result for a private chat goes there as it is.
     A flood wait is waited out and the send repeated, the group post
     included. The group gets the result only when the DM did not go out:
-    Telegram refused it (the User never opened a private chat with the bot,
-    or blocked it), or the request failed to get through 3 times. A DM that
-    timed out may have been delivered, so it is neither sent again nor
-    posted in the group; it is logged. The group copy (`group_text`, else
-    `text`) ends with a note that it is not a DM, and its owner is recorded
-    for the button gate. Returns the sent message, or None for a timed-out
-    DM; raises when the last send fails."""
+    Telegram refused it with Forbidden or BadRequest (for example the User
+    never opened a private chat with the bot, or blocked it), or the request
+    failed to get through 3 times. A DM that timed out may have been
+    delivered, so it is neither sent again nor posted in the group; it is
+    logged. The group copy (`group_text`, else `text`) ends with a note that
+    it is not a DM, and its owner is recorded for the button gate when it
+    has buttons. Returns the sent message, or None for a timed-out DM;
+    raises when the last send fails."""
     app = ctx.application
     keyboard = {} if reply_markup is None else {"reply_markup": reply_markup}
 
@@ -1105,7 +1107,8 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     #    reminder, at most once a day per user per download, and checks the
     #    tapped message carries the button and the tapper holds the Fix or
     #    Request. In a group the owner check reads the card's stored owner
-    #    (the Request's or pending Fix's row) before the memory entry. Remove is Admin-only and re-reads the queue and the flagged
+    #    (the Request's or pending Fix's row) before the memory entry.
+    #    Remove is Admin-only and re-reads the queue and the flagged
     #    row: it removes every record of that downloadId, and only when at
     #    least one is still flagged; otherwise it says the download cleared
     #    and does nothing. Import (stki) sits on the same DM and is checked the

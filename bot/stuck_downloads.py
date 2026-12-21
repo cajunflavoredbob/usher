@@ -293,8 +293,6 @@ def remove_data(app: str, download_id: str) -> Optional[str]:
     return data if len(data.encode("utf-8")) <= CALLBACK_DATA_MAX else None
 
 
-
-
 async def _send(ctx, text: str, url: str = "", reply_to: Optional[int] = None,
                 remove: Optional[str] = None,
                 importing: Optional[tuple[str, str]] = None):
