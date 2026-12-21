@@ -59,7 +59,7 @@ A stranger's request, sent through the bot, for the Admin to Invite them. It com
 A plain-text message the Admin sends from the Admin Hub to every Linked user except themselves, under a "From the Admin" header. It is sent as a job that records each recipient as sent or failed, so a restart resumes it without repeats.
 
 **What's new**:
-The Admin's DM after an update, listing the headline of every Added, Changed and Fixed entry in CHANGELOG.md since the version the Admin last heard about. When those releases have a `### For users` section it adds "Users will get:" with that text and two buttons, Send to users and Don't send. Send to users runs the Broadcast job under a "🆕 What's new" header, as HTML, to the same Linked users except the Admin. Don't send makes sure Users never get those notes. Two saved versions track it: the one the Admin was told about and the one Users were last sent or skipped up to.
+The Admin's DM after an update, listing the headline of every Added, Changed and Fixed entry in CHANGELOG.md since the version the Admin last heard about. When those releases have a `### For users` section it adds "Users will get:" with at most 3 of those bullets, newest release first, and two buttons, Send to users and Don't send. Send to users runs the Broadcast job under a "🆕 What's new" header, as HTML, to the same Linked users except the Admin. Don't send makes sure Users never get those notes. Two saved versions track it: the one the Admin was told about and the one Users were last sent or skipped up to.
 
 ## Tickets
 

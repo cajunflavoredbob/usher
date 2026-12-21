@@ -5,6 +5,8 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+A release's `### For users` section is what Users get in the What's new message, so keep it short: at most 3 bullets, each one sentence of at most 100 characters, about a new feature or a change a User has to know about. Bug fixes and small wording changes stay out; the Admin sees them in the sections above. A release with nothing like that has no `### For users` section. Write in plain User words: no backend service names, and Subscribe, never Follow. Tests hold every section, `## [Unreleased]` included, to at most 3 bullets of at most 100 characters, with no backend service names and no Follow.
+
 ## [0.31.2] - 2026-12-21
 
 ### Fixed
@@ -28,22 +30,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Wording that was wrong in some states**: "you've used your 1 auto-fix today" when the limit is one. The Admin's pending-request DM says "waiting for approval". The Admin Hub and /help name Now playing only with the watch stats connection. Settings, Auto-fix says what Auto-fix does per Ticket type, with and without the subtitle service. /help describes Subscribe from the Admin's two notice switches. The Access ask preview says the Admin also sees the @username. Link consent and success name requests as well as tickets. /help tells a User whose Link is stored but unusable to open /account, tap Unlink, then Link.
 - **One message per arrival for a show Subscribed before it arrives**: if "Now available" came first, the episode message leaves out the episodes recorded up to an hour after it, and any before it. If the episode message came first, "Now available" does not follow. Later episodes still send their own message.
 
-
-### For users
-
-- When you close your own Ticket in the bot, you no longer get a second "resolved" message.
-- If you have not linked your Plex account, the Subscriptions page now tells you to link it first.
-- If a fix removed a file and no new download is being tracked, you are told so and to ask the Admin for a new copy.
-- A Ticket is no longer closed for not answering "Is it working now?" when that question could not be confirmed as sent.
-- If the Admin declines a request of yours from the request list, its progress message now says it was declined.
-- Starting a request or sign-in from a menu now has a Cancel button that takes you back to that menu.
-- If your Plex sign-in has expired, tapping History on a ticket message keeps the message and opens the history once you sign in again.
-- Link now says it tags your requests and tickets as you, and the success message lists /request and /requests as well as /issue and /tickets.
-- The Auto-fix limit message reads "1 auto-fix today" when your limit is one.
-- /help only describes Subscribe messages the Admin has switched on, and tells you how to sign in again when your Link no longer works.
-- Asking for access now says the Admin also sees your @username.
-- Subscribing to a show before it arrives no longer sends you two messages for the same arrival.
-
 ## [0.31.1] - 2026-12-21
 
 ### Fixed
@@ -64,22 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### For users
 
-- If you report a problem in a group, the result of the fix now comes to you in a private message. If you have never opened a chat with the bot, it is posted in the group instead, and its buttons still work for you there.
-- In a group, the Ping the Admin button on your request card now works for you.
-- If the Admin imports your stuck download, your request card now says it is downloaded and waiting for Plex, or that part of it is imported, instead of saying the bot is looking for another release.
-- When the Admin requests a title for you, you now get a message saying so, and another if its download gets stuck waiting on the Admin.
-- Replying to or closing a Ticket from a message the bot sent you now ends with a "Ticket" button that brings the Ticket's buttons back, and a failed reply keeps what you typed so you can tap Try again.
-- If signing in with Plex fails and the request service doesn't answer, the message now says it isn't responding and offers Try again, instead of saying your Plex account isn't shared on this server.
-- When a request still fails after the last automatic retry, the message now says no more automatic tries will be made, instead of promising another try.
-- The Notification settings button on your first Digest or Coming soon now always opens your Notifications menu, and the buttons stay.
-- You can close your own Ticket from its card and from the reminder and comment messages, with a check before it closes.
-- The buttons on the "Did this resolve the problem?" message keep working after a day.
-- The reminder names the Ticket it is about.
-- If you tap "No, add a comment" by mistake, /cancel gives you the buttons back and the Ticket is still asked about.
-- A 4K button no longer appears when the server has no 4K library to put the copy in.
-- Unlink now asks you to confirm first, and tells you what you would lose, so you can't lose your Link and subtitle languages by one stray tap.
-- You are still asked whether a fix worked when the Admin has only added a note to your Ticket or left it alone.
-- When the Admin turns Auto-fix on or off for you in the bot, the "Try to auto-fix?" offer and /help change straight away.
+- You can now close your own Ticket from its card.
+- If you report a problem in a group, the result now comes to your private chat when it can.
 
 ## [0.31.0] - 2026-12-20
 
@@ -98,15 +70,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### For users
 
-- After you request a show, the message that says it is requested has a Subscribe button for new episodes. You are not subscribed unless you tap it. It does not show if you are already subscribed, and not for a movie or a Request for someone else.
-
-- In Coming this week, each title now has a number. Tap it to open the title's page, where you can Subscribe or Request.
-
-- There is a new /discover in the menu, right after /request. It opens Discover: Search, Trending, Coming this week and My subscriptions. Type /discover and a title to search at once. Tap a title's number in a search or Trending list to open its page, where you can Subscribe. Trending and Coming this week are no longer in /request, which keeps New request and My requests. Your Subscriptions page has a button to open Discover and goes back to the menu you opened it from.
-
-- In `/request` search results, tap a title's number to see its page with the poster and details. For a movie, Request on that page sends it straight away and shows how many requests you have left, when you have a limit. For a show it opens the season picker. A title that is already requested offers Subscribe, except on a movie you requested yourself, instead of just saying it's on its way, and a movie on its way offers Request in 4K if you may request 4K and its 4K copy is not already requested or available.
-
-- A title's page, opened by a number in search results and Trending or the details button in a Digest or Coming soon, now shows the button that fits it: Request for something nobody has asked for, Subscribe for something on its way or a show that is here, and Watch now for a movie that is here. If you requested a movie yourself, and not just its 4K copy, its page tells you that you'll get a message when it arrives.
+- New /discover: search titles, see what's trending and what's coming this week.
+- Tap a title's number in search, Trending or Coming this week to open its page.
+- After you request a show, tap Subscribe to hear about new episodes.
 
 ## [0.30.0] - 2026-12-20
 
@@ -126,15 +92,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Subtitle card and subtitle fix wording**: the Subtitles card promised searches whatever the Admin's fetch switch said, and with no languages loaded it said "only your current picks are shown" above no buttons. It now promises nothing while fetching is off and says to try again when no picks exist. A removed subtitle is no longer called "replaced" before a new one exists, and a file that changed mid-fix reads "I stopped waiting" in place of "was stopped". The Admin's Search on a built-in-only language no longer points to Replace or Sync, the Admin no longer reads "ask the Admin" or "Your report stays open for the Admin", and the Admin's Redownload Repeat for a missing subtitle language no longer offers Mark Failed. README says a file change during a sync keeps the use.
 - **Test all says when nothing was tested, and the Auto-fix page text is current**: with every connection skipped as not set up, Test all showed PASS. It now shows a neutral "Nothing tested". The Auto-fix page text now says an Audio Ticket also blocklists the release, that a Subtitles Ticket for one episode or a movie gets a subtitle fix when Bazarr is set up, and that a Repeat for an Audio file lacking the original language triggers the switch while a missing Subtitles language never does. Three labels now match: "No subtitles" has its magnifying glass on every offer, the Admin's language picker goes back with the "Ticket" button, and the timeout message of a subtitle fix has "No, leave it" like the other timeout messages. README's Audio example shows "Movie:" as the bot prints it.
 
-### For users
-
-- If you report a problem in a group chat and the bot checks back later, you now get that message in your private chat with the bot instead of in the group.
-- If you and the admin comment on a Ticket close together, the notice about each comment now goes to the other person, not back to the one who wrote it. If the bot can't tell who wrote a comment, for example when you both wrote the same words, you both get the notice.
-- When you report a problem with a Specials episode, the tip about how it played now looks at that special, not at an episode with the same number in another season.
-- The Subtitles card no longer says the bot will look for subtitles when the admin has turned that off, and when the list of languages can't be loaded and you have no picks, it says to try again soon.
-- When a wrong subtitle is removed so a new one can be found, the message now says the old one was removed and a new one is being looked for, and if the video's file changes while the bot waits, it says it stopped waiting.
-- The first button of the subtitle offer now reads "No subtitles" with a magnifying glass in every place it appears, and the message that says a subtitle fix timed out now has a "No, leave it" button like the other timeout messages.
-
 ## [0.29.0] - 2026-12-19
 
 ### Added
@@ -150,9 +107,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### For users
 
-- If the admin has replied on your Ticket and is waiting to hear from you, you may get a reminder asking whether it is still a problem.
-- After an update that changes something you can use, you may now get a short What's new message like this one. Send /help to see what the bot can do.
-- /help now has a What's new button that shows the notes from the latest update that had any, in case you joined later or missed them.
+- After an update you may get a short What's new message like this one.
+- /help now has a What's new button with the notes from the latest update that had any.
 
 ## [0.28.0] - 2026-12-18
 

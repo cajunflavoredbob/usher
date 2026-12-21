@@ -5,7 +5,8 @@ import html
 import re
 from pathlib import Path
 
-from bot.release_notes import (CHANGELOG_PATH, LEFT_OUT, TELEGRAM_LIMIT,
+from bot.release_notes import (CHANGELOG_PATH, LEFT_OUT, MAX_USER_NOTES,
+                               TELEGRAM_LIMIT, USER_NOTE_MAX,
                                USER_TEXT_LIMIT, admin_dm, admin_text,
                                latest_user_notes, parse_changelog, parse_version,
                                previous_release, user_text)
@@ -331,11 +332,19 @@ def _users_release(version: str, *bullets: str) -> str:
             f"\n### For users\n\n{notes}\n")
 
 
-def test_user_text_is_the_for_users_bullets_newest_first_with_versions():
+def test_user_text_is_the_for_users_bullets_newest_first_without_versions():
     rels = parse_changelog(_log(_users_release("1.0.0", "Old note."),
                                 _users_release("1.1.0", "New one.", "New two.")))
     out = user_text(rels, None, "1.1.0")
-    assert out == "<b>1.1.0</b>\n• New one.\n• New two.\n\n<b>1.0.0</b>\n• Old note."
+    assert out == "• New one.\n• New two.\n• Old note."
+
+
+def test_user_text_holds_at_most_three_notes_across_releases():
+    rels = parse_changelog(_log(*[_users_release(f"1.{i}.0", f"n{i}a.", f"n{i}b.")
+                                  for i in range(1, 5)]))
+    out = user_text(rels, None, "1.4.0")
+    assert MAX_USER_NOTES == 3
+    assert out == "• n4a.\n• n4b.\n• n3a."
 
 
 def test_one_release_with_notes_has_no_version_label():
@@ -361,21 +370,14 @@ def test_user_text_is_html_escaped():
     assert user_text(rels, None, "1.0.0") == "• Use &lt;b&gt; &amp; more"
 
 
-def test_user_text_drops_the_oldest_releases_first_and_closes_with_the_left_out_line():
-    secs = [_users_release(f"1.{i}.0", "n" * 900) for i in range(1, 7)]
-    out = user_text(parse_changelog(_log(*secs)), None, "1.6.0")
-    assert _utf16(out) <= USER_TEXT_LIMIT
-    assert out.endswith("\n\n" + LEFT_OUT)
-    assert "1.6.0" in out and "1.1.0" not in out
-    _assert_well_formed(out)
-
-
-def test_one_release_too_long_alone_loses_its_last_bullets():
+def test_notes_too_long_together_lose_their_last_bullets_and_say_so():
     rels = parse_changelog(_log(_users_release(
-        "1.0.0", *[f"note {i} " + "w" * 500 for i in range(12)])))
+        "1.0.0", *[f"note {i} " + "w" * 1500 for i in range(3)])))
     out = user_text(rels, None, "1.0.0")
     assert _utf16(out) <= USER_TEXT_LIMIT
-    assert out.startswith("• note 0") and out.endswith(LEFT_OUT)
+    assert out.startswith("• note 0") and "• note 1" in out
+    assert "note 2" not in out and out.endswith("\n\n" + LEFT_OUT)
+    _assert_well_formed(out)
 
 
 def test_the_dm_shows_users_will_get_and_the_exact_user_text():
@@ -421,6 +423,40 @@ def test_every_real_release_and_unreleased_user_text_fits_the_user_limit():
         assert _utf16(out) <= USER_TEXT_LIMIT, rel
 
 
+def _for_users_rule_breaks(changelog: str) -> list[str]:
+    """Each `### For users` section, `## [Unreleased]` included, that holds
+    more than MAX_USER_NOTES bullets or a bullet over USER_NOTE_MAX
+    characters, as one line naming the release."""
+    from tests.test_no_service_names import for_users_bullets
+    by_release: dict[str, list[str]] = {}
+    for rel, bullet in for_users_bullets(changelog):
+        by_release.setdefault(rel, []).append(bullet)
+    breaks = []
+    for rel, bullets in by_release.items():
+        if len(bullets) > MAX_USER_NOTES:
+            breaks.append(f"{rel}: {len(bullets)} bullets, at most {MAX_USER_NOTES}")
+        breaks += [f"{rel}: {len(b)} characters, at most {USER_NOTE_MAX}: {b}"
+                   for b in bullets if len(b) > USER_NOTE_MAX]
+    return breaks
+
+
+def test_every_real_for_users_section_is_at_most_three_short_bullets():
+    text = Path(CHANGELOG_PATH).read_text(encoding="utf-8")
+    assert _for_users_rule_breaks(text) == [], (
+        "A ### For users section holds at most 3 bullets of at most 100 "
+        "characters, big features only: see the top of CHANGELOG.md")
+
+
+def test_the_for_users_rule_catches_too_many_or_too_long_bullets():
+    head = "## [Unreleased]\n\n### For users\n\n"
+    four = head + "".join(f"- Note {i}.\n" for i in range(4))
+    assert _for_users_rule_breaks(four) == ["[Unreleased]: 4 bullets, at most 3"]
+    long = head + "- " + "x" * 101 + "\n"
+    assert len(_for_users_rule_breaks(long)) == 1
+    ok = head + "- " + "x" * 100 + "\n- b\n- c\n"
+    assert _for_users_rule_breaks(ok) == []
+
+
 def test_the_length_check_catches_a_too_long_release_under_unreleased():
     from bot.release_notes import Release
     from tests.test_no_service_names import for_users_bullets
@@ -451,6 +487,11 @@ def test_latest_notes_are_the_newest_release_with_notes_under_its_version():
                                 _users_release("1.1.0", "New one.", "New two.")))
     assert latest_user_notes(rels, "1.1.0") == (
         "<b>🆕 What's new in Usher 1.1.0</b>\n\n• New one.\n• New two.")
+
+
+def test_latest_notes_show_at_most_three_bullets():
+    rels = parse_changelog(_log(_users_release("1.0.0", "A.", "B.", "C.", "D.")))
+    assert latest_user_notes(rels, "1.0.0").endswith("\n\n• A.\n• B.\n• C.")
 
 
 def test_latest_notes_skip_a_newer_release_without_notes():

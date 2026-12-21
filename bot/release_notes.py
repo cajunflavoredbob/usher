@@ -4,8 +4,9 @@ the text Users get.
 Pure: text in, text out. A release is a `## [x.y.z] - date` section; its
 `### Added`, `### Changed` and `### Fixed` bullets give the Admin's headlines
 (the text between a bullet's first `**` pair), and a `### For users`
-subsection gives plain-word bullets for Users. Any other subsection, a bullet
-with no bold headline, and a heading that is not a plain x.y.z version (such
+subsection gives plain-word bullets for Users. Users get at most
+MAX_USER_NOTES of those bullets in all, however many releases they cover.
+Any other subsection, a bullet with no bold headline, and a heading that is not a plain x.y.z version (such
 as Unreleased) are skipped, never fatal.
 
 Versions compare as numbers, so 0.9.0 is before 0.10.0."""
@@ -26,8 +27,8 @@ CHANGELOG_PATH = Path(__file__).resolve().parent.parent / "CHANGELOG.md"
 # Telegram's message limit, in UTF-16 units after entities are parsed. The
 # text is measured as the escaped HTML string, which is never shorter.
 # htmlcap.cap_html is not used: it cuts lines from the end and its tail reads
-# "(+N more lines)"; here the oldest releases go first and the closing line
-# says older notes were left out.
+# "(+N more lines)"; here the Admin's oldest releases go first, the User
+# text's last bullets go first, and the closing line says notes were left out.
 TELEGRAM_LIMIT = 4096
 _HEADLINE_MAX = 300
 LEFT_OUT = "Older notes were left out."
@@ -35,6 +36,12 @@ LEFT_OUT = "Older notes were left out."
 # USERS_LABEL line and possibly LEFT_OUT, so it must leave room for them.
 USER_TEXT_LIMIT = 3800
 USERS_LABEL = "Users will get:"
+# The most `### For users` bullets Users get in one message, across every
+# release it covers, so the message stays short. A section may
+# hold no more, each bullet at most USER_NOTE_MAX characters; the CHANGELOG
+# test in tests/test_release_notes.py holds every section to both.
+MAX_USER_NOTES = 3
+USER_NOTE_MAX = 100
 NO_USER_NOTES = "Nothing for users this time."
 
 _VERSION = re.compile(r"\d+\.\d+\.\d+")
@@ -228,22 +235,16 @@ def admin_text(releases: list[Release], after: Optional[str],
 def user_text(releases: list[Release], after: Optional[str], current: str,
               limit: int = USER_TEXT_LIMIT) -> str:
     """The text Users get (HTML) for the releases after `after` up to and
-    including `current`, newest first: each release's `### For users`
-    bullets, with the version over them when more than one release has some.
-    Empty when no release in the range has any, or when not even one bullet
-    fits `limit`. Never longer than `limit`: the oldest releases go first,
-    with a closing line saying so."""
-    with_notes = [r for r in _picked(releases, after, current) if r.for_users]
-    label = len(with_notes) > 1
-    blocks = []
-    for r in with_notes:
-        lines = [f"• {html.escape(b)}" for b in r.for_users]
-        if label:
-            lines.insert(0, f"<b>{html.escape(r.version)}</b>")
-        blocks.append(lines)
-    if not blocks:
+    including `current`: the `### For users` bullets, newest release first and
+    in file order within a release, at most MAX_USER_NOTES in all, with no
+    version labels. Empty when no release in the range has any, or when not
+    even one bullet fits `limit`. Never longer than `limit`: the last bullets
+    go first, with a closing line saying so."""
+    notes = [b for r in _picked(releases, after, current) for b in r.for_users]
+    lines = [f"• {html.escape(b)}" for b in notes[:MAX_USER_NOTES]]
+    if not lines:
         return ""
-    out = _fit(None, blocks, limit)
+    out = _fit(None, [lines], limit)
     # A bullet too long to fit leaves only the closing line: no notes.
     return "" if out == LEFT_OUT else out
 
