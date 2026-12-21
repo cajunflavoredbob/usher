@@ -75,7 +75,7 @@ async def test_delete_without_search_is_reported_and_user_is_not_told_downloaded
     ctx, run = await _run_blocklist(_DELETED_NO_SEARCH)
     assert run == BlocklistRun(searching=False, blocklisted=True,
                                file_deleted=True)
-    assert "Usher is not following a new download" in _texts(ctx)[0]
+    assert "Usher is not tracking a new download" in _texts(ctx)[0]
 
     ctx = make_ctx(admin_id=ADMIN)
     ctx.bot.send_message = AsyncMock(return_value=make_message(message_id=1))

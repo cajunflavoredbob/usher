@@ -457,7 +457,7 @@ async def _notify_admin_blocklisted(ctx, fix, repeat: Repeat, message: str,
         *_ticket_line(fix),
     ]
     if not run.searching:
-        lines.append("Usher is not following a new download: use Mark Failed "
+        lines.append("Usher is not tracking a new download: use Mark Failed "
                      "or search from the Ticket.")
     if run.blocklisted:
         lines.append("If it was a good release, remove it from the blocklist "
@@ -656,7 +656,7 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
             head = [f"⚠️ {_fix_name(fix)}: the copy of "
                     f"<b>{html.escape(fix.label)}</b> that came back was the "
                     "same one, so it was removed.",
-                    "I can't follow a new download for it. Ask the Admin for "
+                    "I can't track a new download for it. Ask the Admin for "
                     "a new copy."]
             if refunded:
                 head.append("That use was given back, so it doesn't count "
