@@ -93,8 +93,9 @@ async def build_mystats(ctx: ContextTypes.DEFAULT_TYPE, user_id: int
                 titles_failed = True
     except Exception as exc:
         logger.exception("mystats failed")
-        return (f"Couldn't fetch your stats. {user_friendly_message(exc)}",
-                True)
+        admin = user_id == ctx.bot_data.get("admin_id")
+        return ("Couldn't fetch your stats. "
+                + user_friendly_message(exc, admin=admin), True)
 
     lines = ["📊 Your watch stats", ""]
     by_days = {str(w.get("query_days")): w for w in windows}

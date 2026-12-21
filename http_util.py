@@ -323,4 +323,6 @@ def user_friendly_message(exc: BaseException, *, admin: bool = False) -> str:
         return "(connection problem. Try again in a moment.)"
     # Regular users can't read the logs, so keep the advice actionable for
     # them; the full exception is already in the logs for the admin.
+    if admin:
+        return "(unexpected error. Try again in a moment. If it keeps happening, check the logs.)"
     return "(unexpected error. Try again in a moment. If it keeps happening, tell the admin.)"

@@ -27,7 +27,7 @@ from telegram.ext import (
 from http_util import user_friendly_message
 from procutil import restart_pending
 from plex import PlexClient
-from seerr import SeerrClient
+from seerr import SeerrClient, plex_sign_in_rejected
 from store import UserStore
 
 from bot.access_asks import forget_sign_in, offer_markup, remember_sign_in
@@ -39,6 +39,7 @@ from bot.callback_prefixes import (
     ACCOUNT_UNLINK_GO,
     ACCOUNT_UNLINK_KEEP,
     HUB_RETRY,
+    LINK_AGAIN,
     LINK_CONSENT,
     LINK_HELP,
     LINK_PLATFORM,
@@ -53,6 +54,7 @@ from bot.hub import (
     register_hub,
     send_hub,
     set_hub_origin,
+    try_again_button,
 )
 from bot.settings_save import refresh_autofix
 from bot.shared import (
@@ -94,6 +96,8 @@ def _link_conversation() -> ConversationHandler:
             CommandHandler("link", cmd_link),
             # Account Hub buttons: Link, and Try again after a PIN failure.
             CallbackQueryHandler(account_link, pattern=fr"^{ACCOUNT_LINK}$"),
+            # Try again after a typed /link's failed sign-in
+            CallbackQueryHandler(link_again, pattern=fr"^{LINK_AGAIN}$"),
             CallbackQueryHandler(
                 hub_retry_linkplat,
                 pattern=fr"^{HUB_RETRY}:linkplat:(desktop|mobile)$"),
@@ -161,6 +165,22 @@ async def account_link(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if await require_seerr(update, ctx, reply_markup=end_markup("account")) is None:
         return ConversationHandler.END
     set_hub_origin(ctx, "account")
+    text, markup = _consent_prompt()
+    sent = await edit_or_send(q, text, reply_markup=markup)
+    record_btn(ctx.application, update.effective_user.id, sent)
+    return AWAIT_LINK_CONSENT
+
+
+async def link_again(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
+    """Try again on a typed /link's failed sign-in: the consent step again,
+    edited into the tapped message, with no Hub origin."""
+    q = update.callback_query
+    await q.answer()
+    if await _refuse_non_private(update):
+        return ConversationHandler.END
+    set_hub_origin(ctx, None)
+    if await require_seerr(update, ctx) is None:
+        return ConversationHandler.END
     text, markup = _consent_prompt()
     sent = await edit_or_send(q, text, reply_markup=markup)
     record_btn(ctx.application, update.effective_user.id, sent)
@@ -315,6 +335,18 @@ async def _add_to_autofix_list(ctx: ContextTypes.DEFAULT_TYPE,
         refresh_autofix(ctx.bot_data)
 
 
+def _is_admin(ctx: ContextTypes.DEFAULT_TYPE, tg_id: int) -> bool:
+    admin_id = ctx.bot_data.get("admin_id")
+    return bool(admin_id) and tg_id == admin_id
+
+
+def _try_again_markup(hub: Optional[str], retry: str) -> InlineKeyboardMarkup:
+    """Try again (plus the Hub's back button when started from a Hub)."""
+    if hub is not None:
+        return end_markup(hub, retry)
+    return InlineKeyboardMarkup([[try_again_button(retry)]])
+
+
 async def _finalize_link(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                          auth_token: str, *, hub: Optional[str] = None) -> None:
     """Shared post-auth path: Seerr login + persist link + success/failure reply."""
@@ -328,19 +360,36 @@ async def _finalize_link(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         seerr_id, display = await seerr.login_with_plex(auth_token)
     except Exception as exc:
         logger.exception("seerr login_with_plex failed")
-        # Keep the fresh sign-in in memory so "Ask for access" can read the
-        # person's Plex username and email if they tap and confirm.
-        remember_sign_in(ctx, auth_token, hub)
-        sent = await ctx.bot.send_message(
-            chat_id=chat_id,
-            text=(
-                "✓ Plex authorized you, but this server didn't accept the sign-in.\n"
-                f"{user_friendly_message(exc)}\n\n"
-                "Your Plex account probably isn't shared on this server yet. "
-                "Ask the admin to invite you."
-            ),
-            reply_markup=offer_markup(hub, ACCOUNT_LINK if hub else None),
-        )
+        is_admin = _is_admin(ctx, tg_id)
+        retry = ACCOUNT_LINK if hub else LINK_AGAIN
+        if not plex_sign_in_rejected(exc):
+            # An outage, not a refusal: nothing about sharing, no ask.
+            forget_sign_in(ctx)
+            if is_admin:
+                text = ("✓ Plex authorized you, but the request system didn't "
+                        f"answer the sign-in. {user_friendly_message(exc, admin=True)}")
+            else:
+                text = ("✓ Plex authorized you, but the request service isn't "
+                        "responding right now. Try again in a minute.")
+            markup = _try_again_markup(hub, retry)
+        elif is_admin:
+            # The Admin never asks themself for access.
+            forget_sign_in(ctx)
+            text = ("✓ Plex authorized you, but the request system didn't "
+                    "accept the sign-in. Check its connection in Usher, or "
+                    "sign in with the Plex account that owns this server.")
+            markup = _try_again_markup(hub, retry)
+        else:
+            # Keep the fresh sign-in in memory so "Ask for access" can read
+            # the person's Plex username and email if they tap and confirm.
+            remember_sign_in(ctx, auth_token, hub)
+            text = ("✓ Plex authorized you, but this server didn't accept "
+                    "the sign-in.\n\n"
+                    "Your Plex account probably isn't shared on this server "
+                    "yet. Ask the admin to invite you.")
+            markup = offer_markup(hub, ACCOUNT_LINK if hub else None)
+        sent = await ctx.bot.send_message(chat_id=chat_id, text=text,
+                                          reply_markup=markup)
         record_btn(ctx.application, tg_id, sent)
         return
 
@@ -430,7 +479,8 @@ async def _start_plex_auth(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         if flow_step_is_stale(ctx):
             return ConversationHandler.END  # the user has moved on
         await end_flow(update, ctx,
-                       f"Couldn't start Plex auth. {user_friendly_message(exc)}",
+                       "Couldn't start Plex auth. " + user_friendly_message(
+                           exc, admin=_is_admin(ctx, update.effective_user.id)),
                        hub, retry)
         return ConversationHandler.END
 
@@ -516,7 +566,8 @@ async def cmd_link_didnt_work(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
         logger.exception("plex request_pin failed (fallback)")
         if flow_step_is_stale(ctx):
             return  # the user has moved on
-        text = f"Couldn't get a fresh code. {user_friendly_message(exc)}"
+        text = "Couldn't get a fresh code. " + user_friendly_message(
+            exc, admin=_is_admin(ctx, update.effective_user.id))
         if hub is not None:
             # This message offers Try again too; let that tap through.
             ctx.user_data[LINK_RETRY_KEY] = hub

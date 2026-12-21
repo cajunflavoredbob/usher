@@ -39,6 +39,8 @@ TK_REPORTER_CLOSE: Final = "tkrc"     # tkrc:<ticket_id>[:yes|no] the Reporter's
 LINK_CONSENT: Final = "link_consent"  # link_consent:yes / link_consent:no
 LINK_PLATFORM: Final = "tklplat"      # tklplat:desktop / tklplat:mobile
 LINK_HELP: Final = "tklhelp"          # fixed-shape "Didn't work?" callback
+LINK_AGAIN: Final = "lnkag"           # "Try again" on a typed /link's failed sign-in
+                                      # (conversation entry point, back to consent)
 RELINK: Final = "relink"              # fixed-shape "Sign in to Plex again"
                                       # (revoked-Plex-token recovery)
 

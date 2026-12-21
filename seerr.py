@@ -49,6 +49,15 @@ class PlexTokenInvalidError(PermanentAPIError):
                          status_code=500, service=_SERVICE)
 
 
+def plex_sign_in_rejected(exc: BaseException) -> bool:
+    """True when Seerr answered POST /auth/plex and refused the Plex account
+    (401 or 403, "Access denied." for an account it does not know). A
+    connection failure, timeout, 5xx or unreadable reply is an outage, not a
+    rejection."""
+    return (isinstance(exc, PermanentAPIError)
+            and getattr(exc, "status_code", None) in (401, 403))
+
+
 class DuplicateRequestError(PermanentAPIError):
     """Seerr 409: an active request for this media already exists."""
     def __init__(self, detail: str):

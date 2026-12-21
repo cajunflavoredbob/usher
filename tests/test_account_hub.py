@@ -65,6 +65,7 @@ from telegram.constants import ChatType
 from telegram.ext import ConversationHandler
 
 from bot import link_flow
+from http_util import PermanentAPIError
 from bot.callback_prefixes import (ACCOUNT_LINK, ACCOUNT_UNLINK,
                                    ACCOUNT_UNLINK_GO, ACCOUNT_UNLINK_KEEP,
                                    LINK_CONSENT, LINK_PLATFORM, RELINK)
@@ -399,7 +400,8 @@ async def test_hub_link_weak_pin_timeout_offers_try_again_and_back(monkeypatch):
 
 async def test_hub_link_seerr_rejection_offers_try_again_and_back():
     ctx = make_ctx()
-    ctx.bot_data["seerr"].login_with_plex = AsyncMock(side_effect=RuntimeError("no"))
+    ctx.bot_data["seerr"].login_with_plex = AsyncMock(
+        side_effect=PermanentAPIError("Access denied.", status_code=403, service="Seerr"))
     upd = make_update(callback_data=LINK_HELP)
     await link_flow._finalize_link(upd, ctx, "tok", hub="account")
     kwargs = ctx.bot.send_message.call_args.kwargs
@@ -410,7 +412,8 @@ async def test_hub_link_seerr_rejection_offers_try_again_and_back():
 
 async def test_typed_link_seerr_rejection_offers_only_ask_for_access():
     ctx = make_ctx()
-    ctx.bot_data["seerr"].login_with_plex = AsyncMock(side_effect=RuntimeError("no"))
+    ctx.bot_data["seerr"].login_with_plex = AsyncMock(
+        side_effect=PermanentAPIError("Access denied.", status_code=403, service="Seerr"))
     upd = make_update(callback_data=LINK_HELP)
     await link_flow._finalize_link(upd, ctx, "tok")
     kwargs = ctx.bot.send_message.call_args.kwargs

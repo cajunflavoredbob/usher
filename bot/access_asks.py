@@ -38,6 +38,8 @@ logger = logging.getLogger("usher")
 _STATE_KEY = "access_ask"
 
 ENDED_TOAST = "That sign-in has ended. Link again to ask for access."
+ADMIN_TOAST = ("You're the Admin, so there is no one to ask. Check the request "
+               "system's connection, or sign in with the server owner's Plex account.")
 REFUSALS = {
     "open": "✅ Your ask is already waiting for the Admin.",
     "ignored": ("The Admin can't take another ask from you right now. "
@@ -89,6 +91,17 @@ async def _refuse_group(update: Update) -> bool:
     return True
 
 
+async def _refuse_admin(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
+    """The Admin never asks themself for access, even from an old button:
+    answer with a toast, send no DM and write no row."""
+    admin_id = ctx.bot_data.get("admin_id")
+    if not admin_id or update.effective_user.id != admin_id:
+        return False
+    forget_sign_in(ctx)
+    await update.callback_query.answer(ADMIN_TOAST, show_alert=True)
+    return True
+
+
 def _preview_markup() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[
         InlineKeyboardButton("📤 Send", callback_data=ACCESS_SEND),
@@ -106,7 +119,7 @@ async def access_ask_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
     """"Ask for access" tap: show what the Admin will see. Nothing is stored
     yet."""
     q = update.callback_query
-    if await _refuse_group(update):
+    if await _refuse_group(update) or await _refuse_admin(update, ctx):
         return
     st = _state(ctx)
     if st is None:
@@ -120,7 +133,7 @@ async def access_ask_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
 
 async def access_ask_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
-    if await _refuse_group(update):
+    if await _refuse_group(update) or await _refuse_admin(update, ctx):
         return
     st = _state(ctx)
     await q.answer()
@@ -189,7 +202,7 @@ async def access_ask_send(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     """Send tap: read the person's Plex account, store one open ask and DM
     the Admin."""
     q = update.callback_query
-    if await _refuse_group(update):
+    if await _refuse_group(update) or await _refuse_admin(update, ctx):
         return
     st = _state(ctx)
     if st is None:
