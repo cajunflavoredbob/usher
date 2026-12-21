@@ -462,7 +462,7 @@ async def check_stuck(ctx, now: Optional[datetime] = None) -> None:
     # could not be read stay.
     # A row whose cleared DM never went out but that is flagged again starts
     # over as a new one.
-    # One the Admin removed from the DM stays until it leaves the queue.
+    # One the Admin removed from the DM stays while it is still flagged, and goes once it is not.
     for key in [k for k, r in by_key.items() if r.cleared and k in flagged
                 and k not in _admin_removed(ctx.bot_data)]:
         await store.delete_stuck_download(*key)
