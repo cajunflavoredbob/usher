@@ -75,7 +75,7 @@ async def test_overlapping_submits_cannot_exceed_the_daily_limit(fresh_store):
     assert run.await_count == 1
     assert await fresh_store.count_autofix_24h(USER) == 1
     texts = _text(u1) + _text(u2)
-    assert texts.count("Auto-fix skipped: you've used your 1 auto-fixes today.") == 1
+    assert texts.count("Auto-fix skipped: you've used your 1 auto-fix today.") == 1
 
 
 async def test_a_fix_that_fails_gives_the_use_back(fresh_store):

@@ -131,6 +131,11 @@ logger = logging.getLogger("usher")
 # New Ticket conversation
 
 
+def _fixes_today(n: int) -> str:
+    """'1 auto-fix today' or '3 auto-fixes today': the daily limit, in words."""
+    return f"{n} auto-fix today" if n == 1 else f"{n} auto-fixes today"
+
+
 def _tickets_origin(ctx) -> Optional[str]:
     """The Tickets Hub when this report was started from it, else None.
     Another Hub's mark (left by a flow such as the relink) never counts."""
@@ -922,7 +927,7 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
         used = await store.count_autofix_24h(tg_id)
         if used >= daily_limit:
             await update.effective_message.reply_text(
-                f"(You've used your {daily_limit} auto-fixes today; "
+                f"(You've used your {_fixes_today(daily_limit)}; "
                 f"submitting the Ticket without auto-fix.)"
             )
             return await _submit_ticket(update, ctx, autofix=False)
@@ -1485,8 +1490,8 @@ async def _run_subtitle_fix(ctx, update: Update, created: CreatedIssue,
                 f"{_SUB_NOTE_FAILED}: {msg}")
         if event_id is None:
             return _SubtitleFixRun(
-                [f"⚠️ Subtitle fix skipped: you've used your {quota} "
-                 "auto-fixes today."],
+                [f"⚠️ Subtitle fix skipped: you've used your "
+                 f"{_fixes_today(quota)}."],
                 _SUB_NOTE_SKIPPED + "the reporter's daily Auto-fix limit was "
                                     "reached.")
         run = await run_fix(
@@ -1628,7 +1633,7 @@ async def _submit_ticket_inner(
                 autofix = False
                 lines.append(
                     f"⚠️ Auto-fix skipped: you've used your "
-                    f"{quota} auto-fixes today."
+                    f"{_fixes_today(quota)}."
                 )
                 fix_note = (_FIX_NOTE_SKIPPED
                             + "the reporter's daily Auto-fix limit was reached.")
@@ -1683,7 +1688,7 @@ async def _submit_ticket_inner(
                 if limit_hit:
                     lines.append(
                         f"⚠️ Auto-fix skipped: you've used your "
-                        f"{quota} auto-fixes today."
+                        f"{_fixes_today(quota)}."
                     )
                     fix_note = (_FIX_NOTE_SKIPPED
                                 + "the reporter's daily Auto-fix limit was reached.")

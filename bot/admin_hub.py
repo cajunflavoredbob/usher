@@ -25,11 +25,13 @@ ADMIN_HUB = "admin"
 
 def admin_button_sentence(bot_data) -> str:
     """One sentence naming what the Admin Hub's buttons do, for the hub's own
-    text and the /help guide. Downloads shows only with the downloader."""
+    text and the /help guide. Downloads shows only with the downloader and
+    Now playing only with the watch stats connection."""
     downloads = (" Downloads shows and controls the download queue."
                  if bot_data.get("sabnzbd") else "")
-    return ("Invite someone to Plex, see and remove Shares, check Status "
-            "(with Now playing), send a Broadcast to every Linked user, set "
+    playing = " (with Now playing)" if bot_data.get("tautulli") else ""
+    return ("Invite someone to Plex, see and remove Shares, check Status"
+            f"{playing}, send a Broadcast to every Linked user, set "
             f"the Digests and change Settings.{downloads}")
 
 

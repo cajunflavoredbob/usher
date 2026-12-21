@@ -136,7 +136,7 @@ async def test_digest_with_every_slot_off_is_not_named():
 
 
 async def test_admin_dm_has_status_block_and_admin_paragraph():
-    ctx = _ctx(autofix=False)
+    ctx = _ctx(autofix=False, stats=True)
     text = await _help(ctx, ADMIN_ID, status="STATUSBLOCK")
     assert text.startswith("<b>Connection status:</b>\nSTATUSBLOCK")
     for word in ("Invite", "Shares", "Status", "Now playing", "Broadcast",
@@ -151,6 +151,10 @@ async def test_admin_dm_has_status_block_and_admin_paragraph():
     assert "check how your report is going" not in text
     # The Admin is not told to link first.
     assert "Link your Plex account first" not in text
+
+
+async def test_admin_now_playing_named_only_with_watch_stats():
+    assert "Now playing" not in await _help(_ctx(), ADMIN_ID, status="x")
 
 
 async def test_admin_downloads_named_only_with_the_downloader():

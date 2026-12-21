@@ -23,7 +23,7 @@ from tests._handler_harness import make_ctx, make_link, make_update
 USER_ID = 42
 ADMIN_ID = 999
 PUBLIC_URL = "https://seerr.example.com"
-DM_TEXT = "📥 New request, approve it in Seerr\nSome Movie (2026)\n<b>Requested by:</b> user1plex"
+DM_TEXT = "📥 New request, waiting for approval\nSome Movie (2026)\n<b>Requested by:</b> user1plex"
 
 
 # --- DM buttons from the webhook ---------------------------------------------

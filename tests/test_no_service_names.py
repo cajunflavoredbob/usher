@@ -96,8 +96,6 @@ ADMIN_ONLY = {
     ("bot/request_admin.py", "Seerr isn't set up."): "Admin request DM buttons",
     ("bot/request_admin.py", "\n\nℹ️ This request no longer exists in Seerr"):
         "Admin request DM",
-    ("bot/webhook_handlers.py", "📥 New request, approve it in Seerr"):
-        "admin_line of MEDIA_PENDING",
     ("bot/webhook_handlers.py", "⚠️ Request FAILED: check Radarr/Sonarr"):
         "admin_line of MEDIA_FAILED",
     # The not-configured hint's Admin branch (Users get a different line).

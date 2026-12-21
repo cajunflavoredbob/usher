@@ -908,7 +908,7 @@ async def test_a_reporter_at_the_daily_limit_gets_no_subtitle_offer_and_the_admi
     await fresh_store.log_autofix(USER, "movie", 1)
     state, update, _ = await _describe(ctx)
     assert state != PICK_SUBTITLE_FIX
-    assert "used your 1 auto-fixes today" in \
+    assert "used your 1 auto-fix today" in \
         update.effective_message.reply_calls[0]["text"]
     admin_ctx = await _wire(fresh_store, limit=1, admin=True)
     await fresh_store.log_autofix(ADMIN, "movie", 1)
@@ -1167,7 +1167,7 @@ async def test_the_fix_at_the_daily_limit_is_refused_like_an_auto_fix_and_starts
     ctx = await _wire(fresh_store, limit=1)
     await fresh_store.log_autofix(USER, "movie", 1)
     update = await _run_fix(ctx)
-    assert "Auto-fix skipped: you've used your 1 auto-fixes today" in _text(update)
+    assert "Auto-fix skipped: you've used your 1 auto-fix today" in _text(update)
     assert ctx.bot_data["bazarr"].movie_searches == []
     assert await fresh_store.list_pending_subtitle_searches() == []
     ctx.bot_data["seerr"].create_issue.assert_awaited_once()
@@ -1184,7 +1184,7 @@ async def test_a_use_taken_by_an_overlapping_fix_after_the_count_still_refuses_t
            if not n.startswith("__")})
     ctx.bot_data["store"].count_autofix_24h = AsyncMock(return_value=0)
     update = await _run_fix(ctx)
-    assert "Subtitle fix skipped: you've used your 1 auto-fixes today" in _text(update)
+    assert "Subtitle fix skipped: you've used your 1 auto-fix today" in _text(update)
     assert ctx.bot_data["bazarr"].movie_searches == []
     assert await fresh_store.count_autofix_24h(USER) == 1
 
@@ -1966,7 +1966,7 @@ async def test_a_replace_and_a_sync_at_the_daily_limit_write_nothing_to_the_subt
         _with_en(ctx.bot_data["bazarr"])
         await fresh_store.log_autofix(USER, "movie", 1)
         update = await _run_fix(ctx, choice=choice)
-        assert "Auto-fix skipped: you've used your 1 auto-fixes today" \
+        assert "Auto-fix skipped: you've used your 1 auto-fix today" \
             in _text(update)
         assert ctx.bot_data["bazarr"].calls == []
         ctx.bot_data["seerr"].create_issue.assert_awaited_once()

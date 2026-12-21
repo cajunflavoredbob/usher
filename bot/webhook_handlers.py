@@ -522,7 +522,7 @@ async def handle_seerr_reported(app: Application, payload: dict) -> None:
 # later and deserve a DM. MEDIA_PENDING is the admin's action item.
 _MEDIA_EVENTS = {
     #                (requester_line,                              admin_line)
-    "MEDIA_PENDING": (None, "📥 New request, approve it in Seerr"),
+    "MEDIA_PENDING": (None, "📥 New request, waiting for approval"),
     "MEDIA_APPROVED": ("✅ Your request was approved. It's being grabbed.", None),
     "MEDIA_AUTO_APPROVED": (None, "📥 New request (auto-approved)"),
     "MEDIA_DECLINED": ("🚫 Your request was declined.", None),

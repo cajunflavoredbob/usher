@@ -16,6 +16,7 @@ import logging
 
 from bot.admin_hub import admin_button_sentence
 from bot.digest import is_linked
+from bot.shared import follow_pings_off, subscription_dms_off
 from bot.notifications import (auto_subscribe_live, coming_soon_live,
                                digest_live, subscriptions_live)
 
@@ -27,9 +28,25 @@ _REQUESTS = (
 _DISCOVER = (
     "🔎 <b>Discover</b> (/discover)\n"
     "Search for a movie or show, browse Trending and see what is Coming "
-    "this week.{stats} Tap a title to open its page. Tap Subscribe on a "
-    "title to hear about it. For a movie, once when it arrives. For a show, "
-    "when it arrives and about each new episode after.")
+    "this week.{stats} Tap a title to open its page.{subscribe}")
+
+def _subscribe_text(bot_data) -> str:
+    """What Subscribe does on this server, from the Admin's two notices read
+    now: the arrival DM and the new-episode pings. Empty when both are off."""
+    arrives = not subscription_dms_off(bot_data)
+    episodes = not follow_pings_off(bot_data)
+    if arrives and episodes:
+        what = ("For a movie, once when it arrives. For a show, when it "
+                "arrives and about each new episode after.")
+    elif arrives:
+        what = "Once when it arrives."
+    elif episodes:
+        what = "For a show, about each new episode."
+    else:
+        return ""
+    return f" Tap Subscribe on a title to hear about it. {what}"
+
+
 _TICKETS = (
     "🎫 <b>Tickets</b> (/tickets)\n"
     "Report a problem with a movie or show and check how your report is "
@@ -47,6 +64,19 @@ _COMING_SOON_LINE = ("Coming soon lists the titles others have asked for "
                      "that are not here yet.")
 _UNLINKED = ("Link your Plex account first: open /account and tap Link. "
              "Then your requests and tickets are made as you.")
+
+
+_UNLINKED_BROKEN = ("Your Plex link can't be used anymore. Open /account, tap "
+                    "Unlink, then tap Link to sign in again.")
+
+
+async def _link_undecryptable(ctx, user_id: int) -> bool:
+    """True when a Link is stored but its token can't be decrypted."""
+    try:
+        link = await ctx.bot_data["store"].get(user_id)
+    except Exception:
+        return False
+    return link is not None and bool(link.plex_token_decrypt_failed)
 
 
 def can_autofix(bot_data, user_id: int) -> bool:
@@ -128,14 +158,15 @@ async def build_help(ctx, user_id: int, *, in_group: bool = False,
         elif status is not None:
             blocks.append("<b>Connection status:</b>\n" + status)
     elif not linked:
-        blocks.append(_UNLINKED)
+        blocks.append(_UNLINKED_BROKEN if await _link_undecryptable(ctx, user_id)
+                      else _UNLINKED)
     stats = (" My stats, on the Trending list, shows what you have watched."
              if bot_data.get("tautulli") is not None else "")
     autofix = ""
     if can_autofix(bot_data, user_id):
         autofix = _AUTOFIX_LINE + _ASK_ADMIN_LINE
     blocks.append(_REQUESTS)
-    blocks.append(_DISCOVER.format(stats=stats))
+    blocks.append(_DISCOVER.format(stats=stats, subscribe=_subscribe_text(bot_data)))
     blocks.append(_ADMIN_TICKETS if is_admin
                   else _TICKETS.format(autofix=autofix))
     blocks.append(_account_paragraph(bot_data, linked))

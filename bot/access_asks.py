@@ -111,8 +111,9 @@ def _preview_markup() -> InlineKeyboardMarkup:
 
 
 _PREVIEW = ("🙋 <b>Ask the Admin for access</b>\n\n"
-            "The Admin will see your Telegram name, and the username and "
-            "email of the Plex account you just signed in with. They can "
+            "The Admin will see your Telegram name and @username (if you have "
+            "one), and the username and email of the Plex account you just "
+            "signed in with. They can "
             "then invite you, or ignore the ask. Send it?")
 
 
