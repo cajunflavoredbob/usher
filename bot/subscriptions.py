@@ -25,6 +25,7 @@ from store import UserStore
 
 from bot.callback_prefixes import (DISCOVER_SUBS, FOLLOW_REMOVE, HUB_OPEN,
                                    SUBSCRIPTION_DEL)
+from bot.digest import is_linked
 from bot.discover_hub import DISCOVER_HUB
 from bot.follows import notice_markup, subscribe_show, swap_button
 from bot.hub import back_button, end_markup, message_hub
@@ -171,11 +172,20 @@ async def _merged_list(store: UserStore, user_id: int) -> list[tuple]:
     return entries
 
 
-async def _hub_rows(ctx, user_id: int,
-                    hub: str) -> list[list[InlineKeyboardButton]]:
+async def _hub_rows(ctx, user_id: int, hub: str,
+                    linked: bool = True) -> list[list[InlineKeyboardButton]]:
     """The rows under the list: the Automatic subscriptions switch when the
     server can run it, then the button that opens Discover (the back button
-    itself when the page came from Discover) and the back button to `hub`."""
+    itself when the page came from Discover) and the back button to `hub`.
+    An unlinked person (only the Admin can hold a list) gets no switch, and a
+    Discover buttons only for the Admin, the one place that works for them."""
+    if not linked:
+        if user_id != ctx.bot_data.get("admin_id"):
+            return []
+        if hub != DISCOVER_HUB:
+            return [[InlineKeyboardButton(
+                "🔎 Discover", callback_data=f"{HUB_OPEN}:{DISCOVER_HUB}")]]
+        return [[back_button(hub)]]
     switch = await auto_switch_buttons(ctx, user_id)
     last = [back_button(hub)]
     if hub != DISCOVER_HUB:
@@ -192,6 +202,13 @@ async def _render_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     run it, the button that opens Discover and the back button to `hub`."""
     store: UserStore = ctx.bot_data["store"]
     entries = await _merged_list(store, user_id)
+    linked = await is_linked(ctx, user_id)
+    if not entries and not linked:
+        sent = await reply_method(
+            "Link your Plex account first.",
+            reply_markup=InlineKeyboardMarkup([[back_button("account")]]))
+        record_btn(ctx.application, user_id, sent)
+        return
     if not entries:
         text = ("You have no Subscriptions. Open a title's page from "
                 "Discover and tap Subscribe to get a DM when it becomes "
@@ -199,7 +216,7 @@ async def _render_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         if subscription_dms_off(ctx.bot_data):
             text = f"You have no Subscriptions. {SUBSCRIPTION_DMS_OFF}"
         sent = await reply_method(text, reply_markup=InlineKeyboardMarkup(
-            await _hub_rows(ctx, user_id, hub)))
+            await _hub_rows(ctx, user_id, hub, linked)))
         record_btn(ctx.application, user_id, sent)
         return
     total = len(entries)
@@ -219,7 +236,7 @@ async def _render_subscriptions(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             row = []
     if row:
         rows.append(row)
-    rows += await _hub_rows(ctx, user_id, hub)
+    rows += await _hub_rows(ctx, user_id, hub, linked)
     lines.append("")
     if total > len(entries):
         lines.append(f"Showing the first {len(entries)}. Remove some "

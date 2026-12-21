@@ -68,7 +68,10 @@ def _join_names(parts: list[str]) -> str:
     return ", ".join(parts[:-1]) + ", and " + parts[-1]
 
 
-def _account_paragraph(bot_data) -> str:
+def _account_paragraph(bot_data, linked: bool = True) -> str:
+    if not linked:
+        # Notifications refuses an unlinked person: leave it out.
+        return "👤 <b>Account</b> (/account)\nYour Plex link."
     parts = []
     if subscriptions_live(bot_data):
         parts.append("Subscriptions")
@@ -112,21 +115,20 @@ async def build_help(ctx, user_id: int, *, in_group: bool = False,
     bot_data = ctx.bot_data
     is_admin = user_id == bot_data.get("admin_id")
     blocks = []
+    try:
+        linked = await is_linked(ctx, user_id)
+    except Exception:
+        logger.warning("Help could not read the Link for user %s; "
+                       "skipping the link first line", user_id,
+                       exc_info=True)
+        linked = True
     if is_admin:
         if in_group:
             blocks.append("DM me /status for the connection status.")
         elif status is not None:
             blocks.append("<b>Connection status:</b>\n" + status)
-    else:
-        try:
-            linked = await is_linked(ctx, user_id)
-        except Exception:
-            logger.warning("Help could not read the Link for user %s; "
-                           "skipping the link first line", user_id,
-                           exc_info=True)
-            linked = True
-        if not linked:
-            blocks.append(_UNLINKED)
+    elif not linked:
+        blocks.append(_UNLINKED)
     stats = (" My stats, on the Trending list, shows what you have watched."
              if bot_data.get("tautulli") is not None else "")
     autofix = ""
@@ -136,7 +138,7 @@ async def build_help(ctx, user_id: int, *, in_group: bool = False,
     blocks.append(_DISCOVER.format(stats=stats))
     blocks.append(_ADMIN_TICKETS if is_admin
                   else _TICKETS.format(autofix=autofix))
-    blocks.append(_account_paragraph(bot_data))
+    blocks.append(_account_paragraph(bot_data, linked))
     if is_admin:
         blocks.append(_admin_paragraph(bot_data))
     return "\n\n".join(blocks)
