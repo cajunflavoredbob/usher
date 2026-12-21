@@ -39,8 +39,7 @@ from bot.progress_card import (PLEX_WAIT_LINE, maybe_bump_priority,
 from bot.stuck_downloads import card_state
 from bot.title_languages import default_language
 from bot.shared import (ISSUE_TYPE_SUBTITLES, end_action, media_action_key,
-                        send_result_by_dm, try_begin_action,
-                        GROUP_DM_FALLBACK_NOTE)
+                        send_result_by_dm, try_begin_action)
 from bot.ticket_reporter import (OTHER, OWN, TicketReporter, completion_words,
                                  read_ticket_reporter)
 from bot.tickets import (enqueue_fix_completion, resolve_fix_context,
@@ -611,23 +610,26 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
     the fixer: close it, or add a note for the Reporter. `reporter` is None
     unless the Admin started the Fix from the Fix menu (`_is_admin_fix`)."""
     words = completion_words(reporter)
-    if repeat is not None:
+
+    def build_head(by_dm: bool) -> list[str]:
+        if repeat is None:
+            return [f"🎉 {_fix_name(fix)} complete: <b>{html.escape(fix.label)}</b> downloaded{extra}."]
         head = [f"🔁 {_fix_name(fix)} complete: <b>{html.escape(fix.label)}</b> "
                 f"downloaded{extra}.", _repeat_sentence(repeat)]
         if refunded:
             head.append("That use was given back, so it doesn't count "
                         "against your daily limit.")
         if retrying:
-            head.append("I'm trying a different release now and will DM you "
-                        "when it lands.")
-    else:
-        head = [f"🎉 {_fix_name(fix)} complete: <b>{html.escape(fix.label)}</b> downloaded{extra}."]
-    lines = [
-        *head,
+            head.append("I'm trying a different release now and will "
+                        f"{'DM you' if by_dm else 'tell you'} when it lands.")
+        return head
+
+    tail = [
         *_ticket_line(fix),
         "",
         words.question,
     ]
+    extra_lines: list[str] = []
     row = [InlineKeyboardButton(words.no_label,
                                 callback_data=f"{RESOLVE}:{fix.ticket_id}:no")]
     if not retrying:
@@ -643,21 +645,16 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
         is_admin = fix.user_id == ctx.bot_data.get("admin_id")
         if not (is_admin and _is_subtitles_language_only(fix, repeat)):
             if is_admin:
-                lines.append("")
-                lines.append("⚠️ 🚫 Mark Failed deletes the current file from "
-                             "disk before searching for a replacement.")
+                extra_lines.append("")
+                extra_lines.append("⚠️ 🚫 Mark Failed deletes the current file from "
+                                   "disk before searching for a replacement.")
             keyboard.append([mark_failed_button(fix.ticket_id) if is_admin
                              else ask_admin_button(fix.ticket_id)])
     try:
-        group_text = None
-        if retrying:
-            # The group copy must not promise a DM.
-            group_text = "\n".join(lines).replace(
-                "will DM you when it lands", "will post here when it lands"
-            ) + GROUP_DM_FALLBACK_NOTE
         await send_result_by_dm(
             ctx, chat_id=fix.chat_id, user_id=fix.user_id,
-            text="\n".join(lines), group_text=group_text,
+            text="\n".join([*build_head(True), *tail, *extra_lines]),
+            group_text="\n".join([*build_head(False), *tail, *extra_lines]),
             reply_markup=InlineKeyboardMarkup(keyboard))
     except Exception as exc:
         logger.exception("notify_complete send_message failed for fix %d", fix.id, exc_info=exc)

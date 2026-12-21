@@ -5,6 +5,7 @@ module can pull from it without circular imports.
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import functools
 import html
@@ -12,7 +13,7 @@ import logging
 import re
 import time
 from contextvars import ContextVar
-from datetime import datetime, timezone, tzinfo
+from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Callable, Final, Optional
 
 import telegram
@@ -634,53 +635,88 @@ def record_card_owner(app, owner_id, message) -> None:
     owners[(chat_id, msg_id)] = (owner_id, now)
 
 
-GROUP_DM_FALLBACK_NOTE: Final = (
-    "\n\nI couldn't DM you, so I'm posting this here. Open a chat with me "
-    "to get these by DM.")
+GROUP_DM_FALLBACK_NOTE: Final = "\n\nI couldn't DM you, so I'm posting this here."
+# Added when Telegram refused the DM, where opening a chat fixes it.
+GROUP_DM_REFUSED_NOTE: Final = (
+    GROUP_DM_FALLBACK_NOTE + " Open a chat with me to get these by DM.")
 _DM_TRIES: Final = 3
+_DM_RETRY_PAUSE_S: Final = 2.0
+RETRY_WAIT_MAX: Final = 30   # the longest a send sleeps for a flood wait, seconds
+_FLOOD_TRIES: Final = 3
+
+
+def flood_wait_seconds(exc) -> float:
+    """How long to sleep for a RetryAfter, capped at RETRY_WAIT_MAX."""
+    wait = getattr(exc, "retry_after", 1)
+    if isinstance(wait, timedelta):
+        wait = wait.total_seconds()
+    return min(max(float(wait), 0.0), RETRY_WAIT_MAX)
+
+
+async def _send_waiting(ctx, **kwargs):
+    """send_message that waits out a flood wait (Telegram sent nothing) and
+    sends again, up to _FLOOD_TRIES times; any other error is raised."""
+    for attempt in range(_FLOOD_TRIES):
+        try:
+            return await ctx.bot.send_message(**kwargs)
+        except telegram.error.RetryAfter as exc:
+            if attempt == _FLOOD_TRIES - 1:
+                raise
+            logger.warning("send to %s flood wait: %s", kwargs.get("chat_id"),
+                           exc)
+            await asyncio.sleep(flood_wait_seconds(exc))
 
 
 async def send_result_by_dm(ctx, *, chat_id: int, user_id: int, text: str,
-                            reply_markup=None, group_text: Optional[str] = None,
-                            parse_mode: Optional[str] = "HTML"):
+                            reply_markup=None, group_text: Optional[str] = None):
     """Send a Fix result to `user_id` by DM when it belongs to a group chat
     (negative `chat_id`); a result for a private chat goes there as it is.
-    Falls back to the group only when Telegram refuses the DM (the User never
-    opened a private chat with the bot, or blocked it) or the DM failed
-    _DM_TRIES times on the network. The group copy says it is not a DM
-    (`group_text`, else `text` plus GROUP_DM_FALLBACK_NOTE) and its owner is
-    recorded for the button gate. Returns the sent message; raises when the
-    last send fails."""
+    A flood wait is waited out and the send repeated, the group post
+    included. The group gets the result only when the DM did not go out:
+    Telegram refused it (the User never opened a private chat with the bot,
+    or blocked it), or the request failed to get through 3 times. A DM that
+    timed out may have been delivered, so it is neither sent again nor
+    posted in the group; it is logged. The group copy (`group_text`, else
+    `text`) ends with a note that it is not a DM, and its owner is recorded
+    for the button gate. Returns the sent message, or None for a timed-out
+    DM; raises when the last send fails."""
     app = ctx.application
-    if not isinstance(chat_id, int) or chat_id >= 0:
-        sent = await ctx.bot.send_message(
-            chat_id=chat_id, text=text, parse_mode=parse_mode,
-            reply_markup=reply_markup)
-        record_btn(app, user_id, sent)
+    keyboard = {} if reply_markup is None else {"reply_markup": reply_markup}
+
+    def recorded(sent, owner: bool = False):
+        # Only a message with buttons goes into the User's menu history.
+        if reply_markup is not None:
+            record_btn(app, user_id, sent)
+            if owner:
+                record_card_owner(app, user_id, sent)
         return sent
+
+    if not isinstance(chat_id, int) or chat_id >= 0:
+        return recorded(await _send_waiting(
+            ctx, chat_id=chat_id, text=text, parse_mode="HTML", **keyboard))
+    note = GROUP_DM_FALLBACK_NOTE
     for attempt in range(_DM_TRIES):
         try:
-            sent = await ctx.bot.send_message(
-                chat_id=user_id, text=text, parse_mode=parse_mode,
-                reply_markup=reply_markup)
+            return recorded(await _send_waiting(
+                ctx, chat_id=user_id, text=text, parse_mode="HTML", **keyboard))
         except (telegram.error.Forbidden, telegram.error.BadRequest) as exc:
             logger.info("result DM to %s refused; posting in the group: %s",
                         user_id, exc)
+            note = GROUP_DM_REFUSED_NOTE
             break
+        except telegram.error.TimedOut as exc:
+            logger.warning("result DM to %s not confirmed (it may have gone "
+                           "out), not sent again: %s", user_id, exc)
+            return None
         except telegram.error.NetworkError as exc:
             logger.warning("result DM to %s failed (try %d): %s", user_id,
                            attempt + 1, exc)
-            continue
-        record_btn(app, user_id, sent)
-        return sent
-    sent = await ctx.bot.send_message(
-        chat_id=chat_id,
-        text=(group_text if group_text is not None
-              else text + GROUP_DM_FALLBACK_NOTE),
-        parse_mode=parse_mode, reply_markup=reply_markup)
-    record_btn(app, user_id, sent)
-    record_card_owner(app, user_id, sent)
-    return sent
+            if attempt < _DM_TRIES - 1:
+                await asyncio.sleep(_DM_RETRY_PAUSE_S)
+    body = text if group_text is None else group_text
+    return recorded(await _send_waiting(
+        ctx, chat_id=chat_id, text=body + note, parse_mode="HTML",
+        **keyboard), owner=True)
 
 
 # Relink-resume executors, keyed by the resume kind stashed at each gated
@@ -1055,7 +1091,9 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     #    own watchlist, with their own token.
     #  - Ask the Admin sits on a Reporter's repeat DM, which can be hours
     #    old when tapped and cannot be brought back. The handler checks the
-    #    tapped message carries that button, and each Ticket is asked once.
+    #    tapped message carries that button, and each Ticket is asked once. In
+    #    a group the owner check reads the Ticket's stored Reporter when the
+    #    memory entry is gone.
     #  - Extend / Let it end / Remove now / Retry sit on the Admin's Share
     #    expiry DMs, which are not recorded (a reminder goes out three days
     #    ahead, so the 6 hour window would always have closed). The handler is
@@ -1066,7 +1104,8 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     #    is recorded and either can be days old. Ping only sends the Admin a
     #    reminder, at most once a day per user per download, and checks the
     #    tapped message carries the button and the tapper holds the Fix or
-    #    Request. Remove is Admin-only and re-reads the queue and the flagged
+    #    Request. In a group the owner check reads the card's stored owner
+    #    (the Request's or pending Fix's row) before the memory entry. Remove is Admin-only and re-reads the queue and the flagged
     #    row: it removes every record of that downloadId, and only when at
     #    least one is still flagged; otherwise it says the download cleared
     #    and does nothing. Import (stki) sits on the same DM and is checked the
@@ -1086,7 +1125,9 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     #    after which no command brings the choice back. Each handler checks
     #    the tapper itself: resolve_start for Yes and No, the tapper's own Plex
     #    link or the Admin, with Seerr deciding on the tapper's token;
-    #    tk_reporter_close: that the tapper's Link filed the Ticket.
+    #    tk_reporter_close: that the tapper's Link filed the Ticket. In a group
+    #    the owner check reads the Ticket's stored Reporter when the memory
+    #    entry is gone.
     data = getattr(q, "data", None)
     user_id = q.from_user.id
     in_group = _is_group_message(q.message)

@@ -16,7 +16,9 @@ from bot import callback_prefixes as cp
 from bot import request_flow
 from bot.autofix_poll import (Repeat, _notify_complete, _notify_media_gone,
                               _notify_timeout)
+from bot import shared
 from bot.shared import (BTN_TTL_SECONDS, GROUP_DM_FALLBACK_NOTE,
+                        GROUP_DM_REFUSED_NOTE,
                         global_btn_gate, new_ticket_dm_kb, record_btn,
                         record_card_owner)
 from bot.subtitle_fix import _send
@@ -120,8 +122,8 @@ async def test_subtitle_fix_result_for_a_group_ticket_goes_by_dm():
 
 async def test_a_private_chat_fix_still_answers_in_its_chat():
     ctx = _ctx()
-    await _notify_complete(ctx, _fix(chat_id=OWNER))
-    assert _chats(ctx) == [OWNER]
+    await _notify_complete(ctx, _fix(chat_id=555, user_id=OWNER))
+    assert _chats(ctx) == [555]
 
 
 async def test_repeat_result_goes_by_dm_with_its_ask_the_admin_button():
@@ -150,11 +152,11 @@ async def test_fallback_posts_in_the_group_and_does_not_claim_a_dm():
                            retrying=True)
     assert _chats(ctx) == [OWNER, GROUP]
     text = ctx.bot.send_message.call_args.kwargs["text"]
-    assert text.endswith(GROUP_DM_FALLBACK_NOTE)
-    assert "DM you when" not in text and "will post here when it lands" in text
+    assert text.endswith(GROUP_DM_REFUSED_NOTE)
+    assert "DM you when" not in text and "will tell you when it lands" in text
 
 
-async def test_fallback_after_a_blocked_bot_also_for_the_timeout_text():
+async def test_fallback_after_a_refused_dm_also_for_the_timeout_text():
     ctx = _ctx()
     real = ctx.bot.send_message.side_effect
 
@@ -166,35 +168,109 @@ async def test_fallback_after_a_blocked_bot_also_for_the_timeout_text():
     await _notify_timeout(ctx, _fix())
     assert _chats(ctx) == [OWNER, GROUP]
     assert ctx.bot.send_message.call_args.kwargs["text"].endswith(
-        GROUP_DM_FALLBACK_NOTE)
+        GROUP_DM_REFUSED_NOTE)
 
 
-async def test_a_network_error_is_retried_by_dm_and_never_posts_in_the_group():
-    ctx = _ctx()
+@pytest.fixture
+def sleeps(monkeypatch):
+    """Every pause the sender takes, without waiting."""
+    waited = []
+
+    async def fake_sleep(n):
+        waited.append(n)
+    monkeypatch.setattr(shared.asyncio, "sleep", fake_sleep)
+    return waited
+
+
+def _dm_raises(ctx, *errors):
+    """The DM to OWNER raises each error in turn, then works; the group works."""
     real = ctx.bot.send_message.side_effect
-    calls = []
+    queue = list(errors)
 
     async def send(chat_id, text, **kwargs):
-        calls.append(chat_id)
-        if len(calls) == 1:
-            raise telegram.error.TimedOut("timed out")
+        if chat_id == OWNER and queue:
+            raise queue.pop(0)
         return await real(chat_id, text, **kwargs)
     ctx.bot.send_message = AsyncMock(side_effect=send)
+
+
+async def test_a_timed_out_dm_is_neither_resent_nor_posted_in_the_group(sleeps):
+    ctx = _ctx()
+    _dm_raises(ctx, telegram.error.TimedOut("timed out"))
     await _notify_complete(ctx, _fix())
-    assert calls == [OWNER, OWNER]
+    assert _chats(ctx) == [OWNER]
 
 
-async def test_three_network_errors_fall_back_to_the_group_once():
+async def test_a_flood_wait_on_the_dm_waits_then_sends_again(sleeps):
+    ctx = _ctx()
+    _dm_raises(ctx, telegram.error.RetryAfter(3))
+    await _notify_complete(ctx, _fix())
+    assert _chats(ctx) == [OWNER, OWNER]
+    assert sleeps == [3]
+
+
+async def test_a_long_flood_wait_is_capped(sleeps):
+    ctx = _ctx()
+    _dm_raises(ctx, telegram.error.RetryAfter(900))
+    await _notify_complete(ctx, _fix())
+    assert sleeps == [shared.RETRY_WAIT_MAX]
+
+
+async def test_a_flood_wait_on_the_group_post_waits_then_posts_again(sleeps):
     ctx = _ctx()
     real = ctx.bot.send_message.side_effect
+    group_errors = [telegram.error.RetryAfter(2)]
 
     async def send(chat_id, text, **kwargs):
         if chat_id == OWNER:
-            raise telegram.error.NetworkError("down")
+            raise telegram.error.Forbidden("blocked")
+        if group_errors:
+            raise group_errors.pop()
         return await real(chat_id, text, **kwargs)
     ctx.bot.send_message = AsyncMock(side_effect=send)
     await _notify_timeout(ctx, _fix())
+    assert _chats(ctx) == [OWNER, GROUP, GROUP]
+    assert sleeps == [2]
+
+
+async def test_a_dropped_connection_is_retried_after_a_pause(sleeps):
+    ctx = _ctx()
+    _dm_raises(ctx, telegram.error.NetworkError("reset"))
+    await _notify_complete(ctx, _fix())
+    assert _chats(ctx) == [OWNER, OWNER]
+    assert len(sleeps) == 1
+
+
+async def test_three_network_errors_fall_back_to_the_group_without_the_chat_hint(
+        sleeps):
+    ctx = _ctx()
+    _dm_raises(ctx, *[telegram.error.NetworkError("down")] * 3)
+    await _notify_timeout(ctx, _fix())
     assert _chats(ctx) == [OWNER, OWNER, OWNER, GROUP]
+    text = ctx.bot.send_message.call_args.kwargs["text"]
+    assert text.endswith(GROUP_DM_FALLBACK_NOTE)
+    assert "Open a chat" not in text
+
+
+async def test_a_notice_without_buttons_does_not_push_a_menu_out_of_the_history():
+    ctx = _ctx()
+    for i in range(3):
+        record_btn(ctx.application, OWNER,
+                   SimpleNamespace(message_id=8000 + i, chat_id=OWNER))
+    before = list(ctx.application.bot_data["btn_msgs"][OWNER])
+    await _notify_media_gone(ctx, _fix())
+    assert ctx.application.bot_data["btn_msgs"][OWNER] == before
+
+
+async def test_the_retrying_sentence_differs_only_in_where_the_result_lands():
+    ctx = _ctx()
+    _dm_raises(ctx, telegram.error.Forbidden("blocked"))
+    await _notify_complete(ctx, _fix(), repeat=Repeat(language="no English audio"),
+                           retrying=True)
+    dm, group = (c.kwargs["text"] for c in ctx.bot.send_message.call_args_list)
+    assert "will DM you when it lands" in dm
+    assert "will tell you when it lands" in group
+    assert group.replace("tell you", "DM you").startswith(dm)
 
 
 # --- the owner can tap the fallback card -------------------------------------
@@ -220,7 +296,7 @@ async def test_fallback_card_taps_owner_admitted_other_refused():
         assert not await _admitted(ctx, OTHER, data, mid)
 
 
-async def test_fallback_card_still_tappable_after_6_hours_and_a_restart():
+async def test_fallback_card_still_tappable_after_a_restart():
     ctx = _ctx()
     mid = await _fallback_message(ctx, _fix())
     # Restart: no memory of the card or the User's menus at all.

@@ -52,7 +52,8 @@ from bot.callback_prefixes import STUCK_IMPORT, STUCK_PING, STUCK_REMOVE
 from bot.hub import keyboard_callbacks
 from bot.htmlcap import cap_html, clip
 from bot.request_admin import _FAILURE_MARK, _base_text, _link_only
-from bot.shared import end_action, media_action_key, try_begin_action
+from bot.shared import (end_action, flood_wait_seconds,
+                        media_action_key, try_begin_action)
 from bot.tickets import require_admin
 from http_util import user_friendly_message
 
@@ -292,7 +293,6 @@ def remove_data(app: str, download_id: str) -> Optional[str]:
     return data if len(data.encode("utf-8")) <= CALLBACK_DATA_MAX else None
 
 
-RETRY_WAIT_MAX = 30     # the longest a send sleeps before retrying after a flood wait, seconds
 
 
 async def _send(ctx, text: str, url: str = "", reply_to: Optional[int] = None,
@@ -357,10 +357,7 @@ async def _try_send(ctx, markup, kwargs):
             logger.warning("Stuck download DM flood wait: %s", exc)
             if attempt:
                 return None, False
-            wait = getattr(exc, "retry_after", 1)
-            if isinstance(wait, timedelta):
-                wait = wait.total_seconds()
-            await asyncio.sleep(min(max(float(wait), 0.0), RETRY_WAIT_MAX))
+            await asyncio.sleep(flood_wait_seconds(exc))
         except (TimedOut, NetworkError) as exc:
             logger.warning("Stuck download DM not confirmed (it may have gone "
                            "out): %s", exc)
