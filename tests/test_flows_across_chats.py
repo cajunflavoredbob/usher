@@ -968,11 +968,11 @@ async def test_a_cancel_in_the_older_chat_shows_no_back_button_of_the_newer_repl
     from bot.tickets import tk_reply_cancel
     from tests._handler_harness import make_update
     ctx = make_ctx(admin_id=USER_ID, user_data={
-        "tk_reply_id": 1, "tk_reply_chat": DM_ID, "tk_reply_from_list": True})
+        "tk_reply_id": 1, "tk_reply_chat": DM_ID, "tk_reply_origin": "list"})
     upd = make_update(text="/cancel", user_id=USER_ID, chat_id=GROUP_ID)
     await tk_reply_cancel(upd, ctx)
     assert upd.effective_message.reply_calls[-1]["reply_markup"] is None
-    assert ctx.user_data["tk_reply_from_list"] is True
+    assert ctx.user_data["tk_reply_origin"] == "list"
 
 
 async def test_a_reply_timeout_with_no_update_still_clears():
@@ -1625,8 +1625,9 @@ def test_each_flows_owner_and_draft_id_keys_are_cleared_with_its_draft():
 
 
 def test_the_reply_marker_list_is_the_one_every_clear_uses():
-    from bot.shared import REPLY_CHAT_KEY, REPLY_MARKER_KEYS
-    assert "tk_reply_from_list" in REPLY_MARKER_KEYS
+    from bot.shared import (REPLY_CHAT_KEY, REPLY_MARKER_KEYS,
+                            REPLY_ORIGIN_KEY)
+    assert REPLY_ORIGIN_KEY in REPLY_MARKER_KEYS
     assert REPLY_CHAT_KEY in REPLY_MARKER_KEYS
     assert set(REPLY_MARKER_KEYS) <= set(app_mod._CONVERSATION_USER_DATA_KEYS)
     assert (REPLY_CHAT_KEY, REPLY_MARKER_KEYS) in app_mod._ERROR_KEY_OWNERS

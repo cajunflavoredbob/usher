@@ -59,12 +59,13 @@ def try_again_button(callback_data: str) -> InlineKeyboardButton:
 
 
 def ticket_end_markup(ticket_id: int, retry: Optional[str] = None,
-                      back_prefix: str = TK_OPEN) -> InlineKeyboardMarkup:
-    """The end of a Ticket step that leaves the Ticket as it was: "⬅️ Ticket"
-    (callback `back_prefix`:id, the Ticket card by default), with Try again
+                      back: Optional[InlineKeyboardButton] = None
+                      ) -> InlineKeyboardMarkup:
+    """The end of a Ticket step that leaves the Ticket as it was: the `back`
+    button ("⬅️ Ticket", the Ticket card, when none is given), with Try again
     (callback `retry`) before it when the step failed."""
-    row = [InlineKeyboardButton("⬅️ Ticket",
-                                callback_data=f"{back_prefix}:{ticket_id}")]
+    row = [back or InlineKeyboardButton(
+        "⬅️ Ticket", callback_data=f"{TK_OPEN}:{ticket_id}")]
     if retry is not None:
         row.insert(0, try_again_button(retry))
     return InlineKeyboardMarkup([row])

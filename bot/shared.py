@@ -1349,8 +1349,13 @@ RQ_OWNER_KEY: Final = "rq_chat"
 REPLY_CHAT_KEY: Final = "tk_reply_chat"
 # Every user_data marker of a running Reply or Close with comment prompt; the
 # one list that force-end, the prompt's own clear and an error all use.
-REPLY_MARKER_KEYS: Final = ("tk_reply_id", "tk_close_after", "tk_reply_from_list",
-                            "tk_reply_origin", REPLY_CHAT_KEY)
+REPLY_ORIGIN_KEY: Final = "tk_reply_origin"
+REPLY_MARKER_KEYS: Final = ("tk_reply_id", "tk_close_after", REPLY_ORIGIN_KEY,
+                            REPLY_CHAT_KEY)
+# The text of a reply whose post failed, kept for its Try again. Not in
+# REPLY_MARKER_KEYS: the prompt's own clear after the failure must leave it.
+# Try again, or a later reply posted on the same Ticket, drops it.
+REPLY_DRAFT_KEY: Final = "tk_reply_draft"
 # Text typed in the older chat once a newer reply or comment prompt in another
 # chat took the markers over (tickets.py and resolve_flow.py).
 REPLACED_PROMPT_TEXT: Final = ("That reply prompt was replaced by one you "

@@ -86,11 +86,12 @@ async def _reply(ctx, card, text="on it", data="tkr:5", user_id=ADMIN_ID):
 
 
 def test_origin_is_read_from_the_card():
-    assert _card_origin(_dm(make_update(callback_data="x")).callback_query.message) == "dm"
-    assert _card_origin(_confirmation(make_update(callback_data="x")).callback_query.message) == "hub"
-    assert _card_origin(_submenu(make_update(callback_data="x"), TK_BACK_HUB).callback_query.message) == "hub"
+    from bot.tickets import Origin
+    assert _card_origin(_dm(make_update(callback_data="x")).callback_query.message) == Origin.DM
+    assert _card_origin(_confirmation(make_update(callback_data="x")).callback_query.message) == Origin.HUB
+    assert _card_origin(_submenu(make_update(callback_data="x"), TK_BACK_HUB).callback_query.message) == Origin.HUB
     list_card = _on(make_update(callback_data="x"), _kb(("⬅️ Tickets", TICKETS_LIST)))
-    assert _card_origin(list_card.callback_query.message) != "hub"
+    assert _card_origin(list_card.callback_query.message) is Origin.LIST
 
 
 async def test_reply_from_the_new_ticket_dm_ends_with_ticket_back():
@@ -104,7 +105,7 @@ async def test_reply_from_the_confirmation_ends_with_hub_ticket_back():
     assert _flat(reply["reply_markup"]) == [HUB_BACK]
 
 
-async def test_close_with_comment_from_the_dm_ends_with_ticket_back():
+async def test_close_with_comment_from_the_dms_close_menu_ends_with_ticket_back():
     reply = await _reply(_admin_ctx(), lambda u: _submenu(u, TK_BACK_DM),
                          data="tkcc:5")
     assert reply["text"] == "💬 Replied and ✅ closed ticket #5."
@@ -179,7 +180,7 @@ async def test_close_from_the_dm_ends_with_ticket_back():
     assert _flat(upd.callback_query.edits[-1]["reply_markup"]) == [DM_BACK]
 
 
-async def test_close_with_seerr_down_offers_try_again_and_ticket_back():
+async def test_close_from_the_confirmations_close_menu_with_seerr_down_offers_try_again_and_ticket_back():
     ctx = _admin_ctx()
     ctx.bot_data["seerr"].resolve_issue.side_effect = RuntimeError("boom")
     upd = _submenu(make_update(callback_data="tkcd:5", user_id=ADMIN_ID), TK_BACK_HUB)
@@ -246,3 +247,111 @@ async def test_a_list_card_keeps_its_list_back_after_a_reply():
 def test_the_new_callback_data_fits_telegrams_limit():
     for data in (f"{TK_BACK_HUB}:{10**9}", f"tkrd:{10**9}"):
         assert len(data.encode()) <= 64
+
+
+# Fixes after review (#167)
+
+def _plain_card(upd):
+    """The tapped message is a plain /issue confirmation: the Ticket row alone,
+    with no History and no Hub row."""
+    return _on(upd, _kb(*ADMIN_ROW))
+
+
+CARD_BACK = ("⬅️ Ticket", "tkback:5")
+
+
+async def test_try_again_leaves_a_reply_prompt_open_on_another_ticket_working():
+    ctx = _admin_ctx()
+    seerr = ctx.bot_data["seerr"]
+    seerr.add_issue_comment.side_effect = RuntimeError("boom")
+    failed = await _reply(ctx, _dm, text="first")
+    seerr.add_issue_comment.side_effect = None
+    other = make_update(callback_data="tkr:6", user_id=ADMIN_ID)
+    await tk_reply_start(_on(other, new_ticket_dm_kb(6)), ctx)
+    again = _on(make_update(callback_data="tkrd:5", user_id=ADMIN_ID),
+                failed["reply_markup"])
+    await tk_reply_retry(again, ctx)
+    assert seerr.add_issue_comment.call_args.args[:2] == (5, "first")
+    typed = make_update(text="second", user_id=ADMIN_ID)
+    await tk_reply_text(typed, ctx)
+    assert seerr.add_issue_comment.call_args.args[:2] == (6, "second")
+    assert typed.effective_message.reply_calls[-1]["text"] == (
+        "💬 Replied to ticket #6.")
+
+
+async def test_a_second_tap_on_try_again_does_not_repaint_the_message():
+    from bot.shared import try_begin_action
+    ctx = _admin_ctx()
+    seerr = ctx.bot_data["seerr"]
+    seerr.add_issue_comment.side_effect = RuntimeError("boom")
+    failed = await _reply(ctx, _dm, text="first")
+    seerr.add_issue_comment.side_effect = None
+    assert try_begin_action(ctx, "tkrd:5")  # the first tap is still posting
+    again = _on(make_update(callback_data="tkrd:5", user_id=ADMIN_ID),
+                failed["reply_markup"])
+    await tk_reply_retry(again, ctx)
+    assert again.callback_query.edits == []
+    assert seerr.add_issue_comment.await_count == 1
+
+
+async def test_back_on_the_confirmation_keeps_the_hub_row_when_the_ticket_fails_to_load():
+    ctx = _admin_ctx()
+    ctx.bot_data["seerr"].get_issue.side_effect = RuntimeError("boom")
+    upd = _submenu(make_update(callback_data=f"{TK_BACK_HUB}:5",
+                               user_id=ADMIN_ID), TK_BACK_HUB)
+    await tk_back(upd, ctx)
+    assert _flat(upd.callback_query.edits[-1]["reply_markup"]) == [HUB_ROW]
+
+
+async def test_an_old_try_again_does_not_post_text_after_a_later_reply_posted():
+    ctx = _admin_ctx()
+    seerr = ctx.bot_data["seerr"]
+    seerr.add_issue_comment.side_effect = RuntimeError("boom")
+    failed = await _reply(ctx, _dm, text="stale")
+    seerr.add_issue_comment.side_effect = None
+    await _reply(ctx, _confirmation, text="newer")
+    seerr.add_issue_comment.reset_mock()
+    again = _on(make_update(callback_data="tkrd:5", user_id=ADMIN_ID),
+                failed["reply_markup"])
+    await tk_reply_retry(again, ctx)
+    seerr.add_issue_comment.assert_not_awaited()
+    assert again.callback_query.edits[-1]["text"].startswith("That reply is gone.")
+
+
+async def test_reply_from_a_plain_issue_confirmation_ends_with_ticket_back():
+    reply = await _reply(_admin_ctx(), _plain_card)
+    assert _flat(reply["reply_markup"]) == [CARD_BACK]
+
+
+async def test_failed_reply_from_a_plain_issue_confirmation_keeps_the_text():
+    ctx = _admin_ctx()
+    seerr = ctx.bot_data["seerr"]
+    seerr.add_issue_comment.side_effect = RuntimeError("boom")
+    reply = await _reply(ctx, _plain_card, text="my words")
+    assert _flat(reply["reply_markup"]) == [("🔁 Try again", "tkrd:5"), CARD_BACK]
+
+
+async def test_close_from_a_plain_issue_confirmations_menu_ends_with_ticket_back():
+    ctx = _admin_ctx()
+    upd = _submenu(make_update(callback_data="tkcd:5", user_id=ADMIN_ID), "tkback")
+    await tk_close_direct(upd, ctx)
+    assert _flat(upd.callback_query.edits[-1]["reply_markup"]) == [CARD_BACK]
+
+
+async def test_back_on_a_plain_issue_confirmation_adds_no_hub_row():
+    ctx = _admin_ctx()
+    upd = _submenu(make_update(callback_data="tkback:5", user_id=ADMIN_ID), "tkback")
+    await tk_back(upd, ctx)
+    assert _flat(upd.callback_query.edits[-1]["reply_markup"]) == ADMIN_ROW
+
+
+async def test_relink_resume_ends_with_the_way_back_of_its_card():
+    from bot.tickets import _resume_ticket_reply
+    ctx = _admin_ctx()
+    upd = make_update(user_id=ADMIN_ID)
+    await _resume_ticket_reply(
+        upd, ctx, {"ticket_id": 5, "text": "hi", "origin": "dm"})
+    assert _flat(upd.effective_message.reply_calls[-1]["reply_markup"]) == [DM_BACK]
+    bare = make_update(user_id=ADMIN_ID)
+    await _resume_ticket_reply(bare, ctx, {"ticket_id": 5, "text": "hi"})
+    assert bare.effective_message.reply_calls[-1].get("reply_markup") is None

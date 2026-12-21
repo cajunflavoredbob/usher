@@ -712,7 +712,7 @@ async def test_reply_from_list_cancel_and_timeout_end_with_tickets_back():
     await tk_reply_timeout(make_update(text="x", user_id=ADMIN_ID), ctx)
     kwargs = ctx.bot.send_message.call_args.kwargs
     assert _flat(kwargs["reply_markup"]) == [("🔁 Try again", "tkr:5"), LIST_BACK]
-    assert "tk_reply_from_list" not in ctx.user_data
+    assert "tk_reply_origin" not in ctx.user_data
 
 
 async def test_reply_from_dm_ends_without_buttons():
