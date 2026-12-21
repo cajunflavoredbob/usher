@@ -663,7 +663,9 @@ def _link_flow_running(ctx, update) -> bool:
 
 async def link_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     """/cancel or the 🛑 Cancel button under a sign-in step. Ends the
-    conversation and, with a Hub origin, offers the way back to it."""
+    conversation and, with a Hub origin, offers the way back to it. A
+    stale button (no sign-in running) only edits its own message to
+    Cancelled., with the back button that message already carries."""
     q = update.callback_query
     if q is not None and not _link_flow_running(ctx, update):
         # A stale button: tidy its own message and leave other flows' state.

@@ -417,8 +417,10 @@ def report_text(sent: int, failed: int, kind: str = BROADCAST_KIND) -> str:
 
 
 async def _report(app: Application, broadcast) -> None:
-    """Edit the preview message into the counts, with the Admin Hub's back
-    button; send a new message when it can't be edited."""
+    """Edit the preview into the counts (plus a What's new job's kept
+    headlines) with the Admin Hub's back button; send a new message when it
+    can't be edited, has no message id, or is a What's new job without kept
+    headlines."""
     store: UserStore = app.bot_data["store"]
     if not await store.finish_broadcast(broadcast.id):
         return

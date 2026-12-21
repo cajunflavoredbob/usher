@@ -204,7 +204,8 @@ _REPORT_ROOM = 200
 def _kept_headlines(message, status: str, reserve: int = 0) -> str:
     """The headlines part of the tapped What's new DM (HTML), cut by whole
     lines so `status`, a blank line, the headlines and `reserve` units fit
-    Telegram's limit; empty when the DM's text can't be read."""
+    Telegram's limit; empty when the DM's text can't be read, or when not even
+    its first line fits."""
     shown = getattr(message, "text_html", None)
     if not isinstance(shown, str):
         return ""
