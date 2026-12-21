@@ -9,10 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Stuck download messages name the right person and say what happened**: after a Stuck download moves to another card, the Ping and /status name the new holder. When the Fix or Request that watched it ends, the Admin reads "Cleared" only if the download is gone or no longer blocked. Otherwise the message says it is no longer watched and may still be stuck.
+- **Stuck download messages name the right person and say what happened**: after a Stuck download moves to another card, the Ping and /status name the new holder. When the Fix or Request that watched it ends, the Admin reads "Cleared" only if the queue shows the download gone or no longer blocked. Otherwise the message says it is no longer watched and may still be stuck.
 - **Remove on a Stuck download is not followed by a "Cleared" message**: no "Cleared" or new Stuck message comes for a download the Admin just removed, unless the bot restarts in between. A successful tap also shows only its outcome, without the earlier "already running" or "files changed" note.
 - **The Admin's own messages speak to the Admin**: the Plex notes in Status say "you", the notice that closes the Admin's own unanswered Ticket no longer points to /issue, and the /tickets menu entry says it lists every open Ticket.
-- **The restart message asks for a Link only when the Admin has none**: it then says that Tickets, Invite and Shares need it.
+- **The restart message asks for a Link only when the Admin has no Link with a Plex sign-in**: it then says that Tickets, Invite and Shares need it.
 - **No message about a Ticket close or comment you just made in the bot**: the person who closed or commented gets no "resolved" or "New comment" message about it. One made outside the bot still sends it.
 - **A group no longer shows the admin panel address when Seerr is not set up**.
 - **The Subscriptions page checks the Link**: a person who is not Linked and has no Subscriptions is told to link Plex first. One who still has Subscriptions keeps the list to Unsubscribe from, without the Automatic subscriptions switch. /help leaves Notifications out of the Account line for someone who is not Linked.
