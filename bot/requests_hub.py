@@ -21,14 +21,16 @@ REQUESTS_HUB = "requests"
 
 
 async def render_requests_hub(update, ctx) -> HubView:
+    user = getattr(update, "effective_user", None)
+    is_admin = user is not None and admin_view(update, ctx)
     buttons = [
         InlineKeyboardButton("➕ New request", callback_data=REQUESTS_NEW),
-        InlineKeyboardButton("📥 My requests", callback_data=REQUESTS_MINE),
+        InlineKeyboardButton("📥 All requests" if is_admin else "📥 My requests",
+                             callback_data=REQUESTS_MINE),
     ]
-    text = ("🎬 <b>Requests</b>\nAsk for a movie or show, or check on your "
-            "requests.")
-    user = getattr(update, "effective_user", None)
-    if user is not None and admin_view(update, ctx):
+    text = ("🎬 <b>Requests</b>\nAsk for a movie or show, or check on "
+            + ("every User's requests." if is_admin else "your requests."))
+    if is_admin:
         buttons.append(InlineKeyboardButton("👥 Request for someone",
                                             callback_data=REQUESTS_BEHALF))
         text += " As the Admin you can also request for a Linked user."

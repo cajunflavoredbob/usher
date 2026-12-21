@@ -319,7 +319,8 @@ async def _add_to_autofix_list(ctx: ContextTypes.DEFAULT_TYPE,
     unless the Admin changed it meanwhile; the Link itself stands."""
     settings_store = ctx.bot_data["settings_store"]
     cfg = settings_store.settings
-    if not cfg.autofix_add_new_linked or tg_id in cfg.allowed_autofix_telegram_ids:
+    if (not cfg.autofix_add_new_linked or _is_admin(ctx, tg_id)
+            or tg_id in cfg.allowed_autofix_telegram_ids):
         return
     before = cfg.allowed_autofix_telegram_ids
     mine = [*before, tg_id]

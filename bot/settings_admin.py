@@ -222,7 +222,8 @@ def _target(field: Field, current: int, direction: int) -> int:
     return target
 
 
-def _field_row(page: Page, field: Field, cfg) -> list[InlineKeyboardButton]:
+def _field_row(page: Page, field: Field, cfg,
+               admin_id: Optional[int] = None) -> list[InlineKeyboardButton]:
     if field.kind == "toggle":
         on = getattr(cfg, field.key)
         text = f"{mark(on)} {field.label}"
@@ -238,7 +239,8 @@ def _field_row(page: Page, field: Field, cfg) -> list[InlineKeyboardButton]:
                 for sign, d in (("➖", -1), ("➕", 1))]
     if field.kind == "users":
         return [InlineKeyboardButton(
-            f"👥 {field.label} ({len(getattr(cfg, field.key))})",
+            f"👥 {field.label} "
+            f"({len([i for i in getattr(cfg, field.key) if i != admin_id])})",
             callback_data=_data(page.key, field.key, "p0"))]
     if field.kind == "cycler":
         values = [value for value, _name in field.choices]
@@ -295,8 +297,9 @@ def list_after_tap(current: list[int], linked: list[int], verb: str,
     return None
 
 
-def _picker_tap(field: Field, raw: str, cfg,
-                users: list) -> tuple[Optional[list[int]], int]:
+def _picker_tap(field: Field, raw: str, cfg, users: list,
+                admin_id: Optional[int] = None
+                ) -> tuple[Optional[list[int]], int]:
     """(ids to save, page to draw): ids is the list a tap on a users field's
     picker sets, None when it changes nothing (a name already on the list or
     not Linked, a name not on the list to remove, a page tap, or a clear tap
@@ -311,7 +314,8 @@ def _picker_tap(field: Field, raw: str, cfg,
     number = int(digits) if digits.isdigit() else 0
     ids = list_after_tap(current, linked, verb, number)
     if verb == "c":
-        kept = [i for i in current if i in linked]
+        # An Admin id already stored is left alone.
+        kept = [i for i in current if i in linked or i == admin_id]
         ids = kept if len(kept) < len(current) else None
     if verb in ("a", "r") and number in linked:
         return ids, linked.index(number) // PICKER_PER_PAGE
@@ -319,12 +323,13 @@ def _picker_tap(field: Field, raw: str, cfg,
 
 
 def render_picker(page: Page, field: Field, cfg, users: list,
-                  number: int) -> tuple[str, InlineKeyboardMarkup]:
+                  number: int, admin_id: Optional[int] = None
+                  ) -> tuple[str, InlineKeyboardMarkup]:
     """One page of Linked users by name, each a button that adds or removes
     it from the field's list, with Prev/Next and a way back to the page."""
     pages = max(1, -(-len(users) // PICKER_PER_PAGE))
     number = min(max(number, 0), pages - 1)
-    chosen = set(getattr(cfg, field.key))
+    chosen = set(getattr(cfg, field.key)) - {admin_id}
     away = len(chosen.difference(tg for tg, _seerr, _name in users))
     chunk = users[number * PICKER_PER_PAGE:(number + 1) * PICKER_PER_PAGE]
     buttons = [InlineKeyboardButton(
@@ -384,13 +389,14 @@ def render_menu(cfg, link: bool = True) -> tuple[str, InlineKeyboardMarkup]:
     return text, InlineKeyboardMarkup(rows)
 
 
-def render_page(page: Page, cfg,
-                link: bool = True) -> tuple[str, InlineKeyboardMarkup]:
+def render_page(page: Page, cfg, link: bool = True,
+                admin_id: Optional[int] = None
+                ) -> tuple[str, InlineKeyboardMarkup]:
     """The page's card. A page whose fields all need a connection that is not
     set up says so instead of its note, with the panel link when `link` and
     the Usher admin page address allow it."""
     fields = _shown(page, cfg)
-    rows = [_field_row(page, field, cfg) for field in fields]
+    rows = [_field_row(page, field, cfg, admin_id) for field in fields]
     if fields:
         lines = [f"{page.icon} <b>{page.title}</b>", page.note]
     else:
@@ -417,10 +423,14 @@ async def settings_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     page = _page(key)
     field = (next((f for f in _shown(page, store.settings) if f.key == name),
                   None) if page else None)
+    admin_id = ctx.bot_data.get("admin_id")
     picker = None  # (users, page number) when the tap is on a users field
     if field and field.kind == "users":
-        users = await ctx.bot_data["store"].list_linked_users()
-        value, number = _picker_tap(field, raw, store.settings, users)
+        # The Admin is always allowed, so the picker never lists them.
+        users = [u for u in await ctx.bot_data["store"].list_linked_users()
+                 if u[0] != admin_id]
+        value, number = _picker_tap(field, raw, store.settings, users,
+                                    admin_id)
         picker = (users, number)
     else:
         value, refusal = _changed(field, raw) if field else (None, "")
@@ -440,16 +450,17 @@ async def settings_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         logger.debug("callback answer failed", exc_info=exc)
     cfg = store.settings  # read after the save, not before it
     if picker:
-        text, markup = render_picker(page, field, cfg, *picker)
+        text, markup = render_picker(page, field, cfg, *picker, admin_id)
     elif page:
-        text, markup = render_page(page, cfg)
+        text, markup = render_page(page, cfg, admin_id=admin_id)
     else:
         text, markup = render_menu(cfg)
     sent = await edit_or_send(q, text, parse_mode="HTML", reply_markup=markup)
     if sent is None and not picker and not (page and _shown(page, cfg)):
         # Telegram can reject the panel link on the menu or on a page with
         # no option to show (a localhost address): draw it again without it.
-        text, markup = (render_page(page, cfg, link=False) if page
+        text, markup = (render_page(page, cfg, link=False,
+                                    admin_id=admin_id) if page
                         else render_menu(cfg, link=False))
         sent = await edit_or_send(q, text, parse_mode="HTML",
                                   reply_markup=markup)

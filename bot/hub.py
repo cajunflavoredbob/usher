@@ -33,13 +33,15 @@ class Hub:
     render(update, ctx) -> HubView."""
     label: str
     render: Callable
+    admin_only: bool = False
 
 
 HUBS: dict[str, Hub] = {}
 
 
-def register_hub(name: str, label: str, render) -> None:
-    HUBS[name] = Hub(label, render)
+def register_hub(name: str, label: str, render, *,
+                 admin_only: bool = False) -> None:
+    HUBS[name] = Hub(label, render, admin_only)
 
 
 def hub_rows(buttons) -> list[list[InlineKeyboardButton]]:
@@ -93,13 +95,23 @@ def set_hub_origin(ctx, hub: Optional[str]) -> None:
 
 
 async def _render(update, ctx, hub: str):
-    view: HubView = await HUBS[hub].render(update, ctx)
+    """(text, markup) of the Hub, or None when it is an Admin-only Hub and
+    the sender is not the Admin. The one place that check lives."""
+    entry = HUBS[hub]
+    user = getattr(update, "effective_user", None)
+    if entry.admin_only and (
+            user is None or user.id != ctx.bot_data.get("admin_id")):
+        return None
+    view: HubView = await entry.render(update, ctx)
     return view.text, InlineKeyboardMarkup(hub_rows(view.buttons))
 
 
 async def send_hub(update, ctx, hub: str) -> None:
     """Reply with the Hub as a new message."""
-    text, markup = await _render(update, ctx, hub)
+    rendered = await _render(update, ctx, hub)
+    if rendered is None:
+        return
+    text, markup = rendered
     sent = await update.effective_message.reply_text(
         text, reply_markup=markup, parse_mode="HTML")
     record_btn(ctx.application, update.effective_user.id, sent)
@@ -107,7 +119,10 @@ async def send_hub(update, ctx, hub: str) -> None:
 
 async def show_hub(update, ctx, hub: str) -> None:
     """Edit the tapped message into the Hub."""
-    text, markup = await _render(update, ctx, hub)
+    rendered = await _render(update, ctx, hub)
+    if rendered is None:
+        return
+    text, markup = rendered
     sent = await edit_or_send(update.callback_query, text,
                               reply_markup=markup, parse_mode="HTML")
     record_btn(ctx.application, update.effective_user.id, sent)

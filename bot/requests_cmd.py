@@ -120,6 +120,7 @@ async def _render_requests(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         header = f"📥 {scope} ({len(requests)}):"
     lines = ([notice, "", header, ""] if notice else [header, ""])
     cancelable: list[int] = []
+    own_ids: set[int] = set()  # the Admin's own pending Requests keep Cancel
     for req, tr in zip(requests, title_results):
         if isinstance(tr, Exception):
             media_label = f"TMDb {req.tmdb_id}"
@@ -139,15 +140,23 @@ async def _render_requests(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         lines.append(line)
         if req.status == REQUEST_STATUS_PENDING:
             cancelable.append(req.id)
+            if (is_admin and link is not None and link.seerr_id is not None
+                    and req.requested_by_id == link.seerr_id):
+                own_ids.add(req.id)
 
     rows: list[list[InlineKeyboardButton]] = []
     if cancelable:
         lines.append("")
-        lines.append("Cancel a pending request:")
+        if is_admin and any(r not in own_ids for r in cancelable):
+            lines.append("❌ cancels your own pending request. 🚫 declines "
+                         "someone else's and tells them:")
+        else:
+            lines.append("Cancel a pending request:")
         row: list[InlineKeyboardButton] = []
         for rid in cancelable:
+            mark = "❌" if not is_admin or rid in own_ids else "🚫"
             row.append(InlineKeyboardButton(
-                f"❌ #{rid}", callback_data=f"{RQ_LIST_CANCEL}:{rid}"))
+                f"{mark} #{rid}", callback_data=f"{RQ_LIST_CANCEL}:{rid}"))
             if len(row) == TICKET_BUTTONS_PER_ROW:
                 rows.append(row)
                 row = []
@@ -334,8 +343,16 @@ async def rq_list_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
             notice=f"⚠️ Request #{request_id} isn't yours, so it wasn't cancelled.",
             hub=hub)
         return
+    # Another User's pending Request is declined, the way the Admin's Decline
+    # button does it: Seerr tells that User and paints their card. Only the
+    # Admin's own Request, or one with no known requester, is deleted.
+    declines = (is_admin and info.requested_by_id is not None
+                and (link is None or link.seerr_id != info.requested_by_id))
     try:
-        await seerr.delete_request(request_id, as_plex_token=token)
+        if declines:
+            await seerr.decline_request(request_id)
+        else:
+            await seerr.delete_request(request_id, as_plex_token=token)
     except NotFoundAPIError:
         # Already gone -- either cancelled elsewhere, or our DELETE landed
         # and a retry after a read timeout saw the 404. Both are success
@@ -349,8 +366,16 @@ async def rq_list_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
         logger.exception("delete_request failed")
         await _render_requests(
             update, ctx, q.edit_message_text, user_id=user_id,
-            notice=(f"⚠️ Couldn't cancel #{request_id}. "
+            notice=(f"⚠️ Couldn't {'decline' if declines else 'cancel'} "
+                    f"#{request_id}. "
                     f"{html.escape(user_friendly_message(exc))}"),
+            hub=hub)
+        return
+    if declines:
+        # Seerr's decline event closes the requester's card as Declined.
+        await _render_requests(
+            update, ctx, q.edit_message_text, user_id=user_id,
+            notice=f"✅ Request #{request_id} declined. They are told.",
             hub=hub)
         return
     await _close_progress_cards(

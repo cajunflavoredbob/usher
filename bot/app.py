@@ -954,6 +954,20 @@ _ADMIN_BOT_COMMANDS = [
      else (c, d) for c, d in _BOT_COMMANDS]
 
 
+async def _drop_admin_scope(app: Application, old_admin_id) -> None:
+    """Delete the command menu set for the chat of an Admin who is no longer
+    the Admin. Failure is logged and never stops the Admin ID change."""
+    if not old_admin_id:
+        return
+    from telegram import BotCommandScopeChat
+    try:
+        await app.bot.delete_my_commands(
+            scope=BotCommandScopeChat(chat_id=old_admin_id))
+    except Exception as exc:
+        logger.warning("Couldn't delete the former Admin's command menu: %s",
+                       exc)
+
+
 async def _register_commands(app: Application) -> None:
     """Publish the command menu: the default scope for everyone, plus an
     admin-chat scope that puts /admin first. Failure is non-fatal (the menu
@@ -1073,6 +1087,8 @@ async def _post_init(app: Application) -> None:
         register_log_secret(s.telegram_bot_token)
         if s.telegram_bot_token != boot_token or s.admin_telegram_id != boot_admin_id:
             logger.info("Bot token or admin id changed; exiting in 2s to restart")
+            if s.admin_telegram_id != boot_admin_id:
+                await _drop_admin_scope(app, boot_admin_id)
             app.bot_data["shutting_down"] = True
             schedule_clean_exit(2.0)
             return

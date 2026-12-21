@@ -51,7 +51,7 @@ async def render_admin_hub(update, ctx) -> HubView:
     )
 
 
-register_hub(ADMIN_HUB, "Admin", render_admin_hub)
+register_hub(ADMIN_HUB, "Admin", render_admin_hub, admin_only=True)
 
 
 async def refuse_outside_admin_dm(update, ctx) -> bool:
