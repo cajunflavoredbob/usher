@@ -493,8 +493,8 @@ async def _poll_one(ctx, store: UserStore, card: dict) -> None:
         # the queue: the stuck line and its Ping the Admin button must not
         # stay. Imported (the Admin's Import, or in the app) is told from
         # removed first (by the download ids remembered on the card or still
-        # stored as its Stuck rows, else by the Request alone); a read that
-        # fails claims neither.
+        # stored as its Stuck rows, else by the Request alone); a history read
+        # that fails claims neither.
         if card["last_progress"] in (STUCK_CARD_LINE, STUCK_CARD_LINE_ADMIN):
             line = await _line_after_stuck_exit(ctx, store, card, arr_id)
         elif card["last_progress"].startswith("⚠️"):
