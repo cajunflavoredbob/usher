@@ -150,7 +150,7 @@ def _consent_prompt() -> tuple[str, InlineKeyboardMarkup]:
         InlineKeyboardButton("🛑 Cancel", callback_data=f"{LINK_CONSENT}:no"),
     ]]
     return (
-        "Sign in with Plex so tickets you submit are tagged as you.\n\n"
+        "Sign in with Plex so your requests and tickets are tagged as you.\n\n"
         "You can use /unlink anytime to remove access.\n\n"
         "Continue?",
         InlineKeyboardMarkup(rows),
@@ -448,7 +448,7 @@ async def _finalize_link(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         chat_id=chat_id,
         text=(
             f"✅ Linked as <b>{html.escape(display)}</b>.\n\n"
-            "You can now /issue and /tickets."
+            "You can now /request, /requests, /issue and /tickets."
         ),
         parse_mode="HTML",
         **_end_kwargs(hub),
