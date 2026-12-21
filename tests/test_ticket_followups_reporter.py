@@ -14,8 +14,9 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from bot import app as bot_app
 from bot.callback_prefixes import (FOLLOWUP_ANSWER, RESOLVE, TK_FIX,
                                    TK_OPEN)
-from bot.resolve_flow import (_resume_resolve_close, resolve_comment,
-                              resolve_start)
+from bot.resolve_flow import (_resume_resolve_close,
+                              _resolve_timeout, resolve_cancel,
+                              resolve_comment, resolve_start)
 from bot.shared import _GATE_EXEMPT_PREFIXES
 from bot.ticket_followup_job import followup_answer, run_ticket_followups
 from bot.tickets import tk_close_direct
@@ -304,6 +305,8 @@ async def _ctx(store, user_id=REPORTER, chat_id=None):
     ctx = make_ctx(admin_id=ADMIN, link=make_link(telegram_id=user_id))
     ctx.bot_data["store"].mark_ticket_followup_answered = (
         store.mark_ticket_followup_answered)
+    ctx.bot_data["store"].clear_ticket_followup_answered = (
+        store.clear_ticket_followup_answered)
     ctx.bot_data["store"].mark_ticket_followup_closed = (
         store.mark_ticket_followup_closed)
     ctx.bot_data["store"].get_ticket_followup = store.get_ticket_followup
@@ -560,14 +563,46 @@ async def test_a_no_from_a_stranger_leaves_the_record_unanswered(fresh_store):
     assert await _answered(fresh_store) is False
 
 
-async def test_tapping_add_a_comment_marks_it_answered_only_once_the_comment_is_sent(
+async def test_tapping_add_a_comment_marks_it_answered_at_the_tap(fresh_store):
+    ctx = await _ctx(fresh_store)
+    await resolve_start(
+        make_update(callback_data=f"{RESOLVE}:7:no", user_id=REPORTER), ctx)
+    assert await _answered(fresh_store) is True
+
+
+async def test_cancel_after_the_tap_takes_the_answered_mark_back(fresh_store):
+    ctx = await _ctx(fresh_store)
+    await resolve_start(
+        make_update(callback_data=f"{RESOLVE}:7:no", user_id=REPORTER), ctx)
+    await resolve_cancel(make_update(text="/cancel", user_id=REPORTER), ctx)
+    assert await _answered(fresh_store) is False
+
+
+async def test_cancel_leaves_a_mark_that_was_there_before_the_tap(fresh_store):
+    ctx = await _ctx(fresh_store)
+    await fresh_store.mark_ticket_followup_answered(7)
+    await resolve_start(
+        make_update(callback_data=f"{RESOLVE}:7:no", user_id=REPORTER), ctx)
+    await resolve_cancel(make_update(text="/cancel", user_id=REPORTER), ctx)
+    assert await _answered(fresh_store) is True
+
+
+async def test_a_prompt_timeout_keeps_the_answered_mark(fresh_store):
+    ctx = await _ctx(fresh_store)
+    await resolve_start(
+        make_update(callback_data=f"{RESOLVE}:7:no", user_id=REPORTER), ctx)
+    await _resolve_timeout(make_update(text="x", user_id=REPORTER), ctx)
+    assert await _answered(fresh_store) is True
+
+
+async def test_a_sent_comment_keeps_the_mark_and_a_later_cancel_takes_nothing(
         fresh_store):
     ctx = await _ctx(fresh_store)
     await resolve_start(
         make_update(callback_data=f"{RESOLVE}:7:no", user_id=REPORTER), ctx)
-    assert await _answered(fresh_store) is False
     await resolve_comment(make_update(text="still broken", user_id=REPORTER),
                           ctx)
+    await resolve_cancel(make_update(text="/cancel", user_id=REPORTER), ctx)
     assert await _answered(fresh_store) is True
 
 

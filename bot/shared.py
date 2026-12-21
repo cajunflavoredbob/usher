@@ -978,15 +978,15 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     #    Admin-only and only open a sub-menu, whose own buttons stay gated.
     #    Mark Failed (tkfm) is NOT exempt: it deletes the file, it shares its
     #    prefix with the Fix sub-menu, and a stale tap could delete a file a
-    #    later Fix just brought back. Same for the Redownload, Close-menu and Back
-    #    buttons: they stay gated.
+    #    later Fix just brought back. Same for the Redownload, Close-with-comment
+    #    (tkcc), Close-direct (tkcd) and Back buttons: they stay gated.
     #  - The completion DM's and the follow-up's resolve buttons (Yes, close
     #    it / No, add a comment / No, leave it) and the Reporter's Close
     #    (tkrc) and its confirm sit on DMs that can be days old when tapped,
     #    after which no command brings the choice back. Each handler checks
-    #    the tapper itself: resolve_start the Plex link (or the Admin) and
-    #    Seerr's own permission for the tapper's token, tk_reporter_close that
-    #    the tapper filed the Ticket, and neither trusts the callback data.
+    #    the tapper itself: resolve_start for Yes and No, the tapper's own Plex
+    #    link or the Admin, with Seerr deciding on the tapper's token;
+    #    tk_reporter_close: that the tapper's Link filed the Ticket.
     data = getattr(q, "data", None)
     user_id = q.from_user.id
     in_group = _is_group_message(q.message)
@@ -1648,10 +1648,25 @@ def truncate_message(text: str, limit: int = 4000, html: bool = True) -> str:
 
 # Ticket detail keyboard
 
+def reporter_close_data(ticket_id: int, step: Optional[str] = None) -> str:
+    """The Reporter's Close callback: `tkrc:<id>` (ask), or with `step`
+    "yes" or "no" (the confirm's answers)."""
+    base = f"{TK_REPORTER_CLOSE}:{ticket_id}"
+    return base if step is None else f"{base}:{step}"
+
+
 def reporter_close_button(ticket_id: int) -> InlineKeyboardButton:
     """The Reporter's Close of their own Ticket (it asks to confirm)."""
     return InlineKeyboardButton(
-        "✅ Close", callback_data=f"{TK_REPORTER_CLOSE}:{ticket_id}")
+        "✅ Close", callback_data=reporter_close_data(ticket_id))
+
+
+def filed_by_link(link, issue) -> bool:
+    """True when the tapper's own Link (`link`, None when unlinked) filed the
+    Ticket `issue`; False when either is unknown."""
+    filed_by = getattr(issue, "created_by_id", None)
+    return (link is not None and isinstance(filed_by, int)
+            and filed_by == link.seerr_id)
 
 
 def ticket_detail_kb(ticket_id: int, is_admin: bool,

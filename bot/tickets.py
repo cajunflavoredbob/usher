@@ -77,6 +77,7 @@ from bot.subtitle_fix import (CHOICE_NONE, CHOICE_SYNC, CHOICE_WRONG,
 from bot.tickets_hub import TICKETS_HUB, list_back_button
 from bot.title_languages import default_language
 from bot.shared import (
+    filed_by_link,
     mark_followup,
     REPLACED_PROMPT_TEXT,
     REPLY_CHAT_KEY,
@@ -394,9 +395,12 @@ async def _build_ticket_detail(
     try:
         ticket = await seerr.get_issue(ticket_id, as_plex_token=None if is_admin else token)
         if not is_admin and token is not None and viewer_id is not None:
-            link = await ctx.bot_data["store"].get(viewer_id)
-            own = (link is not None and isinstance(ticket.created_by_id, int)
-                   and ticket.created_by_id == link.seerr_id)
+            try:
+                own = filed_by_link(
+                    await ctx.bot_data["store"].get(viewer_id), ticket)
+            except Exception:
+                logger.exception("couldn't read the Link of %s to decide on "
+                                 "Close for #%d", viewer_id, ticket_id)
         if is_admin:  # a Reporter never sees their own playback details
             # Neither lookup raises, and both are time-limited.
             playback, languages = await asyncio.gather(

@@ -232,16 +232,18 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
 
     # Always offer History (the full comment chain); add Reply while open.
     ticket_status = (ticket.get("issue_status") or "").upper()
-    row = []
-    if ticket_status == "OPEN":
-        row.append(InlineKeyboardButton("💬 Reply", callback_data=f"{TK_REPLY}:{ticket_id}"))
-    row.append(InlineKeyboardButton("📜 History", callback_data=f"{TK_OPEN}:{ticket_id}"))
-    reply_kb = InlineKeyboardMarkup([row])
+    is_open = ticket_status == "OPEN"
+    reply_button = InlineKeyboardButton(
+        "💬 Reply", callback_data=f"{TK_REPLY}:{ticket_id}")
+    history_button = InlineKeyboardButton(
+        "📜 History", callback_data=f"{TK_OPEN}:{ticket_id}")
+    reply_kb = InlineKeyboardMarkup(
+        [[reply_button, history_button] if is_open else [history_button]])
     # The Reporter's own DM on an open Ticket also offers Close (the Admin
     # has theirs on the Ticket card).
-    reporter_kb = (InlineKeyboardMarkup([
-        [*row[:-1], reporter_close_button(ticket_id), row[-1]]])
-        if ticket_status == "OPEN" else reply_kb)
+    reporter_kb = (InlineKeyboardMarkup([[
+        reply_button, reporter_close_button(ticket_id), history_button]])
+        if is_open else reply_kb)
 
     async def _notify(chat_id: int, who: str) -> None:
         try:

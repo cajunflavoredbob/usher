@@ -1820,6 +1820,14 @@ class UserStore:
                           "WHERE ticket_id = ?", (ticket_id,))
         await self._run(_do)
 
+    async def clear_ticket_followup_answered(self, ticket_id: int) -> None:
+        """Take the Reporter's answered mark back (a cancelled comment prompt)."""
+        def _do() -> None:
+            with self._conn() as c:
+                c.execute("UPDATE ticket_followups SET answered = 0 "
+                          "WHERE ticket_id = ?", (ticket_id,))
+        await self._run(_do)
+
     async def reopen_ticket_followup(self, ticket_id: int) -> None:
         """The Ticket was reopened in Seerr: clear the closed flag so the job
         walks it again. Steps already sent stay sent."""

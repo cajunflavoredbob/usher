@@ -21,7 +21,8 @@ from seerr import ISSUE_STATUS_RESOLVED, PlexTokenInvalidError, SeerrClient
 
 from bot.ask_admin import (DEFAULT_ASK_LABEL, SUBTITLE_ASK_LABEL,
                            ask_admin_button, is_subtitle_ticket)
-from bot.callback_prefixes import RESOLVE, TK_OPEN, TK_REPORTER_CLOSE
+from bot.callback_prefixes import RESOLVE, TK_OPEN
+from bot.hub import try_again_button
 from bot.ticket_reporter import read_ticket_reporter
 from bot.shared import (
     REPLACED_PROMPT_TEXT,
@@ -30,8 +31,10 @@ from bot.shared import (
     AWAIT_COMMENT,
     RELINK_RESUME_EXECUTORS,
     end_action,
+    filed_by_link,
     mark_followup,
     record_btn,
+    reporter_close_data,
     prompt_plex_relink,
     token_for,
     try_begin_action,
@@ -57,6 +60,9 @@ _REPLACED_CHATS_KEY = "awaiting_comment_replaced"
 _NOTE_FOR_KEY = "awaiting_comment_note_for"
 # The keyboard the tapped message carried, put back by /cancel.
 _PROMPT_KB_KEY = "awaiting_comment_kb"
+# The Ticket whose follow-up this prompt's tap marked answered (it was not
+# before), so /cancel can take the mark back.
+_MARKED_KEY = "awaiting_comment_marked"
 # Shown on a prompt whose Reporter read ended after a newer prompt, /cancel or
 # a timeout took its markers.
 _PROMPT_CLOSED_TEXT = "That reply prompt is no longer open."
@@ -77,6 +83,7 @@ def _clear_comment_prompt(ctx, update) -> None:
         ctx.user_data.pop(_COMMENT_CHAT_KEY, None)
         ctx.user_data.pop(_NOTE_FOR_KEY, None)
         ctx.user_data.pop(_PROMPT_KB_KEY, None)
+        ctx.user_data.pop(_MARKED_KEY, None)
 
 
 async def _resolve_timeout(update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
@@ -154,6 +161,18 @@ async def mark_followup_for(ctx, ticket_id: int, user_id: int) -> None:
         await mark_followup(ctx.bot_data, ticket_id)
 
 
+def _ticket_end_markup(ticket_id: int,
+                       retry: Optional[str] = None) -> InlineKeyboardMarkup:
+    """The end of a Reporter Close that leaves the Ticket open or unchecked:
+    "⬅️ Ticket" (the Ticket card), with Try again (callback `retry`) before it
+    when the step failed."""
+    row = [InlineKeyboardButton("⬅️ Ticket",
+                                callback_data=f"{TK_OPEN}:{ticket_id}")]
+    if retry is not None:
+        row.insert(0, try_again_button(retry))
+    return InlineKeyboardMarkup([row])
+
+
 async def reporter_identity(q, ctx, user_id: int):
     """(is_admin, token) for a Reporter acting on a Ticket, or None after
     telling them (on `q`'s message) why they cannot. Same identity gate as
@@ -172,12 +191,14 @@ async def reporter_identity(q, ctx, user_id: int):
 
 async def close_as_reporter(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                             ticket_id: int, token: Optional[str],
-                            is_admin: bool = False) -> None:
+                            is_admin: bool = False,
+                            retry: Optional[str] = None) -> None:
     """Close the Ticket on behalf of the Reporter who tapped "Yes, close it"
     (the completion message's button, or the follow-up's) and mark its
     follow-up record answered and closed. For an Admin (`is_admin`) the
     Ticket is read first: on a Ticket that is someone else's, or whose it
-    is can't be told, the confirmation does not thank them."""
+    is can't be told, the confirmation does not thank them. With `retry` (the
+    Reporter's Close), a failed close offers Try again and the Ticket card."""
     q = update.callback_query
     # Double-tap guard + immediate working state, mirroring
     # tk_close_direct: with concurrent_updates a second tap raced the
@@ -200,7 +221,10 @@ async def close_as_reporter(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             return
         except Exception as exc:
             logger.exception("resolve_issue failed")
-            await q.edit_message_text(f"Couldn't close ticket #{ticket_id}. {user_friendly_message(exc)}")
+            await q.edit_message_text(
+                f"Couldn't close ticket #{ticket_id}. {user_friendly_message(exc)}",
+                reply_markup=(_ticket_end_markup(ticket_id, retry)
+                              if retry is not None else None))
             return
         await mark_followup_for(ctx, ticket_id, update.effective_user.id)
         await mark_followup(ctx.bot_data, ticket_id, closed=True)
@@ -240,36 +264,51 @@ async def tk_reporter_close(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
     except Exception as exc:
         logger.exception("couldn't read ticket #%d to close it", ticket_id)
         await q.edit_message_text(
-            f"Couldn't check ticket #{ticket_id}. {user_friendly_message(exc)}")
+            f"Couldn't check ticket #{ticket_id}. {user_friendly_message(exc)}",
+            reply_markup=_ticket_end_markup(ticket_id, q.data))
         return
-    filed_by = getattr(issue, "created_by_id", None)
-    if (link is None or not isinstance(filed_by, int)
-            or filed_by != link.seerr_id):
+    if not filed_by_link(link, issue):
         await q.edit_message_text(
             f"Only the person who filed ticket #{ticket_id} can close it here.")
         return
     if issue.status == ISSUE_STATUS_RESOLVED:
         await mark_followup(ctx.bot_data, ticket_id, closed=True)
-        await q.edit_message_text(f"Ticket #{ticket_id} is already closed.")
+        await q.edit_message_text(f"Ticket #{ticket_id} is already closed.",
+                                  reply_markup=_ticket_end_markup(ticket_id))
         return
     if step == "yes":
-        await close_as_reporter(update, ctx, ticket_id, token)
+        await close_as_reporter(update, ctx, ticket_id, token,
+                                retry=reporter_close_data(ticket_id, "yes"))
     elif step == "no":
         await q.edit_message_text(
             f"OK, ticket #{ticket_id} stays open.",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
-                "📜 History", callback_data=f"{TK_OPEN}:{ticket_id}")]]))
+            reply_markup=_ticket_end_markup(ticket_id))
     else:
         await q.edit_message_text(
             f"Close ticket #{ticket_id}?",
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton(
                     "✅ Yes, close it",
-                    callback_data=f"{TK_REPORTER_CLOSE}:{ticket_id}:yes"),
+                    callback_data=reporter_close_data(ticket_id, "yes")),
                 InlineKeyboardButton(
                     "↩️ Keep it open",
-                    callback_data=f"{TK_REPORTER_CLOSE}:{ticket_id}:no"),
+                    callback_data=reporter_close_data(ticket_id, "no")),
             ]]))
+
+
+async def _mark_answered_at_tap(ctx, ticket_id: int, user_id: int) -> bool:
+    """Mark the follow-up answered for its Reporter; True when this call set
+    the mark (it was not set before)."""
+    try:
+        row = await ctx.bot_data["store"].get_ticket_followup(ticket_id)
+    except Exception:
+        logger.exception("couldn't read ticket #%d's follow-up record",
+                         ticket_id)
+        return False
+    if row is None or row.user_id != user_id or getattr(row, "answered", False):
+        return False
+    await mark_followup_for(ctx, ticket_id, user_id)
+    return True
 
 
 async def resolve_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
@@ -326,9 +365,15 @@ async def resolve_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     ctx.user_data["awaiting_comment_for"] = ticket_id
     ctx.user_data[_COMMENT_CHAT_KEY] = chat_id
     ctx.user_data.pop(_NOTE_FOR_KEY, None)
-    # The buttons the prompt replaces, for /cancel to give back. The follow-up
-    # is marked answered when the comment is sent, not by this tap.
+    # The buttons the prompt replaces, for /cancel to give back.
     ctx.user_data[_PROMPT_KB_KEY] = getattr(q.message, "reply_markup", None)
+    # Still broken: mark the follow-up answered now (the Reporter's own tap
+    # only). /cancel takes back a mark this tap made; a timeout keeps it.
+    user_id = update.effective_user.id
+    if await _mark_answered_at_tap(ctx, ticket_id, user_id):
+        ctx.user_data[_MARKED_KEY] = ticket_id
+    elif ctx.user_data.get(_MARKED_KEY) != ticket_id:
+        ctx.user_data.pop(_MARKED_KEY, None)
     if not is_admin:
         await q.edit_message_text(
             "Sorry it's still broken. What's still wrong? "
@@ -486,10 +531,20 @@ RELINK_RESUME_EXECUTORS["resolve_comment"] = _resume_resolve_comment
 async def resolve_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     # A prompt this chat owns gives its buttons back, so a mistaken "add a
     # comment" does not lose Yes, close it.
-    keyboard = (ctx.user_data.get(_PROMPT_KB_KEY)
-                if _owns_comment_prompt(ctx, update) else None)
+    owns = _owns_comment_prompt(ctx, update)
+    keyboard = ctx.user_data.get(_PROMPT_KB_KEY) if owns else None
+    marked = ctx.user_data.get(_MARKED_KEY) if owns else None
     _clear_comment_prompt(ctx, update)
-    await update.effective_message.reply_text("Cancelled.", reply_markup=keyboard)
+    if marked is not None:
+        try:
+            await ctx.bot_data["store"].clear_ticket_followup_answered(marked)
+        except Exception:
+            logger.exception("couldn't take back ticket #%d's answered mark",
+                             marked)
+    sent = await update.effective_message.reply_text(
+        "Cancelled.", reply_markup=keyboard)
+    if keyboard is not None:
+        record_btn(ctx.application, update.effective_user.id, sent)
     return ConversationHandler.END
 
 

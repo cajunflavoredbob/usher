@@ -17,7 +17,7 @@ from bot.resolve_flow import (resolve_cancel, resolve_comment, resolve_start,
                               tk_reporter_close)
 from bot.shared import (AWAIT_COMMENT, BTN_HISTORY_MAX, global_btn_gate,
                         record_btn, ticket_detail_kb)
-from bot.tickets import _build_ticket_detail
+from bot.tickets import _build_ticket_detail, tk_open
 from bot.webhook_handlers import handle_seerr_comment
 from seerr import ISSUE_STATUS_RESOLVED
 from tests._handler_harness import make_ctx, make_link, make_update
@@ -86,7 +86,9 @@ async def test_keep_it_open_closes_nothing():
     await tk_reporter_close(upd, ctx)
     ctx.bot_data["seerr"].resolve_issue.assert_not_called()
     assert "stays open" in _texts(upd)[-1]
-    assert _cbs(upd.callback_query.edits[-1]["reply_markup"]) == ["tkopen:5"]
+    markup = upd.callback_query.edits[-1]["reply_markup"]
+    assert _cbs(markup) == ["tkopen:5"]
+    assert markup.inline_keyboard[0][0].text == "⬅️ Ticket"
 
 
 @pytest.mark.parametrize("data", ["tkrc:5", "tkrc:5:yes", "tkrc:5:no"])
@@ -97,6 +99,7 @@ async def test_a_linked_user_who_did_not_file_it_is_refused(data):
     ctx.bot_data["seerr"].resolve_issue.assert_not_called()
     ctx.bot_data["store"].mark_ticket_followup_closed.assert_not_called()
     assert "Only the person who filed ticket #5" in _texts(upd)[-1]
+    assert upd.callback_query.edits[-1].get("reply_markup") is None
 
 
 async def test_a_ticket_whose_creator_cannot_be_told_is_refused():
@@ -128,6 +131,7 @@ async def test_an_already_closed_ticket_is_told_so_and_not_closed_again():
     ctx.bot_data["seerr"].resolve_issue.assert_not_called()
     ctx.bot_data["store"].mark_ticket_followup_closed.assert_awaited_once_with(5)
     assert _texts(upd) == ["Ticket #5 is already closed."]
+    assert _cbs(upd.callback_query.edits[-1]["reply_markup"]) == ["tkopen:5"]
 
 
 async def test_a_ticket_that_cannot_be_read_is_not_closed():
@@ -136,6 +140,26 @@ async def test_a_ticket_that_cannot_be_read_is_not_closed():
     await tk_reporter_close(upd, ctx)
     ctx.bot_data["seerr"].resolve_issue.assert_not_called()
     assert "Couldn't check ticket #5" in _texts(upd)[-1]
+    assert _cbs(upd.callback_query.edits[-1]["reply_markup"]) == [
+        "tkrc:5:yes", "tkopen:5"]
+
+
+async def test_a_close_that_fails_offers_try_again_and_the_ticket():
+    upd, ctx = _tap("tkrc:5:yes"), _ctx()
+    ctx.bot_data["seerr"].resolve_issue.side_effect = RuntimeError("down")
+    await tk_reporter_close(upd, ctx)
+    assert "Couldn't close ticket #5" in _texts(upd)[-1]
+    markup = upd.callback_query.edits[-1]["reply_markup"]
+    assert _cbs(markup) == ["tkrc:5:yes", "tkopen:5"]
+    assert markup.inline_keyboard[0][1].text == "⬅️ Ticket"
+
+
+async def test_a_user_opens_their_own_ticket_from_a_dm_through_the_ticket_button():
+    upd = _tap("tkopen:7")
+    ctx = _ctx()
+    await tk_open(upd, ctx)
+    sent = upd.callback_query.message.reply_calls[-1]
+    assert "tkrc:7" in _cbs(sent["reply_markup"])
 
 
 # --- the Close on the card ----------------------------------------------------
@@ -158,6 +182,15 @@ async def test_the_ticket_view_has_close_for_who_filed_it_and_not_for_others():
         _ctx(issue=_issue(status=ISSUE_STATUS_RESOLVED)), 7, False, "plex-abc",
         REPORTER)
     assert "tkrc:7" not in _cbs(closed[1])
+
+
+async def test_a_store_failure_while_deciding_on_close_leaves_the_button_out():
+    ctx = _ctx()
+    ctx.bot_data["store"].get.side_effect = RuntimeError("db")
+    text, kb = await _build_ticket_detail(ctx, 7, False, "plex-abc", REPORTER)
+    assert "Couldn't load" not in text
+    assert kb is not None and "tkrc:7" not in _cbs(kb)
+    assert "tkr:7" in _cbs(kb)
 
 
 async def test_the_admins_view_keeps_the_admin_close_only():
@@ -295,26 +328,31 @@ async def test_cancel_gives_the_buttons_back():
         "resolve:5:yes", "resolve:5:no", "askadm:5"]
 
 
+async def test_cancels_restored_buttons_are_recorded_for_the_gate():
+    ctx = await _tap_no()
+    upd = make_update(text="/cancel", user_id=REPORTER)
+    await resolve_cancel(upd, ctx)
+    entries = ctx.application.bot_data["btn_msgs"][REPORTER]
+    assert len(entries) == 1
+
+
 async def test_cancel_with_nothing_open_gives_no_buttons():
     upd = make_update(text="/cancel", user_id=REPORTER)
     await resolve_cancel(upd, _ctx())
     assert upd.effective_message.reply_calls[0].get("reply_markup") is None
 
 
-async def test_the_followup_is_not_marked_answered_until_the_comment_is_sent():
+async def test_tapping_add_a_comment_marks_the_followup_answered_for_the_reporter():
     ctx = await _tap_no()
-    store = ctx.bot_data["store"]
-    store.mark_ticket_followup_answered.assert_not_called()
-    await resolve_cancel(make_update(text="/cancel", user_id=REPORTER), ctx)
-    store.mark_ticket_followup_answered.assert_not_called()
+    ctx.bot_data["store"].mark_ticket_followup_answered.assert_awaited_once_with(5)
 
 
-async def test_sending_the_comment_marks_it_answered_for_the_reporter():
+async def test_sending_the_comment_keeps_it_answered_for_the_reporter():
     ctx = await _tap_no()
     await resolve_comment(make_update(text="still no sound",
                                       user_id=REPORTER), ctx)
     ctx.bot_data["seerr"].add_issue_comment.assert_awaited_once()
-    ctx.bot_data["store"].mark_ticket_followup_answered.assert_awaited_once_with(5)
+    ctx.bot_data["store"].mark_ticket_followup_answered.assert_awaited_with(5)
 
 
 async def test_an_admins_comment_does_not_mark_the_reporters_followup():
@@ -323,11 +361,4 @@ async def test_an_admins_comment_does_not_mark_the_reporters_followup():
                           "awaiting_comment_chat": 100})
     await resolve_comment(make_update(text="note", user_id=ADMIN), ctx)
     ctx.bot_data["seerr"].add_issue_comment.assert_awaited_once()
-    ctx.bot_data["store"].mark_ticket_followup_answered.assert_not_called()
-
-
-async def test_a_comment_that_fails_does_not_mark_it_answered():
-    ctx = await _tap_no()
-    ctx.bot_data["seerr"].add_issue_comment.side_effect = RuntimeError("down")
-    await resolve_comment(make_update(text="x", user_id=REPORTER), ctx)
     ctx.bot_data["store"].mark_ticket_followup_answered.assert_not_called()
