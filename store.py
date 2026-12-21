@@ -959,8 +959,8 @@ class UserStore:
             # when unknown (movies, and cards made before this column).
             ("seasons", "ALTER TABLE request_watches ADD COLUMN seasons TEXT"),
             # JSON list of the download ids the card's Stuck line is about;
-            # NULL when none is remembered (the line is not showing, or it was
-            # painted before this column).
+            # NULL when none is remembered (for example the line is not
+            # showing, or it was painted before this column).
             ("stuck_ids", "ALTER TABLE request_watches ADD COLUMN stuck_ids TEXT"),
         ],
         "user_mapping": [

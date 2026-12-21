@@ -402,9 +402,10 @@ async def _line_after_stuck_exit(ctx, store: UserStore, card: dict,
     """The line for a card that showed the Stuck line once its download left
     the queue: PLEX_WAIT_LINE when the app's history holds an import of it and
     every requested episode has a file (a movie: any import), PART_IMPORTED_LINE
-    when an episode has no file or the episodes cannot be read, LOOKING_LINE
-    when the history holds no import of it. None (the card is left alone) when
-    the history, the app client or the stored grab time cannot be used.
+    when an episode has no file, the episodes cannot be read or the requested
+    seasons have no episodes, LOOKING_LINE when the history holds no import of
+    it. None (the card is left alone) when the history, the app client or the
+    stored grab time cannot be used.
 
     Only an import recorded since the card started grabbing counts. The
     download must be one remembered on the card when its Stuck line was
@@ -491,8 +492,9 @@ async def _poll_one(ctx, store: UserStore, card: dict) -> None:
         # The same when the card showed the stuck line and the download left
         # the queue: the stuck line and its Ping the Admin button must not
         # stay. Imported (the Admin's Import, or in the app) is told from
-        # removed first (by the download ids remembered on the card); a read
-        # that fails claims neither.
+        # removed first (by the download ids remembered on the card or still
+        # stored as its Stuck rows, else by the Request alone); a read that
+        # fails claims neither.
         if card["last_progress"] in (STUCK_CARD_LINE, STUCK_CARD_LINE_ADMIN):
             line = await _line_after_stuck_exit(ctx, store, card, arr_id)
         elif card["last_progress"].startswith("⚠️"):

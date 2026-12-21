@@ -1129,7 +1129,7 @@ async def _stuck_line_painted_then_row_deleted(store):
     return ctx, cid
 
 
-async def test_an_earlier_import_of_another_download_is_not_the_stuck_one_after_its_row_is_gone(
+async def test_an_import_of_another_download_is_not_the_stuck_one_after_its_row_is_gone(
         fresh_store):
     ctx, cid = await _stuck_line_painted_then_row_deleted(fresh_store)
     _after_exit(ctx, [_import_rec(did="OTHER")], [_ep(2, True)])
@@ -1144,9 +1144,11 @@ async def test_an_import_of_the_stuck_download_counts_after_its_row_is_gone(
                 [_ep(2, True)])
     (call,) = await _poll_card(ctx, fresh_store, cid, None, last=STUCK_CARD_LINE)
     assert call.kwargs["text"].split("\n")[1] == PLEX_WAIT_LINE
+    (card,) = await fresh_store.list_progress_cards()
+    assert card["stuck_ids"] is None
 
 
-async def test_the_remembered_stuck_download_goes_when_the_card_moves_on(
+async def test_the_remembered_stuck_download_goes_when_the_card_is_back_to_a_normal_progress_line(
         fresh_store):
     ctx, cid = await _stuck_request(fresh_store)
     await _poll_card(ctx, fresh_store, cid, _PROGRESS)
