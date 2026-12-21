@@ -84,7 +84,7 @@ async def test_delete_without_search_is_reported_and_user_is_not_told_downloaded
     kw = ctx.bot.send_message.call_args.kwargs
     assert "downloaded" not in kw["text"]
     assert "The Admin has been told" not in kw["text"]
-    assert "can't follow a new download" in kw["text"]
+    assert "can't track a new download" in kw["text"]
     assert "Ask the Admin for a new copy" in kw["text"]
     assert "given back" in kw["text"]
     buttons = [b.callback_data for row in kw["reply_markup"].inline_keyboard
