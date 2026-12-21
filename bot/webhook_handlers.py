@@ -737,7 +737,7 @@ async def handle_seerr_media(app: Application, payload: dict) -> None:
                       nt, request_id,
                       seerr_link(cfg.seerr_public_url, media)))
     if nt == "MEDIA_FAILED" and queued is not None and queued.final:
-        # Said now; the job ends the row without repeating it.
+        # Handled now, as the switches allow; the job ends the row without a word.
         try:
             await app.bot_data["store"].mark_failed_retry_told(request_id)
         except Exception:

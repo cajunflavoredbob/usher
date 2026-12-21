@@ -2,7 +2,7 @@
 
 The MEDIA_FAILED webhook adds a row to the failed_retries table (see
 `enqueue_failed_request`) when the switch is on. A job every 10 minutes reads
-each due row's Request in Seerr first: any state but failed deletes the row
+each due row that is not told in Seerr first: any state but failed deletes the row
 quietly (settled, retried by the Admin, or gone). A Request still failed gets
 Seerr's own retry; a 409 from it also deletes the row. The schedule is 1 hour,
 6 hours, then 24 hours for every try after. The try is written to the row before
@@ -64,7 +64,8 @@ class FinalTexts(NamedTuple):
 
 def is_admin_chat(admin_id: Optional[int], chat_id: Optional[int]) -> bool:
     """Whether `chat_id` is the Admin's: the one rule for "the Admin is the
-    Requester", used by the webhook and the job."""
+    Requester", used by the webhook's final-failure branch and
+    the job's give-up."""
     return bool(admin_id) and chat_id == admin_id
 
 
@@ -118,8 +119,9 @@ async def enqueue_failed_request(
     requester_seerr_id: Optional[int], now: Optional[datetime] = None,
 ) -> Optional[Queued]:
     """Add (or refresh) the failed Request's row when auto-retry is on.
-    Returns the seconds until its next try; or a final Queued (wait_s None)
-    when the tries allowed are used up or the final failure was already said
+    Returns a Queued whose wait_s is the seconds until its next try; or a
+    final Queued (wait_s None)
+    when the tries allowed are used up or the webhook already handled the final failure
     (the row stays, so a repeat webhook is final too); or None when nothing
     was queued (switch off, no request id, or the store failed)."""
     cfg = app.bot_data["settings_store"].settings
@@ -200,7 +202,7 @@ async def _process(app, row: FailedRetry, tries_allowed: int,
     seerr = app.bot_data["seerr"]
     store = app.bot_data["store"]
     if row.told:
-        # The final failure was said by the webhook; nothing left to do.
+        # The webhook handled the final failure; nothing left to do.
         await store.delete_failed_retry(row.request_id)
         logger.info("Auto-retry: Request #%d already told; row removed",
                     row.request_id)

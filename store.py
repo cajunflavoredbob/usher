@@ -233,7 +233,7 @@ class FailedRetry:
     requester_seerr_id: Optional[int]
     tries: int                         # retries already made
     next_try_at: str                   # UTC, "%Y-%m-%d %H:%M:%S"
-    told: bool = False                 # the final failure was already said
+    told: bool = False                 # the webhook handled the final failure
 
 
 @dataclass
@@ -1025,8 +1025,8 @@ class UserStore:
             ("reporter_telegram_id", "ALTER TABLE pending_autofixes ADD COLUMN reporter_telegram_id INTEGER"),
         ],
         "failed_retries": [
-            # 1 once the final failure was said to the Requester and Admin;
-            # a row made before this column reads as not told.
+            # 1 once the webhook handled the final failure (its messages go
+            # out as the switches allow); a row made before this column reads as not told.
             ("told", "ALTER TABLE failed_retries ADD COLUMN told INTEGER NOT NULL DEFAULT 0"),
         ],
         "broadcasts": [
@@ -1618,8 +1618,8 @@ class UserStore:
         return FailedRetry(*row[:-1], bool(row[-1])) if row else None
 
     async def mark_failed_retry_told(self, request_id: int) -> None:
-        """Record that the final failure was said; the job then ends the row
-        without a word."""
+        """Record that the webhook handled the final failure; the job then
+        ends the row without a word."""
         def _do() -> None:
             with self._conn() as c:
                 c.execute("UPDATE failed_retries SET told = 1 "

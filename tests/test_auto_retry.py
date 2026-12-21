@@ -310,7 +310,7 @@ async def test_a_failure_after_the_job_ended_the_row_starts_a_new_schedule(
     assert (row.tries, row.told) == (0, False)
 
 
-async def test_a_failure_landing_before_the_schedule_write_is_final(
+async def test_a_failure_landing_during_the_retry_call_sees_the_raised_count_and_is_final(
         fresh_store):
     # Seerr fires the failure webhook while the job still awaits its retry.
     app = await _webhook_app(fresh_store, tries=1)
@@ -330,7 +330,7 @@ async def test_a_failure_landing_before_the_schedule_write_is_final(
     assert (row.tries, row.told) == (1, True)
 
 
-async def test_a_409_after_the_schedule_write_still_deletes_the_row(
+async def test_a_409_from_the_retry_deletes_the_row(
         fresh_store):
     app = _app(fresh_store)
     _seerr(app, retry_error=PermanentAPIError("conflict", status_code=409))
