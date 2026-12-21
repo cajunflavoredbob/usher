@@ -13,7 +13,7 @@ from __future__ import annotations
 import html
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 from telegram import InlineKeyboardMarkup
@@ -505,16 +505,24 @@ def _episode_list(episodes: list[tuple[int, int]]) -> str:
     return ", ".join(labels[:-1]) + " and " + labels[-1]
 
 
-def _told_before(pinged_at, added_at) -> bool:
-    """True when the person's "Now available" DM (pinged_at) came at or after
-    the episode was recorded (added_at). Both are UTC 'YYYY-MM-DD HH:MM:SS';
-    anything unreadable or missing is False, so the episode DM goes out."""
+# new_content.added_at is when the poller recorded the episode, not when it
+# was imported: the 15-minute poll (and Tautulli's retries) can trail the
+# "Now available" DM that Seerr's Plex scan triggers. An episode recorded up to
+# this long after that DM counts as part of the same arrival.
+ARRIVAL_WINDOW = timedelta(hours=1)
+
+
+def _covered_by_now_available(pinged_at, added_at) -> bool:
+    """True when the episode was recorded no later than ARRIVAL_WINDOW after
+    the person's "Now available" DM (pinged_at), so that DM already told them.
+    Both are UTC 'YYYY-MM-DD HH:MM:SS'; anything unreadable or missing is
+    False, so the episode DM goes out."""
     try:
         told = datetime.strptime(str(pinged_at), "%Y-%m-%d %H:%M:%S")
         added = datetime.strptime(str(added_at), "%Y-%m-%d %H:%M:%S")
     except ValueError:
         return False
-    return told >= added
+    return added <= told + ARRIVAL_WINDOW
 
 
 async def _arrival_times(store, tmdb_id: int, show: dict,
@@ -564,7 +572,7 @@ async def send_follow_pings(app) -> None:
             told, added = await _arrival_times(store, tmdb_id, show, followers)
             for chat_id in followers:
                 eps = [ep for ep, i in zip(show["eps"], show["ids"])
-                       if not _told_before(told.get(chat_id), added.get(i))]
+                       if not _covered_by_now_available(told.get(chat_id), added.get(i))]
                 if not eps:
                     continue  # their "Now available" DM covered these
                 text = (f"📺 New on the server: <b>{html.escape(show['title'])}</b>"

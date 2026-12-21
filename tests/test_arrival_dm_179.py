@@ -16,7 +16,8 @@ ADMIN_ID = 999
 SHOW = 1396
 T0 = "2026-12-01 10:00:00"
 EARLY = "2026-12-01 09:00:00"
-LATE = "2026-12-01 11:00:00"
+SOON = "2026-12-01 10:20:00"
+LATE = "2026-12-01 12:00:00"
 
 
 async def _link(store, tid):
@@ -189,3 +190,24 @@ async def test_pinged_in_the_same_second_as_the_episode_counts_as_told(
     app = _app(fresh_store)
     await send_follow_pings(app)
     assert _sent(app) == []
+
+
+async def test_an_episode_recorded_minutes_after_the_dm_is_left_out(
+        fresh_store):
+    await _subscribe(fresh_store, 42)
+    await _episode(fresh_store, 1, 1, 1, SOON)
+    await _told(fresh_store, 42, T0)
+    app = _app(fresh_store)
+    await send_follow_pings(app)
+    assert _sent(app) == []
+
+
+async def test_the_window_is_one_hour_after_the_dm(fresh_store):
+    await _subscribe(fresh_store, 42)
+    await _episode(fresh_store, 1, 1, 1, "2026-12-01 11:00:00")
+    await _episode(fresh_store, 2, 1, 2, "2026-12-01 11:00:01")
+    await _told(fresh_store, 42, T0)
+    app = _app(fresh_store)
+    await send_follow_pings(app)
+    [(_, text)] = _sent(app)
+    assert "S01E02" in text and "S01E01" not in text
