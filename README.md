@@ -126,7 +126,7 @@ Each user DMs the bot once and signs in with Plex, so there are no Seerr or Plex
 
 The bot walks them through a Plex authorization (desktop opens the auth page; mobile copies an auth link to paste into a browser, with a `plex.tv/link` code fallback). Once approved, Usher signs the user into Seerr with their Plex token and stores the encrypted Link in `/data/mappings.sqlite`. After that, `/request`, `/issue` and `/tickets` work in DM or any group the bot is in.
 
-The user's Plex account must be shared into your Seerr instance. If it isn't, the bot says so and offers an Ask for access button that sends the Admin an Access ask. Unlinking from the Account Hub (or `/unlink`) removes the stored token at any time.
+The user's Plex account must be shared into your Seerr instance. If it isn't, the bot says so and offers an Ask for access button that sends the Admin an Access ask. Unlinking from the Account Hub (or `/unlink`) removes the stored token at any time, after a confirm that says what goes away.
 
 ## Example conversation
 

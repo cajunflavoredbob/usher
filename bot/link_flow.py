@@ -596,9 +596,12 @@ async def link_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     return ConversationHandler.END
 
 
+_NOT_LINKED_TEXT = "You weren't linked."
+
+
 async def _do_unlink(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> str:
-    """The confirm's yes (typed or Hub): unlink the user
-    and return the reply text."""
+    """Unlink the user and return the reply text. Called from
+    account_unlink_go."""
     store: UserStore = ctx.bot_data["store"]
     # A voluntary unlink is an intent to abandon whatever was interrupted;
     # only the recovery-button path (cmd_relink) keeps the resume marker.
@@ -612,8 +615,6 @@ async def _do_unlink(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> str:
         )
     return _NOT_LINKED_TEXT
 
-
-_NOT_LINKED_TEXT = "You weren't linked."
 
 # What each line needs the Admin's Link for: Invite and Shares and /uninvite
 # stop at invite_flow._admin_gate or its own link check, the Share expiry job
@@ -641,8 +642,9 @@ def _unlink_yes_button() -> InlineKeyboardButton:
 
 
 async def cmd_unlink(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Typed /unlink: ask first. Yes and Keep are recorded with the button
-    gate, so in a group only the person it was sent to can tap them."""
+    """Typed /unlink: ask first. The confirm is recorded with record_btn; in
+    a group the gate's owner check lets only the person it replies to tap Yes
+    or Keep."""
     store: UserStore = ctx.bot_data["store"]
     user_id = update.effective_user.id
     if await store.get(user_id) is None:
@@ -701,8 +703,9 @@ async def cmd_account(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def account_unlink(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Account Hub 'Unlink' tap (also on an older message): the confirm,
-    edited into the same message. Nothing is removed until the yes."""
+    """Account Hub 'Unlink' tap: the confirm, edited into the same message.
+    Nothing is removed until the yes. An Unlink button from before this
+    change, still inside the button gate's window, opens the confirm too."""
     q = update.callback_query
     await q.answer()
     user_id = update.effective_user.id
