@@ -257,7 +257,7 @@ async def test_cancel_ends_the_typing_and_changes_nothing(store):
     assert store.settings.time_zone == ""
 
 
-async def test_a_tap_on_the_card_while_typing_ends_the_typing_and_acts():
+async def test_the_typing_state_has_a_tap_handler_matching_the_card_buttons():
     conv = _zone_conversation()
     taps = [h for h in conv.states[ZONE_TEXT]
             if isinstance(h, CallbackQueryHandler)]
@@ -275,7 +275,7 @@ async def test_a_tap_on_another_card_while_typing_ends_the_typing(store):
     assert key not in conv._conversations
 
 
-async def test_a_tap_on_the_zone_card_itself_keeps_the_typing(store):
+async def test_a_tap_on_a_settings_button_is_left_to_the_conversation(store):
     conv = _zone_conversation()
     ctx = _ctx(store)
     ctx.application.bot_data["conversations"] = {"time_zone": conv}

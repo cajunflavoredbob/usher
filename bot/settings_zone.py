@@ -5,7 +5,9 @@ their DM as a city or zone name (a conversation, ended by a save, /cancel or a
 timeout). One match is saved at once; several come back as buttons.
 
 The setting is `time_zone`, the one the panel edits, saved through
-bot.settings_save. Every handler runs the Admin-and-DM gate first."""
+bot.settings_save. zone_start, zone_text and zone_cancel run the
+Admin-and-DM gate first, and zone_card and zone_leave are reached through
+settings_card, which runs it."""
 from __future__ import annotations
 
 import html
@@ -174,8 +176,10 @@ async def zone_leave(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
 
 async def zone_end_on_other_tap(update: Update,
                                 ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """TypeHandler before the handlers: a tap on any button that is not this
-    card's own ends the typing, and the tap then runs as it would anyway."""
+    """TypeHandler before the handlers (group -3, bot/app.py): a tap whose
+    data does not start with the Settings prefix (adst) ends the typing, and
+    the tap then runs as it would anyway. Taps on Settings buttons are ended
+    by zone_leave."""
     q = update.callback_query
     if q is None or ZONE_ADST.match(q.data or ""):
         return
