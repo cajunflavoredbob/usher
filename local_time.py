@@ -7,7 +7,9 @@ folder name.
 The Admin picks one in the panel (settings `time_zone`). When none is saved,
 or the saved name is unknown, the container's own zone is used. A zone here is
 a `tzinfo`, or None for "the system's own rules, date by date" (what the
-`astimezone()` and `fromtimestamp()` calls do when given no zone). Callers read
+`astimezone()` and `fromtimestamp()` calls do when given no zone). With no
+zone chosen and no usable TZ, times are aware on the system's own zone, asked
+date by date (`now_local(None)`). Callers read
 the saved name at the moment they need it, so a change applies without a
 restart.
 
@@ -112,7 +114,11 @@ class _SystemZone(tzinfo):
 
     def fromutc(self, dt):
         local = _utc_to_local(dt.replace(tzinfo=timezone.utc))
-        return local.replace(tzinfo=self)
+        wall = local.replace(tzinfo=None, fold=0)
+        first = _wall_to_local(wall).utcoffset()
+        # The second occurrence of a repeated hour reads differently at fold=0.
+        return wall.replace(tzinfo=self,
+                            fold=int(local.utcoffset() != first))
 
 
 _SYSTEM_ZONE = _SystemZone()

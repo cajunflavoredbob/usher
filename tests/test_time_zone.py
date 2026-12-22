@@ -418,10 +418,15 @@ def _system_is(monkeypatch, name):
     """Pretend the system's own zone is `name` (the seam the real system
     reads go through)."""
     zone = ZoneInfo(name)
+
+    def fixed(local):  # like astimezone(): a fixed offset, fold dropped
+        return local.replace(tzinfo=timezone(local.utcoffset(), local.tzname()),
+                             fold=0)
+
     monkeypatch.setattr(local_time, "_wall_to_local",
-                        lambda naive: naive.replace(tzinfo=zone))
+                        lambda naive: fixed(naive.replace(tzinfo=zone)))
     monkeypatch.setattr(local_time, "_utc_to_local",
-                        lambda aware: aware.astimezone(zone))
+                        lambda aware: fixed(aware.astimezone(zone)))
 
 
 def _no_zone(monkeypatch, ctx=None):
@@ -483,6 +488,25 @@ def test_the_system_zone_follows_daylight_saving_date_by_date(monkeypatch):
     summer = local_time.now_local(None)
     assert winter.utcoffset().total_seconds() == -6 * 3600
     assert summer.utcoffset().total_seconds() == -5 * 3600
+
+
+def test_both_occurrences_of_the_repeated_autumn_hour_round_trip(monkeypatch):
+    _no_zone(monkeypatch)
+    _system_is(monkeypatch, "America/Chicago")
+    # Daylight saving ended 2026-11-01: 01:30 happens at 06:30Z and 07:30Z.
+    for instant in (datetime(2026, 11, 1, 6, 30, tzinfo=timezone.utc),
+                    datetime(2026, 11, 1, 7, 30, tzinfo=timezone.utc)):
+        local = instant.astimezone(local_time._SYSTEM_ZONE)
+        assert (local.hour, local.minute) == (1, 30)
+        assert local.astimezone(timezone.utc) == instant
+
+
+def test_a_nonexistent_spring_forward_wall_time_does_not_raise(monkeypatch):
+    _no_zone(monkeypatch)
+    _system_is(monkeypatch, "America/Chicago")
+    gap = datetime(2026, 3, 8, 2, 30, tzinfo=local_time._SYSTEM_ZONE)
+    assert gap.utcoffset() is not None
+    assert gap.astimezone(timezone.utc).year == 2026
 
 
 def test_a_period_start_across_a_clock_change_keeps_the_local_hour(monkeypatch):
