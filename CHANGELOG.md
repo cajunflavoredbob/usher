@@ -5,13 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-A release's `### For users` section is what Users get in the What's new message, so keep it short: at most 3 bullets, each one sentence of at most 100 characters, about a new feature or a change a User has to know about. Bug fixes and small wording changes stay out; the Admin sees them in the sections above. A release with nothing like that has no `### For users` section. Write in plain User words: no backend service names, and Subscribe, never Follow. Tests hold every section, `## [Unreleased]` included, to at most 3 bullets of at most 100 characters, with no backend service names and no Follow.
+A release's `### For users` section is what Users get in the What's new message, so keep it short: at most 3 bullets, each one sentence of at most 100 characters, about a new feature or a change a User has to know about. Bug fixes and small wording changes stay out. The Admin sees them in the sections above. A release with nothing like that has no `### For users` section. Write in plain User words: no backend service names, and Subscribe, never Follow. Tests hold every section, `## [Unreleased]` included, to at most 3 bullets of at most 100 characters, with no backend service names and no Follow.
 
-## [Unreleased]
+## [0.32.0] - 2026-12-22
 
 ### Added
 
-- **Time zone in the bot's Settings**: the Admin Hub's Settings, Messages to Users page has a Time zone button. Its card says which zone is in use and where it comes from, as the panel does. Type a city, such as Chicago or Europe/London, and a name that matches one zone is saved at once. A name that matches several comes back as buttons (at most 8, with a line asking for a longer name when there are more), and one that matches none is said so. Same as the container clears the saved zone. It is the panel's setting, so a change in either place shows in the other and applies without a restart.
+- **Time zone in the bot's Settings**: the Admin Hub's Settings, Messages to Users page has a Time zone button. Its card says which zone is in use and where it comes from, as the panel does. Type a city, such as Chicago or Europe/London, and a name that matches one zone is saved at once. A name that matches several comes back as buttons, at most 8, with a line asking for a longer name when there are more. One that matches none is said so. Same as the container clears the saved zone. It is the panel's setting, so a change in either place shows in the other and applies without a restart.
+
+### Changed
+
+- **What's new for Users is shorter**: Users get at most 3 short notes in all, newest release first, with no version numbers over them.
 
 ### Fixed
 
