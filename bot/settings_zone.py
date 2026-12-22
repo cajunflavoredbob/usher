@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import html
 import logging
+import re
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.error import TelegramError
@@ -34,6 +35,8 @@ TYPE = f"{CARD}:type:1"
 CLEAR = f"{CARD}:clear:1"
 BACK = f"{ADMIN_SETTINGS}:messages"
 MAX_BUTTONS = 8
+MAX_ECHO = 40                           # typed characters echoed back
+ZONE_ADST = re.compile(fr"^{ADMIN_SETTINGS}(:|$)")
 
 NOTE = ("The Digest hour, the days in Coming this week and the dates Usher "
         "shows use this zone. A change applies right away.")
@@ -129,8 +132,9 @@ async def zone_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     typed = (message.text or "").strip()
     found = local_time.find_zones(typed)
     if not found:
+        shown_text = typed if len(typed) <= MAX_ECHO else typed[:MAX_ECHO] + "…"
         sent = await message.reply_text(
-            f"No zone matches “{typed}”. Type another city or zone name, "
+            f"No zone matches “{shown_text}”. Type another city or zone name, "
             "or /cancel.", reply_markup=_card_back())
         record_btn(ctx.application, update.effective_user.id, sent)
         return ZONE_TEXT
@@ -166,6 +170,24 @@ async def zone_leave(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     from bot.settings_admin import settings_card  # settings_admin imports this module
     await settings_card(update, ctx)
     return ConversationHandler.END
+
+
+async def zone_end_on_other_tap(update: Update,
+                                ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """TypeHandler before the handlers: a tap on any button that is not this
+    card's own ends the typing, and the tap then runs as it would anyway."""
+    q = update.callback_query
+    if q is None or ZONE_ADST.match(q.data or ""):
+        return
+    conv = ctx.application.bot_data.get("conversations", {}).get(ZONE_FLOW_NAME)
+    if conv is None:
+        return
+    try:
+        key = conv._get_key(update)
+    except Exception:
+        return
+    if key in conv._conversations:
+        conv._update_state(ConversationHandler.END, key)
 
 
 async def zone_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:

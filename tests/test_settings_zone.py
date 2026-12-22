@@ -15,7 +15,7 @@ from bot import settings_admin
 from bot.callback_prefixes import ADMIN_SETTINGS
 from bot.settings_admin import settings_card
 from bot.settings_zone import (ZONE_TEXT, _zone_conversation, zone_cancel,
-                               zone_start, zone_text)
+                               zone_end_on_other_tap, zone_start, zone_text)
 from settings import SettingsStore
 from tests._handler_harness import make_ctx, make_update
 
@@ -213,6 +213,13 @@ async def test_a_text_matching_no_zone_says_so_asks_again_and_saves_nothing(stor
     assert store.settings.time_zone == ""
 
 
+async def test_a_very_long_text_still_gets_a_reply_that_fits_telegram(store):
+    upd, state = await _type(store, "Atlantis" * 600)
+    assert state == ZONE_TEXT
+    assert len(_reply(upd)[0]) <= 4096
+    assert "No zone matches" in _reply(upd)[0]
+
+
 async def test_a_pick_for_a_zone_not_on_the_list_saves_nothing(store):
     before = store.settings.to_dict()
     upd = await _tap(store, f"{ADMIN_SETTINGS}:zone:pick:99999")
@@ -255,6 +262,27 @@ async def test_a_tap_on_the_card_while_typing_ends_the_typing_and_acts():
     taps = [h for h in conv.states[ZONE_TEXT]
             if isinstance(h, CallbackQueryHandler)]
     assert taps and all(h.pattern.match(CLEAR) for h in taps)
+
+
+async def test_a_tap_on_another_card_while_typing_ends_the_typing(store):
+    conv = _zone_conversation()
+    ctx = _ctx(store)
+    ctx.application.bot_data["conversations"] = {"time_zone": conv}
+    key = conv._get_key(make_update(text="x", user_id=ADMIN))
+    conv._update_state(ZONE_TEXT, key)
+    other = make_update(callback_data="adsg:digests", user_id=ADMIN)
+    await zone_end_on_other_tap(other, ctx)
+    assert key not in conv._conversations
+
+
+async def test_a_tap_on_the_zone_card_itself_keeps_the_typing(store):
+    conv = _zone_conversation()
+    ctx = _ctx(store)
+    ctx.application.bot_data["conversations"] = {"time_zone": conv}
+    key = conv._get_key(make_update(text="x", user_id=ADMIN))
+    conv._update_state(ZONE_TEXT, key)
+    await zone_end_on_other_tap(make_update(callback_data=CARD, user_id=ADMIN), ctx)
+    assert conv._conversations[key] == ZONE_TEXT
 
 
 async def test_the_conversation_times_out_with_a_notice(store):

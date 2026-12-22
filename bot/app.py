@@ -154,7 +154,7 @@ from bot.broadcast import (_BC_KEYS, _broadcast_conversation,
                            broadcast_cancel_late, cancel_broadcast_tasks,
                            resume_broadcasts)
 from bot.digest_admin import PATTERN as DIGESTS_PATTERN, digests_card
-from bot.settings_zone import _zone_conversation
+from bot.settings_zone import _zone_conversation, zone_end_on_other_tap
 from bot.settings_admin import PATTERN as SETTINGS_PATTERN, settings_card
 from bot.settings_save import refresh_autofix
 from bot.downloads import downloads
@@ -614,6 +614,7 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     for conv in app.bot_data["flow_convs"]:
         guard_flow_steps(conv)
     app.add_handler(TypeHandler(Update, reset_stale_flows), group=-2)
+    app.add_handler(TypeHandler(Update, zone_end_on_other_tap), group=-3)
 
     # Global gate: drop callbacks from stale button-bearing messages. Group -1
     # so it fires before any normal handler.
