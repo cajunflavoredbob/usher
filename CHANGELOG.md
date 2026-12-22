@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 A release's `### For users` section is what Users get in the What's new message, so keep it short: at most 3 bullets, each one sentence of at most 100 characters, about a new feature or a change a User has to know about. Bug fixes and small wording changes stay out; the Admin sees them in the sections above. A release with nothing like that has no `### For users` section. Write in plain User words: no backend service names, and Subscribe, never Follow. Tests hold every section, `## [Unreleased]` included, to at most 3 bullets of at most 100 characters, with no backend service names and no Follow.
 
+## [Unreleased]
+
+### Fixed
+
+- **The Digest and Coming soon work when no time zone is set**: with no zone chosen in the panel and TZ unset or not a zone name, they ran on a time with no zone and failed when comparing it with stored times, so Coming soon never sent and the Digest sent nothing when a show was new. They now run on the system's own zone, following its daylight saving date by date. The Digests card and the schedule lines name that zone, not "UTC", when the system clock is not on UTC.
+
 ## [0.31.2] - 2026-12-21
 
 ### Fixed

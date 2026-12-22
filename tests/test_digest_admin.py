@@ -6,9 +6,11 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
+import local_time
 from bot import digest_admin
 from bot.admin_hub import render_admin_hub
 from bot.callback_prefixes import ADMIN_DIGESTS
@@ -265,10 +267,29 @@ async def test_with_no_zone_chosen_the_containers_utc_gets_the_note(
     assert "Times are in UTC." in _text(await _tap(store))
 
 
-async def test_with_no_zone_and_no_tz_set_the_lines_say_utc_and_so_does_the_note(
+async def test_with_no_zone_and_no_tz_set_the_lines_name_the_system_zone(
         store, monkeypatch):
     store.settings.time_zone = ""
     monkeypatch.delenv("TZ", raising=False)
+    zone = ZoneInfo("Asia/Kolkata")
+    monkeypatch.setattr(local_time, "_wall_to_local",
+                        lambda naive: naive.replace(tzinfo=zone))
+    monkeypatch.setattr(local_time, "_utc_to_local",
+                        lambda aware: aware.astimezone(zone))
+    text = _text(await _tap(store))
+    assert "Weekly: Sundays at 6:00 PM IST" in text
+    assert "UTC" not in text
+
+
+async def test_with_no_zone_and_no_tz_set_on_a_utc_system_the_note_shows(
+        store, monkeypatch):
+    store.settings.time_zone = ""
+    monkeypatch.delenv("TZ", raising=False)
+    utc = ZoneInfo("UTC")
+    monkeypatch.setattr(local_time, "_wall_to_local",
+                        lambda naive: naive.replace(tzinfo=utc))
+    monkeypatch.setattr(local_time, "_utc_to_local",
+                        lambda aware: aware.astimezone(utc))
     text = _text(await _tap(store))
     assert "Weekly: Sundays at 6:00 PM UTC" in text
     assert "Times are in UTC. Change the time zone in the panel." in text

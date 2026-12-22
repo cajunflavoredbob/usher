@@ -18,7 +18,7 @@ are taken as written.
 from __future__ import annotations
 
 import os
-from datetime import datetime, tzinfo
+from datetime import datetime, timezone, tzinfo
 from functools import lru_cache
 from typing import Optional
 from zoneinfo import ZoneInfo, available_timezones
@@ -86,10 +86,42 @@ def zone_names() -> list[str]:
     return sorted(_names().values())
 
 
+def _wall_to_local(naive: datetime) -> datetime:
+    """The system's reading of a wall-clock time (fold respected)."""
+    return naive.astimezone()
+
+
+def _utc_to_local(aware: datetime) -> datetime:
+    """An aware instant on the system's clock."""
+    return aware.astimezone()
+
+
+class _SystemZone(tzinfo):
+    """The system's own zone, asked afresh for each date, so wall-clock
+    arithmetic (adding days, `replace`) follows its daylight saving the way a
+    named zone's does."""
+
+    def utcoffset(self, dt):
+        return _wall_to_local(dt.replace(tzinfo=None)).utcoffset()
+
+    def dst(self, dt):
+        return _wall_to_local(dt.replace(tzinfo=None)).dst()
+
+    def tzname(self, dt):
+        return _wall_to_local(dt.replace(tzinfo=None)).tzname()
+
+    def fromutc(self, dt):
+        local = _utc_to_local(dt.replace(tzinfo=timezone.utc))
+        return local.replace(tzinfo=self)
+
+
+_SYSTEM_ZONE = _SystemZone()
+
+
 def now_local(zone: Optional[tzinfo] = None) -> datetime:
-    """The current time in `zone`; with no zone, a naive datetime on the
-    system's own clock."""
-    return datetime.now(zone)
+    """The current time in `zone`; with no zone, in the system's own zone,
+    still following its daylight saving date by date."""
+    return datetime.now(zone or _SYSTEM_ZONE)
 
 
 def date_text(when: datetime, zone: Optional[tzinfo] = None) -> str:

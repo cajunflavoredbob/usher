@@ -3,7 +3,7 @@ and Coming this week read it, and the panel's dropdown and save."""
 from __future__ import annotations
 
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
@@ -13,11 +13,12 @@ import pytest
 import conn_status
 import local_time
 import webui
-from bot import coming_week, digest, playback, shared
+from bot import coming_soon, coming_week, digest, playback, shared
 from bot.callback_prefixes import REQUESTS_WEEK
 from settings import Settings
 
 from tests._handler_harness import make_ctx, make_link, make_update
+from tests import test_coming_soon as soon
 from tests.test_digest import _ctx, _link, _sends, _ticks
 from tests.test_settings_overview import _get, _post, client  # noqa: F401
 
@@ -396,3 +397,106 @@ async def test_the_backup_file_name_uses_the_saved_zone(client, monkeypatch):
                     {"passphrase": "", "unencrypted_ok": "1"})
     assert r.status == 200
     assert "20261115-020000" in r.headers["Content-Disposition"]
+
+
+# --- no zone set: the system's own zone, aware, date by date ---------------------
+
+FROZEN = datetime(2026, 11, 14, 18, 5, tzinfo=timezone.utc)
+
+
+def _freeze(monkeypatch, instant):
+    """Make local_time's clock read `instant`."""
+    class _Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(local_time, "datetime", _Frozen)
+
+
+def _system_is(monkeypatch, name):
+    """Pretend the system's own zone is `name` (the seam the real system
+    reads go through)."""
+    zone = ZoneInfo(name)
+    monkeypatch.setattr(local_time, "_wall_to_local",
+                        lambda naive: naive.replace(tzinfo=zone))
+    monkeypatch.setattr(local_time, "_utc_to_local",
+                        lambda aware: aware.astimezone(zone))
+
+
+def _no_zone(monkeypatch, ctx=None):
+    monkeypatch.delenv("TZ", raising=False)
+    if ctx is not None:
+        ctx.bot_data["settings_store"].settings.time_zone = ""
+
+
+def test_now_local_with_no_zone_is_aware(monkeypatch):
+    _no_zone(monkeypatch)
+    assert local_time.now_local(None).utcoffset() is not None
+
+
+async def test_the_digest_job_with_no_zone_lists_a_show_and_a_movie_without_now(
+        fresh_store, monkeypatch):
+    _freeze(monkeypatch, FROZEN)
+    await _link(fresh_store, 1)
+    await _ticks(fresh_store, 1, daily=True, weekly=False)
+    await fresh_store.add_new_content("radarr:1", "movie", 550, "Fight Club",
+                                      added_at="2026-11-14 12:00:00")
+    await fresh_store.add_new_content("sonarr:1", "episode", 1396, "Breaking Bad",
+                                      1, 1, tvdb_id=81189,
+                                      added_at="2026-11-14 12:00:00")
+    ctx = _ctx(fresh_store, hour=FROZEN.astimezone().hour)
+    _no_zone(monkeypatch, ctx)
+    assert await digest.run_digest_if_due(ctx.application) == 1
+    text = _sends(ctx)[0].kwargs["text"]
+    assert "🎬 Fight Club" in text and "📺 Breaking Bad" in text
+
+
+async def test_the_coming_soon_job_with_no_zone_lists_a_requested_title_without_now(
+        fresh_store, monkeypatch):
+    _freeze(monkeypatch, FROZEN)
+    await soon._link(fresh_store, 1)
+    await soon._daily_only(fresh_store, 1)
+    world = soon.World()
+    world.ask(soon.req(1, "movie", 550), "Fight Club")
+    ctx = soon._ctx(fresh_store, world, hour=FROZEN.astimezone().hour)
+    _no_zone(monkeypatch, ctx)
+    assert await coming_soon.run_coming_soon_if_due(ctx.application) == 1
+    assert "Fight Club" in soon._texts(soon._sends(ctx)[0])
+
+
+def test_the_zone_label_with_no_zone_names_the_system_zone(monkeypatch):
+    _no_zone(monkeypatch)
+    _system_is(monkeypatch, "America/Chicago")
+    _freeze(monkeypatch, datetime(2026, 1, 15, 12, tzinfo=timezone.utc))
+    assert digest.zone_label(None) == "CST"
+    _freeze(monkeypatch, datetime(2026, 7, 15, 12, tzinfo=timezone.utc))
+    assert digest.zone_label(None) == "CDT"
+
+
+def test_the_system_zone_follows_daylight_saving_date_by_date(monkeypatch):
+    _no_zone(monkeypatch)
+    _system_is(monkeypatch, "America/Chicago")
+    _freeze(monkeypatch, datetime(2026, 1, 15, 12, tzinfo=timezone.utc))
+    winter = local_time.now_local(None)
+    _freeze(monkeypatch, datetime(2026, 7, 15, 12, tzinfo=timezone.utc))
+    summer = local_time.now_local(None)
+    assert winter.utcoffset().total_seconds() == -6 * 3600
+    assert summer.utcoffset().total_seconds() == -5 * 3600
+
+
+def test_a_period_start_across_a_clock_change_keeps_the_local_hour(monkeypatch):
+    _no_zone(monkeypatch)
+    _system_is(monkeypatch, "America/Chicago")
+    # Daylight saving began 2026-03-08; a day back from the 8th at 18:05 is
+    # the 7th at 18:05, which is 23 hours earlier.
+    _freeze(monkeypatch, datetime(2026, 3, 8, 23, 5, tzinfo=timezone.utc))
+    now = local_time.now_local(None)
+    assert now.hour == 18
+    start = digest._natural_start("daily", now)
+    assert (start.day, start.hour, start.minute) == (7, 18, 5)
+    assert now.astimezone(timezone.utc) - start.astimezone(timezone.utc) == timedelta(hours=23)
+    week = digest._natural_start("weekly", now)
+    assert (week.day, week.hour) == (1, 18)
+    assert (now.astimezone(timezone.utc) - week.astimezone(timezone.utc)
+            == timedelta(days=7) - timedelta(hours=1))
