@@ -257,7 +257,7 @@ async def test_cancel_ends_the_typing_and_changes_nothing(store):
     assert store.settings.time_zone == ""
 
 
-async def test_the_typing_state_has_a_tap_handler_matching_the_card_buttons():
+async def test_the_typing_state_has_a_tap_handler_matching_the_clear_button():
     conv = _zone_conversation()
     taps = [h for h in conv.states[ZONE_TEXT]
             if isinstance(h, CallbackQueryHandler)]
