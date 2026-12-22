@@ -189,7 +189,8 @@ async def test_the_messages_page_has_a_toggle_for_each_of_the_six_notification_s
     assert _buttons(upd) == [
         (f"✅ {label}", f"{ADMIN_SETTINGS}:messages:{key}:0")
         for key, label in MESSAGE_FLAGS
-    ] + [("⬅️ Settings", ADMIN_SETTINGS)]
+    ] + [("🕒 Time zone", f"{ADMIN_SETTINGS}:zone"),
+         ("⬅️ Settings", ADMIN_SETTINGS)]
 
 
 async def test_the_messages_page_has_no_digest_coming_soon_slot_or_time_zone_callback(
@@ -372,7 +373,7 @@ async def test_every_page_keeps_two_buttons_a_row_and_goes_back_to_settings(
 def test_every_field_is_a_setting_the_store_holds(store, page):
     for field in page.fields:
         want = {"toggle": bool, "stepper": int, "users": list,
-                "cycler": str}[field.kind]
+                "cycler": str, "zone": str}[field.kind]
         assert type(getattr(store.settings, field.key)) is want
 
 

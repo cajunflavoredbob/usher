@@ -106,6 +106,7 @@ RELINK_RESUME_TTL_S: Final = 1800      # 30 min
 BROADCAST_SEND_INTERVAL_S: Final = 0.04  # 25 sends a second, under Telegram's
                                          # bulk limit of about 30
 BROADCAST_FLOW_TIMEOUT_S: Final = 600    # 10 min
+ZONE_FLOW_TIMEOUT_S: Final = 600         # Time zone card: typing a city
 BROADCAST_MAX_CHARS: Final = 3500        # header and text must fit in 4096
 BROADCAST_KEEP_DAYS: Final = 30          # finished broadcasts older than this
                                          # are pruned

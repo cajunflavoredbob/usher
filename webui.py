@@ -91,7 +91,7 @@ from fsutil import atomic_write_bytes
 from procutil import restart_pending, schedule_clean_exit
 from backup_crypto import is_wrapped, unwrap, wrap
 from local_time import (canonical_zone, container_zone_label, zone_for,
-                        zone_names)
+                        zone_names, zone_note)
 from settings import (
     DEFAULT_AUTOCLOSE_DAYS,
     DEFAULT_BAZARR_SEARCHES_PER_PASS,
@@ -1590,17 +1590,6 @@ def _form_telegram(c: _Ctx) -> str:
 """
 
 
-def _zone_note(saved: str) -> str:
-    """Which zone is in effect, and where it came from."""
-    saved = saved.strip()
-    known = canonical_zone(saved)
-    if known:
-        return f"In use: {known}"
-    why = ("the saved zone is not known" if saved else "none is chosen")
-    return (f"In use: {container_zone_label()}, the container's own zone, "
-            f"because {why}")
-
-
 def _zone_options(selected: str) -> str:
     """Dropdown options: the container's zone first (saved as empty), then
     every named zone."""
@@ -1640,7 +1629,7 @@ def _form_messages(c: _Ctx) -> str:
   <label class="inline-check"><input type="checkbox" name="tg_notify_follows"{v.checked("tg_notify_follows")}> Follow pings (new episodes)</label>
 
   <h2>Time zone</h2>
-  <label>Time zone <span class="note">{_esc(_zone_note(v.s.time_zone))}</span></label>
+  <label>Time zone <span class="note">{_esc(zone_note(v.s.time_zone))}</span></label>
   <select name="time_zone">{_zone_options(v.text("time_zone"))}</select>
   <div class="note">The Digest hour, the days in Coming this week, the dates on older Tickets and Requests, and the times shown on this panel use this zone. A change applies right away.</div>
 

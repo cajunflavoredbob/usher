@@ -26,6 +26,7 @@ from bot.admin_hub import ADMIN_HUB, refuse_outside_admin_dm
 from bot.callback_prefixes import ADMIN_SETTINGS
 from bot.hub import back_button, hub_rows
 from bot.settings_save import mark, save_setting
+from bot.settings_zone import CARD as ZONE_CARD, ZONE_KEY, zone_card
 from bot.shared import edit_or_send, record_btn
 from settings import (SABNZBD_BOOST_CHOICES, WHOLE_NUMBER_LIMITS,
                       linked_user_label, public_base_url, ticket_ages_error,
@@ -46,8 +47,9 @@ PATTERN = re.compile(
 # The kinds of field a page can hold. A new kind adds its name here, its
 # button to _field_row and its change to _changed (a users field's taps are
 # handled by settings_card and _picker_tap instead, as they need the Linked
-# users).
-KINDS = ("toggle", "stepper", "users", "cycler")
+# users; a zone field is a button that opens the Time zone card of
+# bot.settings_zone).
+KINDS = ("toggle", "stepper", "users", "cycler", "zone")
 
 # What a page with every field hidden says (a page that has any field that
 # needs no connection never says it).
@@ -112,7 +114,8 @@ MESSAGES = Page(
      Field("tg_notify_admin_failed", "Failed-download alarm to the admin"),
      Field("tg_notify_issues", "Ticket DMs"),
      Field("tg_notify_subscriptions", "Subscription DMs"),
-     Field("tg_notify_follows", "New-episode pings")))
+     Field("tg_notify_follows", "New-episode pings"),
+     Field("time_zone", "Time zone", "zone")))
 
 ALARMS = Page(
     "alarms", "Alarms", "🚨",
@@ -255,6 +258,9 @@ def _field_row(page: Page, field: Field, cfg,
         return [InlineKeyboardButton(
             f"🔁 {field.label}: {names[current]}",
             callback_data=_data(page.key, field.key, str(following)))]
+    if field.kind == "zone":
+        return [InlineKeyboardButton(f"🕒 {field.label}",
+                                     callback_data=ZONE_CARD)]
     raise ValueError(field.kind)
 
 
@@ -274,6 +280,8 @@ def _changed(field: Field, raw: str) -> tuple[object, str]:
         if raw.isdigit() and int(raw) < len(field.choices):
             return field.choices[int(raw)][0], ""
         return None, ""
+    if field.kind == "zone":
+        return None, ""  # its card saves, not a tap on the page
     raise ValueError(field.kind)
 
 
@@ -423,6 +431,9 @@ async def settings_card(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if await refuse_outside_admin_dm(update, ctx):
         return
     q = update.callback_query
+    if q.data.split(":")[1:2] == [ZONE_KEY]:
+        await zone_card(update, ctx)
+        return
     store = ctx.bot_data["settings_store"]
     _, key, name, raw = (q.data.split(":") + ["", "", ""])[:4]
     page = _page(key)

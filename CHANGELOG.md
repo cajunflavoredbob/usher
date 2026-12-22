@@ -9,6 +9,10 @@ A release's `### For users` section is what Users get in the What's new message,
 
 ## [Unreleased]
 
+### Added
+
+- **Time zone in the bot's Settings**: the Admin Hub's Settings, Messages to Users page has a Time zone button. Its card says which zone is in use and where it comes from, as the panel does. Type a city, such as Chicago or Europe/London, and a name that matches one zone is saved at once. A name that matches several comes back as buttons (at most 8, with a line asking for a longer name when there are more), and one that matches none is said so. Same as the container clears the saved zone. It is the panel's setting, so a change in either place shows in the other and applies without a restart.
+
 ### Fixed
 
 - **The Digest and Coming soon work when no time zone is set**: with no zone chosen in the panel and TZ unset or not a zone name, they ran on a time with no zone and failed when comparing it with stored times, so Coming soon never sent and the Digest sent nothing when a show was new. They now run on the system's own zone, following its daylight saving date by date. The Digests card and the schedule lines name that zone, not "UTC", when the system clock is not on UTC.

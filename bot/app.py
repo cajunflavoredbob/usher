@@ -154,6 +154,7 @@ from bot.broadcast import (_BC_KEYS, _broadcast_conversation,
                            broadcast_cancel_late, cancel_broadcast_tasks,
                            resume_broadcasts)
 from bot.digest_admin import PATTERN as DIGESTS_PATTERN, digests_card
+from bot.settings_zone import _zone_conversation
 from bot.settings_admin import PATTERN as SETTINGS_PATTERN, settings_card
 from bot.settings_save import refresh_autofix
 from bot.downloads import downloads
@@ -592,6 +593,7 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     request_conv = _request_conversation()
     invite_conv = _invite_conversation()
     broadcast_conv = _broadcast_conversation()
+    zone_conv = _zone_conversation()
     resolve_conv = _resolve_conversation()
     ticket_conv = _ticket_conversation()
     # Registry for shared.user_in_conversation: lets one flow's
@@ -602,12 +604,13 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
         "request": request_conv,
         "invite": invite_conv,
         "broadcast": broadcast_conv,
+        "time_zone": zone_conv,
         "resolve": resolve_conv,
         "ticket_reply": ticket_conv,
     }
     app.bot_data["flow_convs"] = [link_conv, new_ticket_conv, request_conv,
-                                  invite_conv, broadcast_conv, resolve_conv,
-                                  ticket_conv]
+                                  invite_conv, broadcast_conv, zone_conv,
+                                  resolve_conv, ticket_conv]
     for conv in app.bot_data["flow_convs"]:
         guard_flow_steps(conv)
     app.add_handler(TypeHandler(Update, reset_stale_flows), group=-2)
@@ -635,6 +638,7 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
     app.add_handler(request_conv)
     app.add_handler(invite_conv)
     app.add_handler(broadcast_conv)
+    app.add_handler(zone_conv)
     app.add_handler(CommandHandler("uninvite", cmd_uninvite))
     app.add_handler(resolve_conv)
     # Request-list cancel + detail-card dismiss: non-conversation callbacks,

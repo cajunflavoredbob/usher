@@ -88,6 +88,33 @@ def zone_names() -> list[str]:
     return sorted(_names().values())
 
 
+def zone_note(saved: str) -> str:
+    """Which zone is in effect for the saved name `saved`, and where it came
+    from. The panel and the bot's Time zone card show it."""
+    saved = saved.strip()
+    known = canonical_zone(saved)
+    if known:
+        return f"In use: {known}"
+    why = "the saved zone is not known" if saved else "none is chosen"
+    return (f"In use: {container_zone_label()}, the container's own zone, "
+            f"because {why}")
+
+
+def find_zones(text: str) -> list[str]:
+    """The listed zones that typed `text` names, sorted. The text is read
+    without regard to case and with spaces as underscores. A zone whose full
+    name it is wins alone; otherwise every zone with a part after a slash that
+    it is. Empty when it names none."""
+    key = "_".join((text or "").lower().split())
+    if not key:
+        return []
+    exact = canonical_zone(key)
+    if exact:
+        return [exact]
+    return [name for name in zone_names()
+            if key in (part.lower() for part in name.split("/")[1:])]
+
+
 def _wall_to_local(naive: datetime) -> datetime:
     """The system's reading of a wall-clock time (fold respected)."""
     return naive.astimezone()

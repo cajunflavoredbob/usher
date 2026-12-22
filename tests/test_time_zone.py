@@ -524,3 +524,39 @@ def test_a_period_start_across_a_clock_change_keeps_the_local_hour(monkeypatch):
     assert (week.day, week.hour) == (1, 18)
     assert (now.astimezone(timezone.utc) - week.astimezone(timezone.utc)
             == timedelta(days=7) - timedelta(hours=1))
+
+
+# --- finding a zone from typed text ---------------------------------------------
+
+@pytest.mark.parametrize("text,found", [
+    ("Chicago", ["America/Chicago"]),
+    ("chicago", ["America/Chicago"]),
+    ("CHICAGO", ["America/Chicago"]),
+    ("  chicago  ", ["America/Chicago"]),
+    ("new york", ["America/New_York"]),
+    ("New_York", ["America/New_York"]),
+    ("america/chicago", ["America/Chicago"]),
+    ("Europe/London", ["Europe/London"]),
+    ("UTC", ["UTC"]),
+    ("kentucky", ["America/Kentucky/Louisville",
+                  "America/Kentucky/Monticello"]),
+])
+def test_typed_text_finds_zones_by_full_name_or_a_part_after_a_slash(text, found):
+    assert local_time.find_zones(text) == found
+
+
+@pytest.mark.parametrize("text", ["", "   ", "Atlantis", "chicag", "America",
+                                  "Mars/Olympus", "../etc"])
+def test_typed_text_that_names_no_zone_finds_none(text):
+    assert local_time.find_zones(text) == []
+
+
+def test_a_full_name_wins_over_longer_names_holding_it_as_a_part():
+    # "UTC" is a zone itself and a part of Etc/UTC.
+    assert "Etc/UTC" in local_time.zone_names()
+    assert local_time.find_zones("utc") == ["UTC"]
+
+
+def test_every_zone_is_found_by_its_own_name():
+    for name in local_time.zone_names():
+        assert name in local_time.find_zones(name)

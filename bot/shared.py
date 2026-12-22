@@ -100,6 +100,8 @@ INV_CONFIRM = 502
 # Admin Broadcast
 BC_TEXT = 510
 BC_CONFIRM = 511
+# Admin Settings, Time zone card: typing a city
+ZONE_TEXT = 512
 
 # Issue type maps
 
