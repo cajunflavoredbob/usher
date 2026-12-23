@@ -1186,7 +1186,7 @@ async def test_past_the_row_limit_the_oldest_titles_go_with_all_their_languages_
             await add_languages_for(rig.bd, "movie", tmdb, ALICE, now=NOW + tmdb)
     left = await rig.store.list_title_languages()
     assert left == {("movie", 902): {"fr", "es"}, ("movie", 903): {"fr", "es"}}
-    assert "1 of the oldest saved titles were dropped to stay within 5" in caplog.text
+    assert "1 saved titles were dropped to stay within 5" in caplog.text
 
 
 async def test_a_title_just_added_to_is_not_the_one_the_row_limit_drops(rig):

@@ -374,7 +374,7 @@ async def add_languages_for(bd: dict[str, Any], media_type: str, tmdb_id: int,
             media_type, tmdb_id, codes, int(time.time() if now is None
                                             else now), PENDING_ROWS_MAX)
         if dropped:
-            logger.warning("Subtitle languages: %d of the oldest saved titles "
+            logger.warning("Subtitle languages: %d saved titles "
                            "were dropped to stay within %d rows",
                            dropped, PENDING_ROWS_MAX)
         await _try_title(bd, media_type, tmdb_id, tvdb_id)
