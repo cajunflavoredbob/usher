@@ -2320,7 +2320,7 @@ class UserStore:
                                   languages: list[str], now: int,
                                   max_rows: int = 0) -> int:
         """Save languages asked for a title, a lasting record (rows go only
-        by the row limit below, or when a caller clears them). A language
+        by the row limit below). A language
         already saved for it keeps its first time, and a new one starts with
         the title's last_tried, so a
         title already tried keeps its place in the line. With `max_rows`, when
