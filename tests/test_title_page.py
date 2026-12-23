@@ -288,7 +288,7 @@ async def test_a_single_picked_season_can_be_requested_in_4k_by_a_viewer_allowed
     assert kwargs["seasons"] == [3] and kwargs["is4k"] is True
 
 
-async def test_a_viewer_with_a_season_limit_of_one_files_one_picked_season_of_two_left(
+async def test_a_picked_season_is_filed_by_a_viewer_with_a_season_limit_of_one(
         fresh_store):
     from bot.request_flow import request_submit
     from seerr import CreatedRequest, REQUEST_STATUS_PENDING

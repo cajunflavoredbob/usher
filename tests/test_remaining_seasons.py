@@ -1,8 +1,8 @@
 """Request remaining seasons: the button on a show's detail card and
 availability notice (only when a season is left to request), the confirm that
 names those seasons, and the send that asks Seerr for "all" as the user. The
-last section covers the button and Pick seasons, which follows it, each on its own row,
-and the season limit that swaps the one for the other."""
+last section covers the button and Pick seasons, which follows it, and the
+season limit that swaps the one for the other."""
 from __future__ import annotations
 
 from seerr import (
