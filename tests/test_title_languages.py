@@ -1293,3 +1293,81 @@ async def test_a_resumed_request_adds_the_languages(monkeypatch):
                    "year": "2020"}, "seasons": None, "is4k": False})
     await _drain(ctx.bot_data)
     assert calls == [("movie", 550, 42)]
+
+
+async def test_the_row_limit_drops_an_applied_title_before_an_older_one_still_waiting(rig):
+    await rig.store.add_title_languages("movie", 1, ["fr"], NOW)
+    await rig.store.add_title_languages("movie", 2, ["fr"], NOW + 1)
+    await rig.store.mark_title_languages_applied("movie", 2, True)
+    dropped = await rig.store.add_title_languages("movie", 3, ["fr"], NOW + 2,
+                                                  2)
+    assert dropped == 1
+    assert set(await rig.store.list_title_languages()) == {
+        ("movie", 1), ("movie", 3)}
+
+
+async def test_a_repeat_request_renews_a_titles_age_for_the_row_limit(rig):
+    await rig.store.add_title_languages("movie", 1, ["fr"], NOW)
+    await rig.store.add_title_languages("movie", 2, ["fr"], NOW + 1)
+    await rig.store.add_title_languages("movie", 1, ["fr"], NOW + 2)
+    await rig.store.add_title_languages("movie", 3, ["fr"], NOW + 3, 2)
+    assert set(await rig.store.list_title_languages()) == {
+        ("movie", 1), ("movie", 3)}
+
+
+async def test_a_pass_marks_a_title_applied_so_the_row_limit_drops_it_first(rig):
+    rig.bz.movies[MOVIE_ID] = None
+    await rig.store.add_title_languages("movie", 900, ["fr"], NOW - 10)
+    await rig.store.add_title_languages("movie", MOVIE_TMDB, ["fr"], NOW)
+    await run_title_language_pass(rig.app, now=NOW + 10)
+    await rig.store.add_title_languages("movie", 901, ["fr"], NOW + 30, 2)
+    assert set(await rig.store.list_title_languages()) == {
+        ("movie", 900), ("movie", 901)}
+
+
+async def test_a_new_language_on_an_applied_title_makes_it_wait_again(rig):
+    await rig.store.add_title_languages("movie", 1, ["fr"], NOW)
+    await rig.store.mark_title_languages_applied("movie", 1, True)
+    await rig.store.add_title_languages("movie", 1, ["es"], NOW + 1)
+    await rig.store.add_title_languages("movie", 2, ["fr"], NOW + 2)
+    await rig.store.mark_title_languages_applied("movie", 2, True)
+    await rig.store.add_title_languages("movie", 3, ["fr"], NOW + 3, 3)
+    assert set(await rig.store.list_title_languages()) == {
+        ("movie", 1), ("movie", 3)}
+
+
+async def test_passes_rotate_over_saved_titles_that_are_all_applied(
+        rig, monkeypatch):
+    monkeypatch.setattr(tl, "PASS_TITLES_MAX", 3)
+    rig.radarr.get_movie_by_tmdb.side_effect = lambda t: RadarrMovie(
+        id=MOVIE_ID, title="M", has_file=True, movie_file_id=1)
+    for n in range(7):
+        await rig.store.add_title_languages("movie", 2000 + n, ["fr"], NOW)
+        await rig.store.mark_title_languages_applied("movie", 2000 + n, True)
+    await run_title_language_pass(rig.app, now=NOW + 100)
+    first = [c.args[0] for c in rig.radarr.get_movie_by_tmdb.await_args_list]
+    rig.radarr.get_movie_by_tmdb.reset_mock()
+    await run_title_language_pass(rig.app, now=NOW + 200)
+    second = [c.args[0] for c in rig.radarr.get_movie_by_tmdb.await_args_list]
+    assert first == [2000, 2001, 2002]
+    assert second == [2003, 2004, 2005]
+
+
+async def test_rows_saved_before_the_applied_column_read_as_not_applied(
+        tmp_db_path, fresh_token_crypto):
+    import sqlite3
+    from store import UserStore
+    with sqlite3.connect(tmp_db_path) as c:
+        c.execute("CREATE TABLE pending_title_languages ("
+                  "media_type TEXT NOT NULL, tmdb_id INTEGER NOT NULL, "
+                  "language TEXT NOT NULL, queued_at INTEGER NOT NULL, "
+                  "last_tried INTEGER NOT NULL DEFAULT 0, "
+                  "PRIMARY KEY (media_type, tmdb_id, language))")
+        c.execute("INSERT INTO pending_title_languages VALUES "
+                  "('movie', 1, 'fr', 100, 0)")
+    store = UserStore(tmp_db_path, crypto=fresh_token_crypto)
+    await store.add_title_languages("movie", 2, ["fr"], 200)
+    await store.mark_title_languages_applied("movie", 2, True)
+    await store.add_title_languages("movie", 3, ["fr"], 300, 2)
+    assert set(await store.list_title_languages()) == {
+        ("movie", 1), ("movie", 3)}

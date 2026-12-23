@@ -20,19 +20,21 @@ across a whole pass.
 What is asked is saved first (the title's lasting record, in
 pending_title_languages) and then tried at once in the background, so a Request
 or Subscribe never waits on it or fails because of it. The record is never
-cleared once a language is added: every pass of the Subtitle fetch job tries
-each saved title again and adds any language its profile lacks, so a movie
+cleared once a language is added: every 6 hours a pass tries up to 100 saved
+titles, least recently tried first, and adds any language a title's profile
+lacks, so a movie
 whose file was replaced (the service drops its profile) or that waited a long
 time for its file gets its languages back or at last. A language the Admin
-removed by hand in the service comes back on the next pass, because no record
-of removals is kept. A title the service does not know yet stays saved, and so
+removed by hand in the service comes back when its title's turn comes in a
+pass, because no record of removals is kept. A title the service does not know yet stays saved, and so
 does a language the service has not enabled. Saved titles take turns: each pass
 tries the least recently tried title first, and a language added later to a
 title already tried keeps that title's place in the line, so a long list
 cannot starve newer titles and a repeat request cannot cut the line. Nothing
-ages out: the table holds at most PENDING_ROWS_MAX rows, and past that the
-oldest titles go, each with all its rows, unless the title just added to holds
-more on its own. The same pass works through the titles that have no profile,
+ages out: the table holds at most PENDING_ROWS_MAX rows, and past that titles
+go, each with all its rows, those a pass found applied before those still
+waiting and the oldest first in each group (a repeat Request renews a title's
+age), unless the title just added to holds more on its own. The same pass works through the titles that have no profile,
 filling up to FILL_TITLES_MAX of each kind in a pass (a title that cannot be
 filled does not count toward it), giving them the Always get languages
 (nothing when Always get is empty). A User changing their languages later
@@ -54,8 +56,8 @@ from http_util import APIError
 
 logger = logging.getLogger("usher")
 
-# Most rows the record holds; past it the oldest titles go (all their
-# rows), unless the title just added to holds more on its own, with a log line.
+# Most rows the record holds; past it titles go (all their rows, applied
+# ones before waiting ones, oldest first), unless the title just added to holds more on its own, with a log line.
 PENDING_ROWS_MAX = 1000
 # Most saved titles one pass tries, and most profile-less titles of each kind
 # it fills.
@@ -326,15 +328,24 @@ async def _apply(bd: dict[str, Any], media_type: str, tmdb_id: int, codes: list[
 
 
 async def _try_title(bd: dict[str, Any], media_type: str, tmdb_id: int,
-                     tvdb_hint: int = 0) -> Optional[str]:
+                     tvdb_hint: int = 0,
+                     saved: Optional[dict] = None) -> Optional[str]:
     """Try the languages saved for one title now: add any its profile lacks.
-    The saved languages stay saved."""
+    The saved languages stay saved. `saved` is the list a pass already read
+    (the table is read here when it is not given). The title is marked applied
+    when its profile holds all the languages (DONE or SAME, none kept back
+    for a service that has not enabled it), and not applied otherwise; the
+    row limit drops applied titles first."""
     store = bd["store"]
-    codes = sorted((await store.list_title_languages()).get(
-        (media_type, tmdb_id), set()))
+    if saved is None:
+        saved = await store.list_title_languages()
+    codes = sorted(saved.get((media_type, tmdb_id), set()))
     if not codes:
         return None
     applied = await _apply(bd, media_type, tmdb_id, codes, tvdb_hint)
+    await store.mark_title_languages_applied(
+        media_type, tmdb_id,
+        applied.outcome in (DONE, SAME) and not applied.kept)
     return applied.outcome
 
 
@@ -453,7 +464,8 @@ async def _try_pending(bd: dict[str, Any], bazarr, now: float,
             return False
         await store.mark_title_languages_tried(media_type, tmdb_id, int(now))
         try:
-            outcome = await _try_title(bd, media_type, tmdb_id)
+            outcome = await _try_title(bd, media_type, tmdb_id,
+                                       saved=pending)
         except Exception:
             failures += 1
             result.failed += 1

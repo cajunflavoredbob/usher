@@ -800,13 +800,15 @@ class UserStore:
                 """
             )
             # Subtitle languages asked for a title, kept for good and added
-            # to its language profile whenever the profile lacks them (the
-            # table's name is from when they were dropped once added): one row per
-            # title (media_type "movie" or "tv", TMDb id) and language, with
-            # the epoch seconds it was queued and the epoch seconds its title
-            # was last tried (0 for never), so titles take turns. A language
-            # queued later for a title already tried takes that title's
-            # last_tried.
+            # to its language profile whenever the profile lacks them. The
+            # table keeps the name it had when a language was dropped once
+            # added. One row per title (media_type "movie" or "tv", TMDb id)
+            # and language: queued_at is when it was asked (a repeat Request
+            # for the title renews it), last_tried when its title was last
+            # tried (0 for never; a language added later for a title already
+            # tried takes the title's last_tried, so titles take turns), and
+            # applied 1 once a pass found the title's profile holding it
+            # (0 before; the row limit drops applied titles first).
             c.execute(
                 """
                 CREATE TABLE IF NOT EXISTS pending_title_languages (
@@ -815,6 +817,7 @@ class UserStore:
                     language TEXT NOT NULL,
                     queued_at INTEGER NOT NULL,
                     last_tried INTEGER NOT NULL DEFAULT 0,
+                    applied INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (media_type, tmdb_id, language)
                 )
                 """
@@ -1000,6 +1003,9 @@ class UserStore:
             # When the title was last tried (0 for never): the least
             # recently tried title is tried first.
             ("last_tried", "ALTER TABLE pending_title_languages ADD COLUMN last_tried INTEGER NOT NULL DEFAULT 0"),
+            # 1 once the title's profile was found holding the language (a
+            # row made before it reads as 0, not yet applied).
+            ("applied", "ALTER TABLE pending_title_languages ADD COLUMN applied INTEGER NOT NULL DEFAULT 0"),
         ],
         "pending_autofixes": [
             ("radarr_movie_id",      "ALTER TABLE pending_autofixes ADD COLUMN radarr_movie_id INTEGER"),
@@ -2319,17 +2325,21 @@ class UserStore:
     async def add_title_languages(self, media_type: str, tmdb_id: int,
                                   languages: list[str], now: int,
                                   max_rows: int = 0) -> int:
-        """Save languages asked for a title, a lasting record (rows go only
-        by the row limit below). A language
-        already saved for it keeps its first time, and a new one starts with
-        the title's last_tried, so a
-        title already tried keeps its place in the line. With `max_rows`, when
-        more rows than that are queued the oldest titles (by their oldest
-        row, never the title just added to) go with all their rows until the
-        rest fit, or only the title just added to is left; returns how many
-        titles went."""
+        """Save languages asked for a title, a lasting record: rows go only
+        by the row limit. A repeat Request renews the age of the title's
+        rows, and a language already saved keeps its row. A new language
+        starts with the title's last_tried, so a title already tried keeps its
+        place in the line. With `max_rows`, when more rows than that are
+        saved, titles go with all their rows until the rest fit (never the
+        title just added to): titles whose languages a pass found applied
+        first, then the rest, the oldest first in each group. Only the title
+        just added to may be left. Returns how many titles went."""
         def _do() -> int:
             with self._conn() as c:
+                if languages:
+                    c.execute("UPDATE pending_title_languages "
+                              "SET queued_at = ? WHERE media_type = ? "
+                              "AND tmdb_id = ?", (now, media_type, tmdb_id))
                 c.executemany(
                     "INSERT OR IGNORE INTO pending_title_languages "
                     "(media_type, tmdb_id, language, queued_at, last_tried) "
@@ -2348,7 +2358,8 @@ class UserStore:
                         "FROM pending_title_languages "
                         "WHERE NOT (media_type = ? AND tmdb_id = ?) "
                         "GROUP BY media_type, tmdb_id "
-                        "ORDER BY MIN(queued_at), MIN(rowid)",
+                        "ORDER BY MIN(applied) DESC, MIN(queued_at), "
+                        "MIN(rowid)",
                         (media_type, tmdb_id)).fetchall():
                     if rows <= max_rows:
                         break
@@ -2374,6 +2385,19 @@ class UserStore:
                     out.setdefault((mt, tmdb), set()).add(lang)
             return out
         return await self._run(_do)
+
+    async def mark_title_languages_applied(self, media_type: str,
+                                           tmdb_id: int,
+                                           applied: bool) -> None:
+        """Record whether a pass found the title's profile holding its saved
+        languages (they can then go first when the row limit trims)."""
+        def _do() -> None:
+            with self._conn() as c:
+                c.execute(
+                    "UPDATE pending_title_languages SET applied = ? "
+                    "WHERE media_type = ? AND tmdb_id = ?",
+                    (1 if applied else 0, media_type, tmdb_id))
+        await self._run(_do)
 
     async def mark_title_languages_tried(self, media_type: str, tmdb_id: int,
                                          now: int) -> None:
