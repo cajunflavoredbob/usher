@@ -115,8 +115,8 @@ async def _popular_results(client, seerr) -> list[MediaResult]:
     buttons of the same title opened from Trending. One with no TMDb guid, or
     that the service does not know, is left out; a read that fails is left out
     too, but when reads failed and no title could be read the failure is
-    raised, so the list shows "Couldn't fetch" with a retry. Only the rank is kept from
-    Tautulli's rows: no user names, no `users_watched`, no play counts."""
+    raised, so the list shows "Couldn't fetch the list" (with Try again when it
+    is opened from a Hub). Only the rank is kept from Tautulli's rows: no user names, no `users_watched`, no play counts."""
     out: list[MediaResult] = []
     read_errors: list[Exception] = []
     for stat_id, media_type in (("popular_movies", "movie"),

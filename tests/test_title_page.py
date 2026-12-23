@@ -288,6 +288,23 @@ async def test_a_single_picked_season_can_be_requested_in_4k_by_a_viewer_allowed
     assert kwargs["seasons"] == [3] and kwargs["is4k"] is True
 
 
+async def test_a_viewer_with_a_season_limit_of_one_files_one_picked_season_of_two_left(
+        fresh_store):
+    from bot.request_flow import request_submit
+    from seerr import CreatedRequest, REQUEST_STATUS_PENDING
+    ctx = await _ctx(fresh_store)
+    seerr = ctx.bot_data["seerr"]
+    seerr.get_quota.return_value = make_tv_quota(1)
+    seerr.create_request.return_value = CreatedRequest(
+        id=3, status=REQUEST_STATUS_PENDING, seasons=[3])
+    confirm = await _pick_and_confirm(ctx, [3])
+    go = next(b.callback_data for row in confirm["reply_markup"].inline_keyboard
+              for b in row if b.text == "✅ Request")
+    await request_submit(make_update(callback_data=go, user_id=USER_ID), ctx)
+    kwargs = seerr.create_request.call_args.kwargs
+    assert kwargs["seasons"] == [3]
+
+
 async def test_picking_more_seasons_than_the_limit_says_they_can_never_fit(
         fresh_store):
     from bot.request_flow import request_submit

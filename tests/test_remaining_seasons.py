@@ -1,8 +1,8 @@
 """Request remaining seasons: the button on a show's detail card and
 availability notice (only when a season is left to request), the confirm that
 names those seasons, and the send that asks Seerr for "all" as the user. The
-last section covers Pick seasons beside the button and the season limit that
-swaps the one for the other."""
+last section covers the button and Pick seasons, which follows it, each on its own row,
+and the season limit that swaps the one for the other."""
 from __future__ import annotations
 
 from seerr import (
@@ -236,7 +236,7 @@ async def test_send_card_falls_back_to_the_requestable_seasons():
     assert kwargs["seasons"] == [2, 3]
 
 
-# --- Pick seasons beside it -----------------------------------------------------
+# --- Pick seasons after it -----------------------------------------------------
 
 async def _notice_cbs(ctx):
     app = ctx.application

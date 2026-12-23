@@ -130,7 +130,7 @@ async def test_a_title_the_service_fails_to_read_is_left_out_of_the_list():
     assert "Beta Show" not in edit["text"] and "Alpha Film" in edit["text"]
 
 
-async def test_a_popular_list_where_every_read_fails_offers_a_retry():
+async def test_a_popular_list_where_every_read_fails_says_it_could_not_fetch_the_list_and_not_nothing_here():
     ctx = _ctx(_tautulli())
     ctx.bot_data["seerr"].get_media_result.side_effect = RuntimeError("down")
     edit = await _open_popular(ctx)
@@ -147,7 +147,7 @@ async def test_a_popular_list_where_the_service_knows_no_title_says_nothing_here
     assert "Nothing in that list right now" in edit["text"]
 
 
-async def test_popular_shows_each_titles_status_in_the_list():
+async def test_popular_shows_a_titles_status_note_in_the_list():
     from seerr import MEDIA_STATUS_AVAILABLE, MEDIA_STATUS_PENDING
     ctx = _ctx(_tautulli(), statuses={111: MEDIA_STATUS_AVAILABLE,
                                       333: MEDIA_STATUS_PENDING})
