@@ -18,8 +18,8 @@ import bot.title_languages as tl
 from bazarr import BazarrClient, searched_languages
 from bot.follows import subscribe_show
 from bot.subscriptions import subscription_add
-from bot.title_languages import (PENDING_MAX_AGE_S, add_languages_for,
-                                 plan_profile, run_title_language_pass)
+from bot.title_languages import (add_languages_for, plan_profile,
+                                 run_title_language_pass)
 from radarr import RadarrMovie
 from sonarr import SonarrSeries
 from tests._handler_harness import make_ctx, make_link, make_update
@@ -560,7 +560,8 @@ async def test_a_movie_gets_the_users_language_plus_always_get_in_a_created_prof
     assert len(sent) == 3 and langs(sent[2]) == ["en", "fr"]
     assert sent[2]["name"] == "Usher: English + French"
     assert rig.bz.movies[MOVIE_ID] == 3
-    assert await rig.store.list_title_languages() == {}
+    assert await rig.store.list_title_languages() == {
+        ("movie", MOVIE_TMDB): {"en", "fr"}}
 
 
 async def test_an_existing_exact_profile_is_reused_and_no_profile_is_written(rig):
@@ -659,7 +660,8 @@ async def test_a_title_bazarr_does_not_know_yet_is_added_once_when_it_appears(ri
     assert rig.bz.movies[MOVIE_ID] == 3
     again = await run_title_language_pass(rig.app, now=NOW + 180)
     assert again.done == 0 and len(rig.profile_posts()) == 1
-    assert await rig.store.list_title_languages() == {}
+    assert await rig.store.list_title_languages() == {
+        ("movie", MOVIE_TMDB): {"fr"}}
 
 
 async def test_a_title_bazarr_does_not_list_or_with_no_tvdb_id_waits(rig):
@@ -671,17 +673,72 @@ async def test_a_title_bazarr_does_not_list_or_with_no_tvdb_id_waits(rig):
     assert rig.profile_posts() == []
 
 
-async def test_saved_languages_older_than_the_limit_are_dropped_and_logged(
-        rig, caplog):
+@pytest.mark.parametrize("days", [14, 45, 90])
+async def test_a_movie_requested_long_before_bazarr_lists_it_still_gets_its_languages(
+        rig, days):
+    await rig.user(ALICE, "fr")
+    await add_languages_for(rig.bd, "movie", MOVIE_TMDB, ALICE, now=NOW)
+    late = NOW + days * 86400 + 10
+    waiting = await run_title_language_pass(rig.app, now=late)
+    assert waiting.waiting == 1 and rig.profile_posts() == []
+    rig.bz.movies[MOVIE_ID] = None
+    done = await run_title_language_pass(rig.app, now=late + 60)
+    assert done.done == 1
+    assert langs(rig.bz.profiles[rig.bz.movies[MOVIE_ID] - 1]) == ["fr"]
+
+
+async def test_a_movie_whose_profile_was_dropped_after_a_file_replace_gets_its_languages_back_on_the_next_pass(
+        rig):
+    await rig.user(ALICE, "fr")
+    rig.bz.movies[MOVIE_ID] = None
+    await add_languages_for(rig.bd, "movie", MOVIE_TMDB, ALICE, now=NOW)
+    assert rig.bz.movies[MOVIE_ID] == 3
+    rig.bz.movies[MOVIE_ID] = None
+    result = await run_title_language_pass(rig.app, now=NOW + 6 * 3600)
+    assert result.done == 1
+    assert rig.bz.movies[MOVIE_ID] == 3
+    assert len(rig.profile_posts()) == 1
+
+
+async def test_a_language_already_on_the_profile_is_not_added_twice_and_causes_no_write(
+        rig):
+    await rig.user(ALICE, "fr")
+    rig.bz.movies[MOVIE_ID] = None
+    await add_languages_for(rig.bd, "movie", MOVIE_TMDB, ALICE, now=NOW)
+    before = len(rig.bz.requests)
+    posts = len(rig.bz.posts())
+    result = await run_title_language_pass(rig.app, now=NOW + 6 * 3600)
+    assert result.done == 0
+    assert len(rig.bz.posts()) == posts
+    assert rig.bz.movies[MOVIE_ID] == 3
+    assert len(rig.bz.requests) > before
+    assert langs(rig.bz.profiles[2]) == ["fr"]
+
+
+async def test_a_language_removed_by_hand_comes_back_on_the_next_pass(rig):
+    await rig.user(ALICE, "fr", "es")
+    rig.bz.movies[MOVIE_ID] = None
+    await add_languages_for(rig.bd, "movie", MOVIE_TMDB, ALICE, now=NOW)
+    assert set(langs(rig.bz.profiles[rig.bz.movies[MOVIE_ID] - 1])) == {
+        "fr", "es"}
+    rig.bz.movies[MOVIE_ID] = 3
+    rig.bz.profiles[2] = profile(3, "By hand", [item("fr", 1)])
+    result = await run_title_language_pass(rig.app, now=NOW + 6 * 3600)
+    assert result.done == 1
+    assert set(langs(rig.bz.profiles[rig.bz.movies[MOVIE_ID] - 1])) == {
+        "fr", "es"}
+
+
+async def test_languages_pending_before_the_upgrade_are_kept_and_added(rig):
+    """A row from before the upgrade (queued long ago, never tried) is the
+    lasting record: the pass adds it and the row stays."""
     await rig.store.add_title_languages("movie", MOVIE_TMDB, ["fr"], NOW)
-    await rig.store.add_title_languages("movie", 601, ["fr"],
-                                        NOW + PENDING_MAX_AGE_S)
-    with caplog.at_level("INFO", logger="usher"):
-        result = await run_title_language_pass(
-            rig.app, now=NOW + PENDING_MAX_AGE_S + 10)
-    assert result.dropped == 1
-    assert await rig.store.list_title_languages() == {("movie", 601): {"fr"}}
-    assert "dropped 1 saved languages" in caplog.text
+    rig.bz.movies[MOVIE_ID] = None
+    result = await run_title_language_pass(rig.app, now=NOW + 200 * 86400)
+    assert result.done == 1
+    assert langs(rig.bz.profiles[rig.bz.movies[MOVIE_ID] - 1]) == ["fr"]
+    assert await rig.store.list_title_languages() == {
+        ("movie", MOVIE_TMDB): {"fr"}}
 
 
 async def test_a_failing_lookup_ends_the_saved_titles_after_failures_max_failures_and_keeps_the_rows(
@@ -969,7 +1026,8 @@ async def test_two_adds_on_one_title_at_once_keep_both_languages(rig):
     final = next(p for p in rig.bz.profiles
                  if p["profileId"] == rig.bz.series[SERIES_ID])
     assert set(langs(final)) == {"es", "fr", "de"}
-    assert await rig.store.list_title_languages() == {}
+    assert await rig.store.list_title_languages() == {
+        ("tv", SHOW_TMDB): {"fr", "de"}}
 
 
 async def test_the_fill_leaves_a_title_that_gained_a_profile_since_the_list(rig):
@@ -1165,13 +1223,14 @@ async def test_a_language_bazarr_has_not_enabled_waits_and_is_added_once_it_is(
         await add_languages_for(rig.bd, "movie", MOVIE_TMDB, ALICE, now=NOW)
     assert langs(rig.sent_profiles()[-1]) == ["fr"]
     assert await rig.store.list_title_languages() == {
-        ("movie", MOVIE_TMDB): {"de"}}
+        ("movie", MOVIE_TMDB): {"de", "fr"}}
     assert "not enabled in the service yet" in caplog.text
     rig.bz.enabled.add("de")
     result = await run_title_language_pass(rig.app, now=NOW + 60)
     assert result.done == 1
     assert langs(rig.bz.profiles[rig.bz.movies[MOVIE_ID] - 1]) == ["fr", "de"]
-    assert await rig.store.list_title_languages() == {}
+    assert await rig.store.list_title_languages() == {
+        ("movie", MOVIE_TMDB): {"fr", "de"}}
 
 
 async def test_only_unenabled_languages_leave_the_title_waiting(rig):

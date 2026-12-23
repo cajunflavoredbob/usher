@@ -1843,7 +1843,7 @@ def _defaults_section(c: _Ctx) -> str:
 <h2>Languages for every title</h2>
 <form id="bazarr-defaults-form" method="POST" action="{_u('/admin/bazarr/defaults')}">
   {c.csrf}
-  <div class="note">When a User Requests or Subscribes to a title, Usher adds their subtitle languages to the title's language profile in Bazarr, and never removes one. It reuses a profile with the title's current languages plus the new ones and the same original-format and must-contain filters, or creates one named like "Usher: English + Spanish". A profile it makes or reuses for added languages has no cutoff, so Bazarr looks for every language added. Changing a User's languages later does not change titles they already Requested or Subscribed to.</div>
+  <div class="note">When a User Requests or Subscribes to a title, Usher adds their subtitle languages to the title's language profile in Bazarr, and never removes one. It reuses a profile with the title's current languages plus the new ones and the same original-format and must-contain filters, or creates one named like "Usher: English + Spanish". A profile it makes or reuses for added languages has no cutoff, so Bazarr looks for every language added. Usher keeps each title's languages and adds any its profile lacks every 6 hours, so a language you remove by hand in Bazarr comes back on the next pass. Changing a User's languages later does not change titles they already Requested or Subscribed to.</div>
   <fieldset>
     <legend>Always get</legend>
     <div class="note">Added to every title, whoever asked. About every 6 hours Usher also works through the titles that have no language profile, up to 200 of each kind a time, and gives them these languages. With none ticked, it changes nothing.</div>

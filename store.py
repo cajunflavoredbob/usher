@@ -799,8 +799,9 @@ class UserStore:
                 )
                 """
             )
-            # Subtitle languages waiting to be added to a title's language
-            # profile once the subtitle service knows the title: one row per
+            # Subtitle languages asked for a title, kept for good and added
+            # to its language profile whenever the profile lacks them (the
+            # table's name is from when they were dropped once added): one row per
             # title (media_type "movie" or "tv", TMDb id) and language, with
             # the epoch seconds it was queued and the epoch seconds its title
             # was last tried (0 for never), so titles take turns. A language
@@ -2318,8 +2319,10 @@ class UserStore:
     async def add_title_languages(self, media_type: str, tmdb_id: int,
                                   languages: list[str], now: int,
                                   max_rows: int = 0) -> int:
-        """Queue languages for a title. A language already queued for it keeps
-        its first time, and a new one starts with the title's last_tried, so a
+        """Save languages asked for a title, a lasting record (rows go only
+        by the row limit below, or when a caller clears them). A language
+        already saved for it keeps its first time, and a new one starts with
+        the title's last_tried, so a
         title already tried keeps its place in the line. With `max_rows`, when
         more rows than that are queued the oldest titles (by their oldest
         row, never the title just added to) go with all their rows until the
@@ -2382,28 +2385,6 @@ class UserStore:
                     "WHERE media_type = ? AND tmdb_id = ?",
                     (now, media_type, tmdb_id))
         await self._run(_do)
-
-    async def clear_title_languages(self, media_type: str, tmdb_id: int,
-                                    languages: list[str]) -> None:
-        """Remove the given queued languages of a title (rows that do not
-        exist are ignored)."""
-        def _do() -> None:
-            with self._conn() as c:
-                c.executemany(
-                    "DELETE FROM pending_title_languages WHERE media_type = ? "
-                    "AND tmdb_id = ? AND language = ?",
-                    [(media_type, tmdb_id, lang) for lang in languages])
-        await self._run(_do)
-
-    async def drop_old_title_languages(self, older_than: int) -> int:
-        """Delete queued languages queued before `older_than` (epoch
-        seconds); returns how many rows went."""
-        def _do() -> int:
-            with self._conn() as c:
-                return c.execute(
-                    "DELETE FROM pending_title_languages "
-                    "WHERE queued_at < ?", (older_than,)).rowcount
-        return await self._run(_do)
 
     async def list_chosen_subtitle_languages(self, default: str = "") -> list[str]:
         """Every language any user has, once each, sorted: their picks, and

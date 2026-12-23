@@ -17,19 +17,22 @@ adds on one title cannot drop each other's languages. The fill of
 titles with no profile (below) holds it for FILL_CHUNK titles at a time, not
 across a whole pass.
 
-What is asked is saved first (pending_title_languages) and then tried at once
-in the background, so a Request or Subscribe never waits on it or fails
-because of it. A title the service does not know yet stays saved, and so does
-a language the service has not enabled; the Subtitle fetch job's pass tries
-them again every run until the service lists the title (or the Admin enables
-the language), then adds the languages once and forgets them. Pending titles
-take turns: each pass tries the least recently tried title first, and a
-language added later to a title already tried keeps that title's place in the
-line, so a long wait list cannot starve newer titles and a repeat request
-cannot cut the line. Rows older than PENDING_MAX_AGE_S are dropped with a log
-line, and the table holds at most PENDING_ROWS_MAX rows: past that the oldest
-titles go, each with all its rows, unless the title just added to holds more
-on its own. The same pass works through the titles that have no profile,
+What is asked is saved first (the title's lasting record, in
+pending_title_languages) and then tried at once in the background, so a Request
+or Subscribe never waits on it or fails because of it. The record is never
+cleared once a language is added: every pass of the Subtitle fetch job tries
+each saved title again and adds any language its profile lacks, so a movie
+whose file was replaced (the service drops its profile) or that waited a long
+time for its file gets its languages back or at last. A language the Admin
+removed by hand in the service comes back on the next pass, because no record
+of removals is kept. A title the service does not know yet stays saved, and so
+does a language the service has not enabled. Saved titles take turns: each pass
+tries the least recently tried title first, and a language added later to a
+title already tried keeps that title's place in the line, so a long list
+cannot starve newer titles and a repeat request cannot cut the line. Nothing
+ages out: the table holds at most PENDING_ROWS_MAX rows, and past that the
+oldest titles go, each with all its rows, unless the title just added to holds
+more on its own. The same pass works through the titles that have no profile,
 filling up to FILL_TITLES_MAX of each kind in a pass (a title that cannot be
 filled does not count toward it), giving them the Always get languages
 (nothing when Always get is empty). A User changing their languages later
@@ -51,13 +54,10 @@ from http_util import APIError
 
 logger = logging.getLogger("usher")
 
-# A pending title older than this is dropped: its languages were never added
-# to it, so it is probably gone.
-PENDING_MAX_AGE_S = 14 * 86400
-# Most rows the pending table holds; past it the oldest titles go (all their
+# Most rows the record holds; past it the oldest titles go (all their
 # rows), unless the title just added to holds more on its own, with a log line.
 PENDING_ROWS_MAX = 1000
-# Most pending titles one pass tries, and most profile-less titles of each kind
+# Most saved titles one pass tries, and most profile-less titles of each kind
 # it fills.
 PASS_TITLES_MAX = 100
 FILL_TITLES_MAX = 200
@@ -264,13 +264,15 @@ async def _ensure_profile(bazarr, current_id: Optional[int],
 
 
 DONE = "done"
+SAME = "same"
 WAIT = "wait"
 
 
 class _Applied(NamedTuple):
-    """`outcome`: DONE when the title now has some of the codes (or there was
-    nothing to add), WAIT when it could not be given any yet. `kept`: the
-    codes that stay saved because the service has not enabled them."""
+    """`outcome`: DONE when the title's profile was changed to hold some of
+    the codes, SAME when it already held them (nothing was written), WAIT when
+    it could not be given any yet. `kept`: the codes the service has not
+    enabled yet."""
     outcome: str
     kept: list[str]
 
@@ -311,29 +313,28 @@ async def _apply(bd: dict[str, Any], media_type: str, tmdb_id: int, codes: list[
         if not known:
             return _Applied(WAIT, [])
         target, kept = await _ensure_profile(bazarr, current, codes)
-        if target is not None and target != current:
+        changed = target is not None and target != current
+        if changed:
             await _call(set_profile([item_id], [target]))
     if kept:
         logger.info("Subtitle languages: %s are not enabled in the service "
                     "yet; keeping them for later (%s tmdb=%s)",
                     ", ".join(kept), media_type, tmdb_id)
-    return _Applied(WAIT if len(kept) == len(codes) else DONE, kept)
+    if len(kept) == len(codes):
+        return _Applied(WAIT, kept)
+    return _Applied(DONE if changed else SAME, kept)
 
 
 async def _try_title(bd: dict[str, Any], media_type: str, tmdb_id: int,
                      tvdb_hint: int = 0) -> Optional[str]:
-    """Try the languages saved for one title now. Exactly the languages added
-    are forgotten (a language saved meanwhile stays, and so does one the
-    service has not enabled yet)."""
+    """Try the languages saved for one title now: add any its profile lacks.
+    The saved languages stay saved."""
     store = bd["store"]
     codes = sorted((await store.list_title_languages()).get(
         (media_type, tmdb_id), set()))
     if not codes:
         return None
     applied = await _apply(bd, media_type, tmdb_id, codes, tvdb_hint)
-    if applied.outcome == DONE:
-        await store.clear_title_languages(
-            media_type, tmdb_id, [c for c in codes if c not in applied.kept])
     return applied.outcome
 
 
@@ -394,7 +395,6 @@ def schedule_title_languages(bd, media_type: str, tmdb_id: int,
 class PassResult:
     done: int = 0
     waiting: int = 0
-    dropped: int = 0
     filled: int = 0
     failed: int = 0
 
@@ -476,9 +476,9 @@ async def _try_pending(bd: dict[str, Any], bazarr, now: float,
 
 async def run_title_language_pass(app, now: Optional[float] = None
                                   ) -> PassResult:
-    """One pass: drop saved languages that are too old, try the others, then
-    give the titles that have no profile the Always get languages. Never
-    raises for a failure of the services."""
+    """One pass: try the saved titles in turn, then give the titles that have
+    no profile the Always get languages. Never raises for a failure of the
+    services."""
     bd = app.bot_data
     result = PassResult()
     bazarr = bd.get("bazarr")
@@ -488,13 +488,6 @@ async def run_title_language_pass(app, now: Optional[float] = None
     now = time.time() if now is None else now
     try:
         async with asyncio.timeout(PASS_DEADLINE_S):
-            result.dropped = await store.drop_old_title_languages(
-                int(now - PENDING_MAX_AGE_S))
-            if result.dropped:
-                logger.info("Subtitle languages: dropped %d saved languages "
-                            "older than %d days; the languages were never "
-                            "added to their titles", result.dropped,
-                            PENDING_MAX_AGE_S // 86400)
             if not await _try_pending(bd, bazarr, now, result):
                 return result
             always = list(bd["settings_store"].settings.bazarr_always_get)
@@ -509,7 +502,7 @@ async def run_title_language_pass(app, now: Optional[float] = None
     except TimeoutError:
         logger.warning("Subtitle languages: the pass ran past %d minutes; "
                        "ending it", PASS_DEADLINE_S // 60)
-    logger.info("Subtitle languages: %d titles done, %d waiting, %d filled, "
+    logger.info("Subtitle languages: %d titles changed, %d waiting, %d filled, "
                 "%d failed", result.done, result.waiting, result.filled,
                 result.failed)
     return result

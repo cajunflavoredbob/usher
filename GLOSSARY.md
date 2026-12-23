@@ -118,7 +118,7 @@ The one Subtitle language, or none, every User has until they tap a language or 
 Subtitle languages the Admin sets for every title, whoever asked. Added to a title on each Request or Subscribe, and given to titles that have no language profile, up to 200 of each kind in a pass. May be empty.
 
 **Title languages**:
-What Usher adds to a title's language profile in Bazarr on a Request or Subscribe: the User's Subtitle languages plus Always get. Add only, never a removal, and never changed later when the User changes their languages. A title Bazarr does not list yet waits until it does.
+What Usher adds to a title's language profile in Bazarr on a Request or Subscribe: the User's Subtitle languages plus Always get. Add only, never a removal, and never changed later when the User changes their languages. Usher keeps each title's languages and adds any its profile lacks every 6 hours, so a title Bazarr does not list yet gets them once it does, and a language removed by hand in Bazarr comes back.
 
 **Tracked title**:
 A movie or show a User Requested or has a Subscription to, whatever their notice settings. The Subtitle fetch covers Tracked titles.
