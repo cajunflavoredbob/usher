@@ -19,8 +19,10 @@ A pass:
 4. For each movie, and each episode with a file, a wanted language is missing
    when it is neither a separate (not forced) subtitle nor a built-in one
    (Bazarr lists both) and is not covered by the title's profile (Bazarr's
-   own searches cover profile languages; a profile item that is forced-only
-   or tied to an audio condition does not cover its language). One search is started per missing
+   own searches cover a language it keeps looking for; a profile item that is
+   forced-only or tied to an audio condition does not cover its language, nor
+   does one the profile's cutoff or an either-or group lets Bazarr stop
+   before). One search is started per missing
    language, at most the per-pass cap in all.
 5. Bazarr's one-language search runs for unmonitored movies and episodes too
    (its source applies no monitored check there), so unmonitored items are
@@ -54,7 +56,7 @@ import time
 from dataclasses import dataclass
 from typing import Optional
 
-from bazarr import TitleNotSearchableError
+from bazarr import TitleNotSearchableError, searched_languages
 from bot.title_languages import default_language, run_title_language_pass
 from const import CALL_DEADLINE_S, PASS_DEADLINE_S
 from http_util import AmbiguousWriteError, APIError, TransientAPIError
@@ -73,13 +75,6 @@ REQUEST_PAGE = 100
 REQUEST_MAX_PAGES = 20
 NEW_CONTENT_READ = 500
 TITLE_FAILURES_MAX = 5
-
-
-def _flag(value) -> bool:
-    """A Bazarr profile item flag: the strings "True" and "False" (any case),
-    or a real boolean; a missing key is False."""
-    return value is True or (isinstance(value, str)
-                             and value.strip().lower() == "true")
 
 
 class _BazarrDown(Exception):
@@ -190,23 +185,18 @@ class _Pass:
 
     async def profile_languages(self, profile_id: int) -> Optional[set[str]]:
         """The languages one Bazarr language profile covers (lower case), or
-        None when Bazarr's profile list has no such profile. A profile item
-        covers its language unless it is forced-only or tied to an audio
-        condition (its forced, audio_exclude or audio_only_include flag is
-        "True"); a hearing-impaired item still covers it."""
+        None when Bazarr's profile list has no such profile. A language is
+        covered only when Bazarr keeps looking for it
+        (bazarr.searched_languages): not from a forced-only or audio-tied
+        item (a hearing-impaired one counts), and not when the profile's
+        cutoff or an either-or group lets Bazarr stop before it."""
         if self._profiles is None:
             profiles: dict[int, set[str]] = {}
             for p in await _bz(self.bazarr.get_language_profiles()):
                 if not isinstance(p, dict) or not isinstance(
                         p.get("profileId"), int):
                     continue
-                items = p.get("items")
-                profiles[p["profileId"]] = {
-                    str(i["language"]).lower()
-                    for i in (items if isinstance(items, list) else [])
-                    if isinstance(i, dict) and i.get("language")
-                    and not any(_flag(i.get(k)) for k in (
-                        "forced", "audio_exclude", "audio_only_include"))}
+                profiles[p["profileId"]] = searched_languages(p)
             self._profiles = profiles
         return self._profiles.get(profile_id)
 

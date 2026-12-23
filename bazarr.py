@@ -52,6 +52,90 @@ _WRITE_LOCKS: weakref.WeakKeyDictionary[
     asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
 
 
+ANY_CUTOFF = 65535
+
+
+def _plain_language(item) -> Optional[str]:
+    """The lower case language of a profile item Bazarr looks for whatever the
+    audio and not forced-only (hearing-impaired counts), else None."""
+    if not isinstance(item, dict) or not isinstance(item.get("language"), str):
+        return None
+    if not item["language"] or any(
+            str(item.get(k)).strip().lower() == "true"
+            for k in ("forced", "audio_exclude", "audio_only_include")):
+        return None
+    return item["language"].lower()
+
+
+def _needs(items: list, operator, code: str) -> bool:
+    """True when a group of `items` joined by `operator` can only be
+    satisfied once a `code` subtitle is there: an OR group whose every item is
+    a plain `code` item, or any other group holding one."""
+    langs = [_plain_language(i) for i in items]
+    if operator == "OR":
+        return bool(langs) and all(lang == code for lang in langs)
+    return code in langs
+
+
+def _groups_and_stops(profile: dict) -> tuple[list, list]:
+    """(groups, stops) of a profile, each a list of (items, operator). A basic
+    profile is one AND group of its items. The stops are what meets its
+    cutoff: none without one; for 65535 each item (basic) or each group
+    (enhanced); otherwise the item or group of that id, none when no id
+    matches."""
+    cutoff = profile.get("cutoff")
+    if not isinstance(cutoff, int) or isinstance(cutoff, bool):
+        cutoff = None
+    groups = profile.get("groups")
+    if isinstance(groups, list):
+        pairs = [(g, (g["items"], g.get("operator"))) for g in groups
+                 if isinstance(g, dict) and isinstance(g.get("items"), list)]
+        if not cutoff:
+            return [p for _, p in pairs], []
+        return [p for _, p in pairs], [
+            p for g, p in pairs if cutoff == ANY_CUTOFF or g.get("id") == cutoff]
+    items = profile.get("items")
+    items = [i for i in items if isinstance(i, dict)] if isinstance(
+        items, list) else []
+    if not cutoff:
+        return [(items, "AND")], []
+    return [(items, "AND")], [
+        ([i], "OR") for i in items
+        if cutoff == ANY_CUTOFF or i.get("id") == cutoff]
+
+
+def searched_languages(profile: dict) -> set[str]:
+    """The languages (lower case) Bazarr keeps looking for on a title with
+    this profile (as get_language_profiles lists it) until a subtitle in that
+    language is there: a plain item in a group that needs it, when every way
+    the profile's cutoff can be met needs it too. Bazarr's rule, read at
+    v1.6.2 (bazarr/app/database.py get_profile_cutoff, bazarr/subtitles/
+    indexer/series.py list_missing_subtitles) and at v1.6.3 and v1.6.4-beta.8
+    (bazarr/subtitles/indexer/profile_requirements.py): a met cutoff leaves
+    nothing missing, and an OR group is satisfied by any one of its items."""
+    groups, stops = _groups_and_stops(profile)
+    found: set[str] = set()
+    for items, operator in groups:
+        for code in {_plain_language(i) for i in items} - {None}:
+            if _needs(items, operator, code) and all(
+                    _needs(s_items, s_op, code) for s_items, s_op in stops):
+                found.add(code)
+    return found
+
+
+def _as_saved(profile: dict) -> dict:
+    """A profile as listed, in the form Bazarr's settings save takes: an
+    enhanced one (listed with `groups`) sends {"groups": [...]} as its items
+    and profileType "enhanced"; any other is sent as listed."""
+    groups = profile.get("groups")
+    if not isinstance(groups, list):
+        return profile
+    out = {k: v for k, v in profile.items() if k != "groups"}
+    out["items"] = {"groups": groups}
+    out["profileType"] = "enhanced"
+    return out
+
+
 def settings_write_lock() -> asyncio.Lock:
     """The lock every write to Bazarr's settings route runs under (the Admin
     panel's language changes and Usher's profile changes), one for each event
@@ -193,7 +277,12 @@ class BazarrClient:
 
     async def get_language_profiles(self) -> list[dict]:
         """GET /system/languages/profiles (a bare list): each profile has a
-        profileId, a name and its `items` (one per language)."""
+        profileId, a name and its `items` (one per language). From 1.6.3 a
+        profile also has a profileType, and an enhanced one a `groups` list
+        (each an id, an AND or OR operator and its items) with `items` the
+        flat list of every group's items; on 1.6.4 every profile is
+        enhanced (bazarr/app/database.py update_profile_id_list at v1.6.3 and
+        v1.6.4-beta.8)."""
         return await self._get("/system/languages/profiles",
                                "language profiles", expect=list)
 
@@ -223,15 +312,19 @@ class BazarrClient:
         the JSON list of every profile that should exist afterwards. Bazarr
         replaces its whole profile table with it (a profile left out is
         deleted), so `profiles` must be every profile as just read from
-        get_language_profiles, with any new one added. An empty list is refused
-        here: Bazarr would delete every profile. No other settings field is
-        sent. The list is absolute, so a retry after a failed attempt is
-        safe."""
+        get_language_profiles, with any new one added. Each goes in the form
+        the save takes (_as_saved): 1.6.3 and later list an enhanced profile
+        with flat `items` plus `groups` but refuse it back flat with a 400
+        (bazarr/api/system/settings.py validate_languages_profiles at v1.6.3
+        and v1.6.4-beta.8). An empty list is refused here: Bazarr would
+        delete every profile. No other settings field is sent. The list is
+        absolute, so a retry after a failed attempt is safe."""
         if not profiles:
             raise ValueError("at least one language profile must be sent")
         await execute(self._client, "POST", "/system/settings",
                       service=_SERVICE, idempotent=True,
-                      data={"languages-profiles": json.dumps(profiles)})
+                      data={"languages-profiles": json.dumps(
+                          [_as_saved(p) for p in profiles])})
 
     async def set_series_profile(self, series_ids: list[int],
                                  profile_ids: list[int]) -> None:

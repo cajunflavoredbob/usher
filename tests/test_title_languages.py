@@ -15,7 +15,7 @@ import pytest
 
 import bot.link_flow  # noqa: F401 (registers the Account hub the card links back to)
 import bot.title_languages as tl
-from bazarr import BazarrClient
+from bazarr import BazarrClient, searched_languages
 from bot.follows import subscribe_show
 from bot.subscriptions import subscription_add
 from bot.title_languages import (PENDING_MAX_AGE_S, add_languages_for,
@@ -67,6 +67,69 @@ def as_bazarr_reads(p):
     return out
 
 
+def enhanced(pid, name, groups, **over):
+    """An enhanced profile as Bazarr 1.6.3 and 1.6.4 list it: `items` is the
+    flat list of every group's items and `groups` keeps the groups."""
+    return profile(pid, name, [i for g in groups for i in g["items"]],
+                   profileType="enhanced", groups=groups, **over)
+
+
+def group(gid, operator, *items):
+    return {"id": gid, "operator": operator, "items": list(items)}
+
+
+def refusal(sent, release):
+    """What Bazarr's settings save answers a `languages-profiles` list with:
+    None when it saves, else its 400 text. Read at the v1.6.3 and
+    v1.6.4-beta.8 tags, bazarr/api/system/settings.py
+    validate_languages_profiles and _enhanced_profile_error: an enhanced
+    profile (on 1.6.4 every profile, and profileType defaults to enhanced)
+    must send `items` as {"groups": [...]}, each group with an int id that is
+    not 65535, an AND or OR operator and at least one item, and a cutoff that
+    is null, 65535 or one of its group ids. v1.6.2 checks nothing."""
+    if release == "1.6.2":
+        return None
+    default = "enhanced" if release == "1.6.4" else "basic"
+    for p in sent:
+        kind = p.get("profileType", default)
+        if release == "1.6.4" and kind != "enhanced":
+            return f"Languages profile {p['name']!r} has an unsupported type"
+        if kind != "enhanced":
+            continue
+        groups = (p["items"].get("groups")
+                  if isinstance(p["items"], dict) else None)
+        if not isinstance(groups, list) or not groups:
+            return (f"Languages profile {p['name']!r} is invalid: it must "
+                    f"have at least one group")
+        ids = [g.get("id") for g in groups]
+        if any(not isinstance(i, int) or i == 65535 for i in ids) or (
+                len(set(ids)) != len(ids)):
+            return f"Languages profile {p['name']!r} has a bad group id"
+        for g in groups:
+            if g.get("operator") not in ("AND", "OR") or not g.get("items"):
+                return f"Languages profile {p['name']!r} has a bad group"
+        if p["cutoff"] not in ("null", "undefined", "", None, 65535, *ids):
+            return f"Languages profile {p['name']!r}: cutoff matches no group"
+    return None
+
+
+def as_release_reads(p, release):
+    """A saved profile as the profiles GET answers it on `release`
+    (bazarr/app/database.py update_profile_id_list and parse_profile_items
+    at v1.6.3 and v1.6.4-beta.8): 1.6.3 and later add profileType, and an
+    enhanced profile comes back with flat `items` plus its `groups`."""
+    out = as_bazarr_reads(p)
+    if release == "1.6.2":
+        return out
+    out["profileType"] = p.get("profileType",
+                               "enhanced" if release == "1.6.4" else "basic")
+    if out["profileType"] == "enhanced":
+        groups = out["items"]["groups"]
+        out["items"] = [i for g in groups for i in g["items"]]
+        out["groups"] = groups
+    return out
+
+
 class FakeBazarr:
     """Languages, profiles, and the series and movies lists with their
     profile ids. A settings write with `languages-profiles` replaces the
@@ -85,6 +148,8 @@ class FakeBazarr:
         self.down = False
         self.hold = None     # an asyncio.Event: the first title read waits
         self.held = False
+        self.release = "1.6.2"   # whose settings save and profile list
+        self.refuse_all = False  # every profile save answers 400
 
     async def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -126,7 +191,11 @@ class FakeBazarr:
             if path == "/api/system/settings":
                 sent = pairs.get("languages-profiles")
                 if sent:
-                    self.profiles = [as_bazarr_reads(p)
+                    error = ("refused" if self.refuse_all
+                             else refusal(json.loads(sent), self.release))
+                    if error:
+                        return httpx.Response(400, json=error)
+                    self.profiles = [as_release_reads(p, self.release)
                                      for p in json.loads(sent)]
                 return httpx.Response(204)
             if path in ("/api/series", "/api/movies"):
@@ -229,7 +298,167 @@ async def test_a_title_gets_its_profile_by_position_in_two_lists():
     await client.close()
 
 
+async def test_a_basic_profile_is_sent_back_flat_and_an_enhanced_one_as_its_groups():
+    bz = FakeBazarr()
+    bz.release = "1.6.3"
+    bz.profiles = [as_release_reads(p, "1.6.3") for p in bz.profiles]
+    bz.profiles.append(enhanced(3, "Either", [
+        group(1, "OR", item("en", 1), item("es", 2)),
+        group(2, "AND", item("fr", 3))], cutoff=1))
+    before = json.loads(json.dumps(bz.profiles))
+    client = bz.client()
+    await client.set_language_profiles(bz.profiles)
+    await client.close()
+    sent = json.loads(httpx.QueryParams(
+        bz.posts()[0].content.decode())["languages-profiles"])
+    assert sent[:2] == before[:2]
+    assert sent[2]["items"] == {"groups": before[2]["groups"]}
+    assert "groups" not in sent[2]
+    assert sent[2]["profileType"] == "enhanced"
+    assert bz.profiles == before
+
+
+# --- Bazarr 1.6.3 and 1.6.4: enhanced profiles -----------------------------------
+
+async def test_on_1_6_3_a_title_gains_a_language_beside_an_enhanced_profile(rig):
+    """1.6.3 lists an enhanced profile flat with its groups but refuses it
+    back flat with a 400; the save goes through, the profiles read are kept,
+    and the title gets a new profile written in the enhanced form."""
+    rig.bz.release = "1.6.3"
+    rig.bz.profiles = [as_release_reads(p, "1.6.3") for p in rig.bz.profiles]
+    rig.bz.profiles.append(enhanced(3, "Page made", [
+        group(1, "AND", item("en", 1))]))
+    before = json.loads(json.dumps(rig.bz.profiles))
+    rig.bz.movies[MOVIE_ID] = None
+    await rig.user(ALICE, "fr")
+    await add_languages_for(rig.bd, "movie", MOVIE_TMDB, ALICE, now=NOW)
+    assert rig.bz.movies[MOVIE_ID] == 4
+    assert len(rig.profile_posts()) == 1
+    assert rig.bz.profiles[:3] == before
+    assert langs(rig.bz.profiles[3]) == ["fr"]
+    assert rig.bz.profiles[3]["profileType"] == "enhanced"
+
+
+async def test_on_1_6_4_a_new_profile_is_written_as_one_all_of_group(rig):
+    rig.bz.release = "1.6.4"
+    rig.bz.profiles = [enhanced(1, "English", [group(1, "AND", item("en", 1))])]
+    rig.bz.movies[MOVIE_ID] = None
+    await rig.user(ALICE, "fr")
+    await add_languages_for(rig.bd, "movie", MOVIE_TMDB, ALICE, now=NOW)
+    assert rig.bz.movies[MOVIE_ID] == 2
+    made = rig.bz.profiles[1]
+    assert made["profileType"] == "enhanced" and made["cutoff"] is None
+    assert [(g["operator"], [i["language"] for i in g["items"]])
+            for g in made["groups"]] == [("AND", ["fr"])]
+
+
+async def test_on_1_6_4_a_title_with_an_enhanced_profile_keeps_its_groups_and_gains_one(rig):
+    rig.bz.release = "1.6.4"
+    rig.bz.profiles = [enhanced(1, "English or Spanish", [
+        group(4, "OR", item("en", 1), item("es", 2, hi="True"))],
+        mustContain=["x"])]
+    rig.bz.series[SERIES_ID] = 1
+    await rig.user(ALICE, "fr")
+    await add_languages_for(rig.bd, "tv", SHOW_TMDB, ALICE, now=NOW)
+    assert rig.bz.series[SERIES_ID] == 2
+    made = rig.bz.profiles[1]
+    assert made["groups"][0] == rig.bz.profiles[0]["groups"][0]
+    assert made["groups"][1]["operator"] == "AND"
+    assert made["groups"][1]["id"] == 5
+    assert made["groups"][1]["items"][0]["language"] == "fr"
+    assert made["groups"][1]["items"][0]["id"] == 3
+    assert made["mustContain"] == ["x"]
+
+
+async def test_a_refused_profile_save_logs_a_warning_with_the_status_and_counts_as_failed(
+        rig, caplog):
+    rig.bz.refuse_all = True
+    rig.bz.movies[MOVIE_ID] = None
+    await rig.store.add_title_languages("movie", MOVIE_TMDB, ["fr"], NOW)
+    with caplog.at_level("WARNING", logger="usher"):
+        result = await run_title_language_pass(rig.app, now=NOW)
+    assert result.failed == 1
+    assert rig.bz.movies[MOVIE_ID] is None
+    assert any(r.levelname == "WARNING" and "refused" in r.getMessage()
+               and "400" in r.getMessage() for r in caplog.records)
+
+
+# --- A cutoff or an either-or group ----------------------------------------------
+
+def test_a_cutoff_is_dropped_from_the_profile_a_language_is_added_to():
+    for cutoff in (65535, 1):
+        current = profile(1, "English", [item("en", 1)], cutoff=cutoff)
+        plan = plan_profile([current], 1, ["es"], NAMES)
+        assert plan.create["cutoff"] is None
+        assert langs(plan.create) == ["en", "es"]
+        assert searched_languages(plan.create) == {"en", "es"}
+
+
+def test_a_language_held_back_by_a_cutoff_gets_a_profile_without_it():
+    current = profile(1, "Any", [item("en", 1), item("es", 2)], cutoff=65535)
+    plan = plan_profile([current], 1, ["es"], NAMES)
+    assert plan.create is not None and plan.create["cutoff"] is None
+    assert langs(plan.create) == ["en", "es"]
+
+
+def test_a_language_in_an_either_or_group_is_added_in_its_own_all_of_group():
+    current = enhanced(1, "English or Spanish", [
+        group(1, "OR", item("en", 1), item("es", 2))], cutoff=1)
+    plan = plan_profile([current], 1, ["es"], NAMES)
+    assert plan.create["cutoff"] is None
+    assert [(g["id"], g["operator"], [i["language"] for i in g["items"]])
+            for g in plan.create["groups"]] == [
+        (1, "OR", ["en", "es"]), (2, "AND", ["es"])]
+    assert searched_languages(plan.create) == {"es"}
+
+
+def test_a_language_in_an_all_of_group_with_no_cutoff_needs_nothing_added():
+    current = enhanced(1, "Both", [
+        group(1, "AND", item("en", 1), item("es", 2))])
+    assert plan_profile([current], 1, ["es"], NAMES) == tl.Plan(1)
+
+
+@pytest.mark.parametrize("p, searched", [
+    (profile(1, "A", [item("en", 1), item("es", 2)]), {"en", "es"}),
+    (profile(1, "A", [item("en", 1), item("es", 2)], cutoff=65535), set()),
+    (profile(1, "A", [item("es", 1), item("es", 2, hi="True")],
+             cutoff=65535), {"es"}),
+    (profile(1, "A", [item("en", 1), item("es", 2)], cutoff=2), {"es"}),
+    (profile(1, "A", [item("en", 1), item("es", 2)], cutoff=9),
+     {"en", "es"}),
+    (profile(1, "A", [item("en", 1), item("es", 2, forced="True")],
+             cutoff=1), {"en"}),
+    (enhanced(1, "E", [group(1, "OR", item("en", 1), item("es", 2)),
+                       group(2, "AND", item("fr", 3))]), {"fr"}),
+    (enhanced(1, "E", [group(1, "AND", item("en", 1), item("es", 2)),
+                       group(2, "AND", item("fr", 3))], cutoff=1),
+     {"en", "es"}),
+    (enhanced(1, "E", [group(1, "AND", item("en", 1)),
+                       group(2, "AND", item("fr", 2))], cutoff=65535), set()),
+    (enhanced(1, "E", [group(1, "OR", item("en", 1),
+                             item("en", 2, hi="True"))], cutoff=65535),
+     {"en"}),
+])
+def test_a_language_is_searched_only_when_no_cutoff_or_either_or_group_can_stop_bazarr_first(
+        p, searched):
+    """Bazarr's rule, read at v1.6.2 (bazarr/subtitles/indexer/series.py
+    list_missing_subtitles, bazarr/app/database.py get_profile_cutoff) and
+    v1.6.3 and v1.6.4-beta.8 (bazarr/subtitles/indexer/profile_requirements.py
+    calculate_missing_subtitles and calculate_enhanced_missing_subtitles): a
+    met cutoff means nothing is missing; 65535 is met by any item (basic) or
+    any satisfied group (enhanced), another cutoff by that item or group, and
+    a cutoff matching none is never met. An OR group is satisfied by any one
+    of its items."""
+    assert searched_languages(p) == searched
+
+
 # --- Choosing the profile -----------------------------------------------------
+
+def test_a_profile_made_on_bazarrs_page_with_original_format_0_is_reused():
+    page = profile(5, "Mine", [item("en", 1), item("fr", 2)], originalFormat=0)
+    plan = plan_profile([page], None, ["en", "fr"], NAMES)
+    assert plan == tl.Plan(5)
+
 
 def test_a_title_with_no_profile_gets_a_new_plain_profile_named_for_its_languages():
     plan = plan_profile([profile(1, "A", [item("en", 1)])], None,
@@ -266,7 +495,7 @@ def test_a_title_keeps_every_item_it_had_and_gains_only_the_new_language():
     assert created["items"][:2] == current["items"]
     assert created["items"][2]["language"] == "es"
     assert created["items"][2]["id"] == 3
-    assert created["mustContain"] == ["x"] and created["cutoff"] == 1
+    assert created["mustContain"] == ["x"] and created["cutoff"] is None
 
 
 def test_nothing_is_added_when_the_title_already_has_the_languages_plain():

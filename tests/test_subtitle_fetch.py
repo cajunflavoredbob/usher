@@ -32,10 +32,12 @@ class FakeBazarr:
     unknown. movies: {radarr id: (profile id or None, [SubtitleInfo])}.
     episodes: {episode id: [SubtitleInfo]}. profiles: {profile id: [codes]};
     an entry is a code, or a dict of profile item fields (flags are the
-    strings "True" and "False", as Bazarr sends them)."""
+    strings "True" and "False", as Bazarr sends them). profile_extra:
+    {profile id: fields such as cutoff or groups} added to that profile."""
 
     def __init__(self):
         self.profiles = {1: ["en"]}
+        self.profile_extra: dict = {}
         self.series = {SERIES_ID: 1}
         self.movies: dict = {}
         self.episodes: dict = {}
@@ -55,7 +57,7 @@ class FakeBazarr:
         await self._gate()
         return [{"profileId": pid, "name": "p",
                  "items": [c if isinstance(c, dict) else {"language": c}
-                           for c in codes]}
+                           for c in codes], **self.profile_extra.get(pid, {})}
                 for pid, codes in self.profiles.items()]
 
     async def get_series_profile(self, series_id):
@@ -199,6 +201,46 @@ async def test_a_profile_item_with_false_flags_or_hearing_impaired_covers_its_la
     await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
     await rig.run()
     assert rig.bazarr.searches == []
+
+
+@pytest.mark.parametrize("extra, searched", [
+    ({"cutoff": 65535}, ["en", "fr"]),
+    ({"cutoff": 1}, ["fr"]),
+    ({"profileType": "enhanced", "cutoff": None, "groups": [
+        {"id": 1, "operator": "OR", "items": [{"id": 1, "language": "en"},
+                                              {"id": 2, "language": "fr"}]}]},
+     ["en", "fr"]),
+])
+async def test_a_language_a_cutoff_or_either_or_group_lets_bazarr_skip_is_searched(
+        rig, extra, searched):
+    """Bazarr can stop at one language before the other here: a cutoff met by
+    any item, a cutoff met by the English item, or an English or French
+    group. A language Bazarr can stop without is searched."""
+    rig.bazarr.profiles = {1: [{"id": 1, "language": "en"},
+                               {"id": 2, "language": "fr"}]}
+    rig.bazarr.profile_extra = {1: extra}
+    await rig.user(ALICE, 1, "en", "fr")
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+    rig.bazarr.episodes = {101: []}
+    rig.file_ids = {101: 1}
+    await rig.run()
+    assert sorted(rig.bazarr.searches) == [
+        ("episode", 101, lang) for lang in searched]
+
+
+async def test_a_language_the_cutoff_waits_for_or_an_all_of_group_holds_is_not_searched(rig):
+    rig.bazarr.profiles = {1: [{"id": 1, "language": "en"},
+                               {"id": 2, "language": "fr"}]}
+    rig.bazarr.profile_extra = {1: {"profileType": "enhanced", "cutoff": 2,
+                                    "groups": [
+        {"id": 1, "operator": "AND", "items": [{"id": 1, "language": "en"}]},
+        {"id": 2, "operator": "AND", "items": [{"id": 2, "language": "fr"}]}]}}
+    await rig.user(ALICE, 1, "en", "fr")
+    await rig.store.add_follow(ALICE, SHOW_TMDB, SHOW_TVDB, "S")
+    rig.bazarr.episodes = {101: []}
+    rig.file_ids = {101: 1}
+    await rig.run()
+    assert rig.bazarr.searches == [("episode", 101, "en")]
 
 
 async def test_only_profile_languages_wanted_means_no_bazarr_episode_calls(rig):

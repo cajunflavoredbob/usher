@@ -4,10 +4,10 @@ language profile in the subtitle service. It only ever adds.
 
 A title's languages live in a language profile (a bundle of languages the
 service works from). Adding means giving the title a profile that holds what
-it had plus the new languages: an existing profile with exactly the current
-profile's items plus the new plain languages (and the same cutoff,
-originalFormat, mustContain and mustNotContain), or a new one named "Usher:
-English + Spanish". The service replaces its whole profile table when one is
+it had plus the new languages, with no cutoff and no either-or group that
+lets the service stop before a new language (see plan_profile): an existing
+profile that matches it, or a new one named "Usher: English + Spanish". The
+service replaces its whole profile table when one is
 written (see bazarr.set_language_profiles), so a new profile is written by
 reading every profile fresh, sending them all back unchanged plus the new one,
 under bazarr.settings_write_lock(). The same lock is held across a title's
@@ -42,8 +42,9 @@ import time
 from dataclasses import dataclass
 from typing import Any, NamedTuple, Optional
 
-from bazarr import settings_write_lock
+from bazarr import searched_languages, settings_write_lock
 from const import CALL_DEADLINE_S, PASS_DEADLINE_S
+from http_util import APIError
 
 logger = logging.getLogger("usher")
 
@@ -96,26 +97,47 @@ def _signature(item: dict) -> tuple:
             _flag_text(item.get("audio_only_include")))
 
 
-def _plain(code: str) -> tuple:
-    return (code.lower(), "false", "false", "false", "false")
+def _plain_item(code: str, item_id: int) -> dict:
+    return {"id": item_id, "language": code, "audio_exclude": "False",
+            "audio_only_include": "False", "hi": "False", "forced": "False"}
 
 
-class _Shape(NamedTuple):
-    """What a profile must share with the one it stands in for besides its
-    items: its cutoff, originalFormat, mustContain and mustNotContain."""
-    cutoff: object
-    original_format: object
-    must_contain: list
-    must_not_contain: list
+def _flag_on(value) -> bool:
+    """originalFormat as on or off: Bazarr's page stores 0 for off, and a
+    missing value is off too."""
+    return str(value).strip().lower() not in ("none", "0", "false", "", "null")
 
 
-def _shape_of(profile: Optional[dict]) -> _Shape:
-    """The _Shape of a profile (a title with no profile has the empty one)."""
-    if profile is None:
-        return _Shape(None, None, [], [])
-    return _Shape(profile.get("cutoff"), profile.get("originalFormat"),
-                  profile.get("mustContain") or [],
-                  profile.get("mustNotContain") or [])
+def _key(profile: dict) -> tuple:
+    """What two profiles must share for one to stand in for the other: their
+    items (as one list, or as groups with their operators), cutoff,
+    originalFormat, mustContain and mustNotContain."""
+    groups = profile.get("groups")
+    if isinstance(groups, list):
+        body = ("groups", sorted(
+            (str(g.get("operator")), sorted(_signature(i) for i in g["items"]))
+            for g in groups))
+    else:
+        body = ("items", sorted(_signature(i) for i in profile["items"]))
+    return (body, profile.get("cutoff") or None,
+            _flag_on(profile.get("originalFormat")),
+            profile.get("mustContain") or [],
+            profile.get("mustNotContain") or [])
+
+
+def _check_shape(profiles: list) -> None:
+    for p in profiles:
+        if (not isinstance(p, dict) or not isinstance(p.get("profileId"), int)
+                or isinstance(p.get("profileId"), bool)
+                or not isinstance(p.get("items"), list)
+                or any(not isinstance(i, dict) for i in p["items"])):
+            raise ProfilesUnusable("a profile has an unknown shape")
+        groups = p.get("groups")
+        if groups is not None and (not isinstance(groups, list) or any(
+                not isinstance(g, dict) or not isinstance(g.get("items"), list)
+                or any(not isinstance(i, dict) for i in g["items"])
+                for g in groups)):
+            raise ProfilesUnusable("a profile has groups of an unknown shape")
 
 
 @dataclass
@@ -130,56 +152,59 @@ class Plan:
 def plan_profile(profiles: list[dict], current_id: Optional[int],
                  add_codes: list[str], names: dict[str, str]) -> Plan:
     """Decide the profile for a title that has `current_id` (None for none)
-    and should gain `add_codes`. Languages the current profile already holds
-    as plain items are not new. The wanted profile keeps every item of the
-    current one (forced and other flagged items included) and adds the new
-    languages as plain items. An existing profile is reused when its items
-    are exactly the current profile's items plus the new plain languages and
-    its cutoff, originalFormat, mustContain and mustNotContain equal the
-    current profile's. Otherwise a profile is created from a copy of the
-    current one (tag cleared), under the next free id. Raises
-    ProfilesUnusable for a profile list in an unknown shape."""
-    for p in profiles:
-        if (not isinstance(p, dict) or not isinstance(p.get("profileId"), int)
-                or isinstance(p.get("profileId"), bool)
-                or not isinstance(p.get("items"), list)
-                or any(not isinstance(i, dict) for i in p["items"])):
-            raise ProfilesUnusable("a profile has an unknown shape")
+    and should gain `add_codes`. A language Bazarr already keeps looking for
+    on the current profile (bazarr.searched_languages) is not new. The wanted
+    profile keeps every item (and every group) of the current one, drops its
+    cutoff so Bazarr cannot stop before a new language, and adds each new
+    language Bazarr would still not look for as a plain item: in a new AND
+    group for an enhanced profile. A title with no profile gets a profile in
+    the enhanced form when any listed profile is enhanced. An existing
+    profile is reused when its items (or groups and their operators),
+    cutoff, originalFormat (0 and none alike), mustContain and
+    mustNotContain equal the wanted one's. Otherwise the wanted profile is
+    created (tag cleared), under the next free id. Raises ProfilesUnusable
+    for a profile list in an unknown shape."""
+    _check_shape(profiles)
     current = next((p for p in profiles if p["profileId"] == current_id), None)
-    base = [copy.deepcopy(i) for i in current["items"]] if current else []
-    have = {_signature(i) for i in base}
+    searched = searched_languages(current) if current else set()
     new: list[str] = []
     for code in add_codes:
-        if _plain(code) not in have and code.lower() not in (
+        if code.lower() not in searched and code.lower() not in (
                 c.lower() for c in new):
             new.append(code)
     if not new:
         return Plan(current["profileId"] if current else None)
-    required = have | {_plain(c) for c in new}
-    shape = _shape_of(current)
-    for p in profiles:
-        if p is current:
-            continue
-        if ({_signature(i) for i in p["items"]} == required
-                and len(p["items"]) == len(required)
-                and _shape_of(p) == shape):
-            return Plan(p["profileId"])
-    next_item = max([i["id"] for i in base
+    enhanced = (isinstance(current.get("groups"), list) if current
+                else any(isinstance(p.get("groups"), list) for p in profiles))
+    want = {"profileId": None, "name": "", "cutoff": None,
+            "items": copy.deepcopy(current["items"]) if current else [],
+            "mustContain": list((current or {}).get("mustContain") or []),
+            "mustNotContain": list((current or {}).get("mustNotContain") or []),
+            "originalFormat": current.get("originalFormat") if current else None,
+            "tag": None}
+    if enhanced:
+        want["profileType"] = "enhanced"
+        want["groups"] = copy.deepcopy(current["groups"]) if current else []
+    missing = [c for c in new if c.lower() not in searched_languages(want)]
+    next_item = max([i["id"] for i in want["items"]
                      if isinstance(i.get("id"), int)] or [0]) + 1
-    for offset, code in enumerate(new):
-        base.append({"id": next_item + offset, "language": code,
-                     "audio_exclude": "False", "audio_only_include": "False",
-                     "hi": "False", "forced": "False"})
+    added = [_plain_item(code, next_item + n) for n, code in enumerate(missing)]
+    want["items"].extend(added)
+    if enhanced and added:
+        next_group = max([g["id"] for g in want["groups"]
+                          if isinstance(g.get("id"), int)] or [0]) + 1
+        want["groups"].append({"id": next_group, "operator": "AND",
+                               "items": copy.deepcopy(added)})
+    wanted_key = _key(want)
+    for p in profiles:
+        if p is not current and _key(p) == wanted_key:
+            return Plan(p["profileId"])
     label = " + ".join(dict.fromkeys(
         names.get(str(i.get("language")), str(i.get("language")))
-        for i in base))
-    create = {"profileId": max([p["profileId"] for p in profiles] or [0]) + 1,
-              "name": f"Usher: {label}",
-              "cutoff": shape.cutoff, "items": base,
-              "mustContain": list(shape.must_contain),
-              "mustNotContain": list(shape.must_not_contain),
-              "originalFormat": shape.original_format, "tag": None}
-    return Plan(create["profileId"], create)
+        for i in want["items"]))
+    want["profileId"] = max([p["profileId"] for p in profiles] or [0]) + 1
+    want["name"] = f"Usher: {label}"
+    return Plan(want["profileId"], want)
 
 
 async def _call(coro):
@@ -211,7 +236,12 @@ async def _ensure_profile(bazarr, current_id: Optional[int],
     plan = plan_profile(profiles, current_id, wanted, enabled)
     if plan.create is None:
         return plan.profile_id, skipped
-    await _call(bazarr.set_language_profiles([*profiles, plan.create]))
+    try:
+        await _call(bazarr.set_language_profiles([*profiles, plan.create]))
+    except APIError as exc:
+        logger.warning("Subtitle profiles: the service refused the profile "
+                       "save (HTTP %s): %s", exc.status_code or "none", exc)
+        raise
     after = await _call(bazarr.get_language_profiles())
     by_id = {p.get("profileId"): p for p in after if isinstance(p, dict)}
     made = by_id.get(plan.create["profileId"])

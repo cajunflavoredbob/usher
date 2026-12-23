@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 A release's `### For users` section is what Users get in the What's new message, so keep it short: at most 3 bullets, each one sentence of at most 100 characters, about a new feature or a change a User has to know about. Bug fixes and small wording changes stay out. The Admin sees them in the sections above. A release with nothing like that has no `### For users` section. Write in plain User words: no backend service names, and Subscribe, never Follow. Tests hold every section, `## [Unreleased]` included, to at most 3 bullets of at most 100 characters, with no backend service names and no Follow.
 
+## [Unreleased]
+
+### Fixed
+
+- **Subtitle languages on titles work with Bazarr 1.6.3 and later**: Bazarr refused every language profile Usher wrote once an enhanced profile (the kind its page makes) existed, so titles got no languages and nothing said so. Usher now sends enhanced profiles back in the grouped form Bazarr takes and writes its own in the form the table uses. A profile Usher makes drops the title's cutoff and puts a language held in an either-or group in a group of its own, so Bazarr looks for every added language, and the subtitle fetch no longer skips a language the cutoff or such a group lets Bazarr stop before. A profile made on Bazarr's page is reused instead of copied, and a refused profile save logs a warning with its status.
+
 ## [0.32.0] - 2026-12-22
 
 ### Added
