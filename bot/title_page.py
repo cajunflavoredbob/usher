@@ -16,7 +16,9 @@ them; `read_viewer` gathers the viewer's side. bot.media_card draws the page.
 - Not requestable (blocklisted): neither Request nor Subscribe.
 
 A show on its way or here also gets Request remaining seasons when a season
-is left to request. Unsubscribe replaces Subscribe, in every state, while the
+is left to request, except for a viewer whose season limit is smaller than the
+seasons left (it could only fail), and Pick seasons, which opens the season
+picker with the seasons left, when two or more are left. Unsubscribe replaces Subscribe, in every state, while the
 viewer is subscribed.
 
 For someone (the Admin's Request for someone) the page keeps only its Request
@@ -42,7 +44,7 @@ from seerr import (
 )
 
 from bot.follows import subscribe_state
-from bot.remaining import requestable_seasons
+from bot.remaining import requestable_seasons, season_limit
 from bot.shared import token_for, watch_now_button
 
 logger = logging.getLogger("usher")
@@ -60,6 +62,7 @@ REQUEST_4K = "request_4k"
 SUBSCRIBE = "subscribe"
 UNSUBSCRIBE = "unsubscribe"
 REQUEST_REMAINING = "request_remaining"
+PICK_SEASONS = "pick_seasons"
 
 ARRIVAL_PROMISE = "📬 You requested this, so I'll DM you when it's available."
 
@@ -80,11 +83,15 @@ def title_state(r: MediaResult) -> str:
 @dataclass(frozen=True)
 class Viewer:
     """The viewer's side of a title page. `seasons_left`: a show has a season
-    a new Request would stick for. `watch_url`: the title's Plex link.
+    a new Request would stick for; `several_left`: two or more; `remaining_fits`:
+    the viewer's season limit, if any, is not smaller than the seasons left.
+    `watch_url`: the title's Plex link.
     `told_on_arrival`: the viewer's own standard (not 4K) Request of this movie will bring them
     a DM when it arrives."""
     subscribed: bool = False
     seasons_left: bool = False
+    several_left: bool = False
+    remaining_fits: bool = True
     watch_url: Optional[str] = None
     may_request_4k: bool = False
     told_on_arrival: bool = False
@@ -125,7 +132,10 @@ def title_buttons(r: MediaResult, viewer: Viewer, *,
     elif offer_subscribe:
         out.append(SUBSCRIBE)
     if tv and viewer.seasons_left and state in (ON_ITS_WAY, HERE):
-        out.append(REQUEST_REMAINING)
+        if viewer.remaining_fits:
+            out.append(REQUEST_REMAINING)
+        if viewer.several_left:
+            out.append(PICK_SEASONS)
     return tuple(out)
 
 
@@ -177,6 +187,11 @@ async def read_viewer(ctx, viewer_id: int, r: MediaResult) -> Viewer:
         if state in (ON_ITS_WAY, HERE):
             left = await requestable_seasons(seerr, r.tmdb_id)
             viewer = replace(viewer, seasons_left=bool(left))
+            if left and len(left) > 1:
+                bucket = await season_limit(ctx.bot_data, viewer_id)
+                viewer = replace(
+                    viewer, several_left=True,
+                    remaining_fits=bucket is None or bucket.limit >= len(left))
     elif state == HERE:
         button = await watch_now_button(seerr, "movie", r.tmdb_id)
         if button is not None:

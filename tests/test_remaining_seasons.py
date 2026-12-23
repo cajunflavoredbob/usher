@@ -230,3 +230,50 @@ async def test_send_card_falls_back_to_the_requestable_seasons():
     await remaining_seasons_send(upd, ctx)
     kwargs = ctx.bot_data["store"].add_progress_card.call_args.kwargs
     assert kwargs["seasons"] == [2, 3]
+
+
+# --- Pick seasons beside it -----------------------------------------------------
+
+def _tv_limit(limit, days=30):
+    from seerr import Quota, QuotaBucket
+    none = QuotaBucket(days=0, limit=0, used=0, remaining=None,
+                       restricted=False)
+    return Quota(movie=none, tv=QuotaBucket(
+        days=days, limit=limit, used=0, remaining=limit, restricted=False))
+
+
+async def _notice_cbs(ctx):
+    app = ctx.application
+    app.bot_data["store"].pop_subscribers.return_value = [USER_ID]
+    await fan_out_availability(app, "tv", SHOW, "📺 Show", set())
+    return _cbs(app.bot.send_message.call_args.kwargs["reply_markup"])
+
+
+async def test_availability_notice_offers_pick_seasons_with_two_or_more_left():
+    cbs = await _notice_cbs(_linked_ctx())
+    assert f"rqrem:{SHOW}" in cbs and f"tpr:tv:{SHOW}" in cbs
+
+
+async def test_availability_notice_offers_no_pick_seasons_with_one_left():
+    cbs = await _notice_cbs(_linked_ctx(_seasons((1, False), (2, True))))
+    assert f"rqrem:{SHOW}" in cbs and f"tpr:tv:{SHOW}" not in cbs
+
+
+async def test_availability_notice_swaps_request_remaining_for_pick_seasons_under_a_season_limit():
+    ctx = _linked_ctx()  # two seasons left
+    ctx.bot_data["seerr"].get_quota.return_value = _tv_limit(1)
+    cbs = await _notice_cbs(ctx)
+    assert f"rqrem:{SHOW}" not in cbs and f"tpr:tv:{SHOW}" in cbs
+
+
+async def test_send_quota_error_for_a_limit_under_the_seasons_left_says_it_never_fits():
+    ctx = _linked_ctx()  # two seasons left
+    ctx.bot_data["seerr"].get_quota.return_value = _tv_limit(1, days=30)
+    ctx.bot_data["seerr"].create_request.side_effect = QuotaExceededError(
+        "Series Quota exceeded.")
+    upd = make_update(callback_data=f"rqrgo:{SHOW}", user_id=USER_ID)
+    await remaining_seasons_send(upd, ctx)
+    text = upd.callback_query.edits[-1]["text"]
+    assert "Your limit is 1 season per 30 days, so 2 seasons can never fit." in text
+    assert "Tap Pick seasons on the show's page" in text
+    assert "frees up" not in text

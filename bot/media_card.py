@@ -34,11 +34,12 @@ from bot.callback_prefixes import (
     TITLE_REQUEST,
 )
 from bot.follows import subscribe_button
-from bot.remaining import remaining_button
+from bot.remaining import pick_button, remaining_button
 from bot.title_page import (
     ARRIVAL_PROMISE,
     REQUEST,
     REQUEST_4K,
+    PICK_SEASONS,
     REQUEST_REMAINING,
     UNSUBSCRIBE,
     WATCH_NOW,
@@ -119,6 +120,8 @@ def _main_button(action: str, r: MediaResult, viewer: Viewer,
             callback_data=_request_data(action, r, search))
     if action == REQUEST_REMAINING:
         return remaining_button(r.tmdb_id)
+    if action == PICK_SEASONS:
+        return pick_button(r.tmdb_id)
     note = (" (DMs off on this server)"
             if dms_off and r.media_type == "movie" else "")
     return subscribe_button(r.media_type, r.tmdb_id, action == UNSUBSCRIBE,

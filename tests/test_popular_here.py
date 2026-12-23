@@ -39,9 +39,34 @@ def _tautulli():
                            get_metadata=AsyncMock(side_effect=meta))
 
 
-def _ctx(tau):
-    return make_ctx(link=make_link(telegram_id=USER_ID),
-                    bot_data_overrides={"tautulli": tau})
+def _title(media_type, tmdb_id, name, status=None):
+    from seerr import MediaResult
+    return MediaResult(media_type, tmdb_id, name, "2024", None,
+                       overview="About it.", poster_path="/poster.jpg",
+                       vote_average=7.5, status=status)
+
+
+async def _async_title(media_type, tmdb_id):
+    return _title(media_type, tmdb_id, "Alpha Film" if media_type == "movie"
+                  else "Beta Show")
+
+
+def _ctx(tau, *, statuses=None):
+    """`statuses` maps a TMDb id to its Seerr status; an id missing from the
+    service (333 when `statuses` has no 333 and `missing` is set) is cut."""
+    ctx = make_ctx(link=make_link(telegram_id=USER_ID),
+                   bot_data_overrides={"tautulli": tau})
+    names = {111: ("movie", "Alpha Film"), 333: ("tv", "Beta Show")}
+    statuses = statuses or {}
+
+    async def result(media_type, tmdb_id):
+        if tmdb_id not in names or tmdb_id in statuses.get("missing", ()):
+            return None
+        kind, name = names[tmdb_id]
+        return _title(kind, tmdb_id, name, statuses.get(tmdb_id))
+
+    ctx.bot_data["seerr"].get_media_result.side_effect = result
+    return ctx
 
 
 def _cbs(markup):
@@ -66,8 +91,7 @@ async def test_popular_lists_both_stats_in_order_with_tmdb_buttons():
     edit = await _open_popular(_ctx(tau))
     text = edit["text"]
     assert "🏆 Popular here this week" in text
-    assert (text.index("Alpha Film") < text.index("No Guid Film")
-            < text.index("Beta Show"))
+    assert text.index("Alpha Film") < text.index("Beta Show")
     kwargs = [c.kwargs for c in tau.get_home_stats.call_args_list]
     assert {k["stat_id"] for k in kwargs} == {"popular_movies", "popular_tv"}
     assert all(k["time_range"] == 7 for k in kwargs)
@@ -77,12 +101,70 @@ async def test_popular_lists_both_stats_in_order_with_tmdb_buttons():
     assert not any(c.startswith("rqfi:") for c in cbs)
 
 
-async def test_title_without_tmdb_guid_is_listed_with_no_buttons():
+async def test_a_title_without_a_tmdb_guid_is_left_out_of_the_list():
     edit = await _open_popular(_ctx(_tautulli()))
-    assert "No Guid Film" in edit["text"]
+    assert "No Guid Film" not in edit["text"]
     cbs = _cbs(edit["reply_markup"])
-    assert not any(c.endswith(":0") for c in cbs)
     assert len([c for c in cbs if c.startswith("dvi:")]) == 2
+
+
+async def test_a_title_the_service_cannot_find_is_left_out_of_the_list():
+    ctx = _ctx(_tautulli(), statuses={"missing": (333,)})
+    edit = await _open_popular(ctx)
+    assert "Beta Show" not in edit["text"]
+    assert "Alpha Film" in edit["text"]
+
+
+async def test_a_title_the_service_fails_to_read_is_left_out_of_the_list():
+    ctx = _ctx(_tautulli())
+    real = ctx.bot_data["seerr"].get_media_result.side_effect
+
+    async def flaky(media_type, tmdb_id):
+        if tmdb_id == 333:
+            raise RuntimeError("down")
+        return await real(media_type, tmdb_id)
+
+    ctx.bot_data["seerr"].get_media_result.side_effect = flaky
+    edit = await _open_popular(ctx)
+    assert "Beta Show" not in edit["text"] and "Alpha Film" in edit["text"]
+
+
+async def test_popular_shows_each_titles_status_in_the_list():
+    from seerr import MEDIA_STATUS_AVAILABLE
+    ctx = _ctx(_tautulli(), statuses={111: MEDIA_STATUS_AVAILABLE})
+    edit = await _open_popular(ctx)
+    assert "✅ available" in edit["text"]
+
+
+async def test_a_popular_movie_here_opens_with_watch_now_and_no_request():
+    from seerr import MEDIA_STATUS_AVAILABLE
+    ctx = _ctx(_tautulli(), statuses={111: MEDIA_STATUS_AVAILABLE})
+    ctx.bot_data["seerr"].get_media_url.return_value = "https://plex.example/x"
+    await _open_popular(ctx)
+    upd = make_update(
+        callback_data=f"dvi:{ctx.user_data['dv_version']}:movie:111",
+        user_id=USER_ID)
+    await dv_info(upd, ctx)
+    sent = ctx.bot.send_photo.call_args.kwargs
+    labels = [b.text for row in sent["reply_markup"].inline_keyboard
+              for b in row]
+    assert "▶️ Watch now" in labels and "📨 Request" not in labels
+    assert "✅ available" in sent["caption"]
+    assert sent["photo"].endswith("/poster.jpg")
+
+
+async def test_a_popular_show_here_opens_with_subscribe_and_no_request():
+    from seerr import MEDIA_STATUS_AVAILABLE
+    ctx = _ctx(_tautulli(), statuses={333: MEDIA_STATUS_AVAILABLE})
+    await _open_popular(ctx)
+    upd = make_update(
+        callback_data=f"dvi:{ctx.user_data['dv_version']}:tv:333",
+        user_id=USER_ID)
+    await dv_info(upd, ctx)
+    sent = ctx.bot.send_photo.call_args.kwargs
+    labels = [b.text for row in sent["reply_markup"].inline_keyboard
+              for b in row]
+    assert "🔔 Subscribe" in labels and "📨 Request" not in labels
 
 
 async def test_popular_text_has_no_names_or_counts():
@@ -100,7 +182,7 @@ async def test_detail_button_opens_card_for_matched_title():
     upd = make_update(callback_data=f"dvi:{version}:movie:111",
                       user_id=USER_ID)
     await dv_info(upd, ctx)
-    sent = ctx.bot.send_message.call_args.kwargs["text"]
+    sent = ctx.bot.send_photo.call_args.kwargs["caption"]
     assert "Alpha Film" in sent
 
 
@@ -194,6 +276,7 @@ async def test_linked_user_sees_popular_and_my_stats_buttons():
 async def test_admin_without_link_still_gets_popular():
     tau = _tautulli()
     ctx = _unlinked_ctx(tau, admin_id=USER_ID)
+    ctx.bot_data["seerr"].get_media_result.side_effect = _async_title
     upd = make_update(callback_data="dvc:popular", user_id=USER_ID)
     await dv_category(upd, ctx)
     assert "Alpha Film" in upd.callback_query.edits[-1]["text"]

@@ -9,10 +9,19 @@ A release's `### For users` section is what Users get in the What's new message,
 
 ## [Unreleased]
 
+### Changed
+
+- **Pick seasons on a show's page**: beside Request remaining seasons, a show on its way or partly here with two or more seasons left now offers Pick seasons, on its title page and on its available notice. It opens the season picker with only the seasons not yet here or requested, and the same confirm, 4K choice and submit a new show uses. A User whose season limit is smaller than the seasons left is no longer offered Request remaining seasons, which could only fail, and sees only Pick seasons. When a Request is refused because it asks for more seasons than the limit allows, the reply says its limit and that it can never fit, instead of saying the limit frees up.
+
 ### Fixed
 
+- **Popular here this week opens full title pages**: each title is now read from the request service before the list is shown, so its page has the poster, status and rating and the right buttons (Watch now for a movie that is here, Subscribe for a show that is here, no Request for a title already here). A title with no TMDb id, or one the service cannot find, is left out of the list, and each line shows its status.
 - **A title keeps its subtitle languages**: Usher now keeps the subtitle languages asked for each title for good, every 6 hours a pass tries up to 100 saved titles, least recently tried first, and adds any language a title's Bazarr profile lacks. A movie whose file was replaced gets its languages back, and a movie that waits more than 14 days for its file still gets them, because they are no longer dropped after 14 days. A language removed by hand in Bazarr comes back when its title's turn comes in a pass. Up to 1000 saved languages are kept, and past that titles whose languages are already added are dropped first, then the oldest, with a log line.
 - **Subtitle languages on titles work with Bazarr 1.6.3 and later**: Bazarr refused every language profile Usher wrote once an enhanced profile (the kind its page makes) existed, so titles got no languages and nothing said so. Usher now sends enhanced profiles back in the grouped form Bazarr takes and writes its own in the form the table uses, or with no profile yet, in the form the running Bazarr's version takes. A profile Usher makes drops the title's cutoff and puts a language held in an either-or group in a group of its own, so Bazarr looks for every added language, and the subtitle fetch no longer skips a language the cutoff or such a group lets Bazarr stop before. A profile made on Bazarr's page is reused instead of copied, and a refused profile save logs a warning with its status.
+
+### For users
+
+- A show that is partly here now has a Pick seasons button to request just the seasons you choose.
 
 ## [0.32.0] - 2026-12-22
 

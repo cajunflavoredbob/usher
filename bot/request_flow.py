@@ -108,7 +108,7 @@ from bot.hub import (
 )
 from bot.media_card import STATUS_NOTES, FromSearch, send_detail_card
 from bot.progress_card import APPROVED_LINE, card_text
-from bot.remaining import requestable_seasons
+from bot.remaining import requestable_seasons, season_limit
 from bot.requests_hub import REQUESTS_HUB
 from bot.shared import (
     DECRYPT_FAILED_MSG,
@@ -911,7 +911,8 @@ async def request_from_title_page(update: Update,
         "type": media_type, "tmdb_id": tmdb_id, "title": r.title,
         "year": r.year, "force_4k": force_4k, "std_status": r.status or 0})
     if media_type == "tv":
-        return await _show_season_picker(update, ctx, as_reply=True)
+        return await _show_season_picker(update, ctx, as_reply=True,
+                                         only_missing=True)
     return await _show_confirm(update, ctx, as_reply=True)
 
 
@@ -1266,8 +1267,12 @@ def _media_label(media: dict) -> str:
 
 async def _show_season_picker(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                               *, keep_list: bool = False,
-                              as_reply: bool = False) -> int:
-    """keep_list=True (a search page's Request): dead ends reply as a NEW
+                              as_reply: bool = False,
+                              only_missing: bool = False) -> int:
+    """only_missing=True (a title page's Request or Pick seasons) lists only
+    the seasons a new Request would stick for, so a show that is partly here
+    shows just the seasons left.
+    keep_list=True (a search page's Request): dead ends reply as a NEW
     message and stay in RQ_PICK_MEDIA so the list survives.
     keep_list=False (the from-ticket jump, no list exists): dead ends edit in
     place and END. as_reply=True (a title page's Request): the picker is a new
@@ -1298,15 +1303,18 @@ async def _show_season_picker(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             "Every season of that show is already available or requested. "
             "Nothing to do 🎉"
         )
+    if only_missing:
+        seasons = [s for s in seasons if s.requestable]
     ctx.user_data["rq_seasons"] = seasons
     ctx.user_data["rq_selected"] = set()
+    hint = ("Tap to select, then ▶️ Done." if only_missing else
+            "Tap to select (✔ = already available or requested), then ▶️ Done.")
     # HTML + escape, never Markdown: raw titles (M*A*S*H, [REC]) break
     # Markdown entity parsing and kill the edit.
     send = q.message.reply_text if as_reply else q.edit_message_text
     sent = await send(
         f"Selected: <b>{html.escape(_media_label(media))}</b>\n\n"
-        "Which seasons? Tap to select (✔ = already available or requested), "
-        "then ▶️ Done.",
+        f"Which seasons? {hint}",
         reply_markup=_season_keyboard(seasons, set(), _current_version(ctx)),
         parse_mode="HTML",
     )
@@ -1740,9 +1748,13 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         _clear_finished_rq_state(ctx, update)
         return ConversationHandler.END
     except QuotaExceededError as exc:
+        text = _quota_text(exc, who)
+        if not who and seasons:
+            text = await _never_fits_text(ctx, update.effective_user.id, exc,
+                                          len(seasons), pick_hint=False) or text
         await end_flow(
             update, ctx,
-            _quota_text(exc, who), hub, parse_mode="HTML", edit=edit,
+            text, hub, parse_mode="HTML", edit=edit,
         )
         _clear_finished_rq_state(ctx, update)
         return ConversationHandler.END
@@ -1885,6 +1897,26 @@ def _quota_text(exc: Exception, who: Optional[str] = None) -> str:
             "requests age out of the window.")
 
 
+def _seasons_word(n: int) -> str:
+    return f"{n} season{'' if n == 1 else 's'}"
+
+
+async def _never_fits_text(ctx: ContextTypes.DEFAULT_TYPE, user_id: int,
+                           exc: Exception, count: int, *,
+                           pick_hint: bool) -> Optional[str]:
+    """The refusal text for a Request of `count` seasons when the requester's
+    season limit is smaller than that, so waiting never helps; None when it
+    could fit once older requests age out (or the limit is unknown)."""
+    bucket = await season_limit(ctx.bot_data, user_id)
+    if bucket is None or bucket.limit >= count:
+        return None
+    advice = (" Tap Pick seasons on the show's page to ask for fewer."
+              if pick_hint else " Pick fewer seasons.")
+    return (f"🙅 {html.escape(neutral_service_names(str(exc)))} Your limit is "
+            f"{_seasons_word(bucket.limit)} per {day_count(bucket.days)}, so "
+            f"{_seasons_word(count)} can never fit." + advice)
+
+
 def _permission_text(exc: Exception, who: Optional[str] = None) -> str:
     if who:
         return (f"🚫 Request refused for {html.escape(who)}: "
@@ -2020,7 +2052,12 @@ async def _remaining_seasons_submit(update: Update,
                "way.", parse_mode="HTML")
         return
     except QuotaExceededError as exc:
-        await edit_or_send(q, _quota_text(exc), parse_mode="HTML")
+        text = _quota_text(exc)
+        if expected:
+            text = await _never_fits_text(
+                ctx, update.effective_user.id, exc, len(expected),
+                pick_hint=True) or text
+        await edit_or_send(q, text, parse_mode="HTML")
         return
     except RequestPermissionError as exc:
         await edit_or_send(q, _permission_text(exc), parse_mode="HTML")

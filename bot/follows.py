@@ -22,7 +22,7 @@ from seerr import (MEDIA_STATUS_AVAILABLE, MEDIA_STATUS_BLOCKLISTED,
 
 from bot.callback_prefixes import (FOLLOW_ADD, FOLLOW_DEL, FOLLOW_REMOVE,
                                    SUBSCRIPTION_ADD, SUBSCRIPTION_UNDO)
-from bot.remaining import remaining_button, requestable_seasons
+from bot.remaining import left_buttons, requestable_seasons
 from bot.shared import (
     DECRYPT_FAILED_MSG,
     FOLLOW_PINGS_OFF,
@@ -114,7 +114,9 @@ async def notice_markup(bot_data: dict, media_type: str, tmdb_id: int,
                         chat_id: int, watch_button) -> Optional[InlineKeyboardMarkup]:
     """Keyboard of an availability notice: Watch now when `watch_button` is
     given, and Subscribe or Unsubscribe beside it for a show, with Request
-    remaining seasons on its own row when a season is left to request."""
+    remaining seasons, and Pick seasons when two or more are left, each on its
+    own row (Request remaining seasons is left out for a viewer whose season
+    limit is smaller than the seasons left)."""
     row = [watch_button] if watch_button else []
     rows = [row] if row else []
     if media_type == "tv" and tmdb_id:
@@ -123,8 +125,9 @@ async def notice_markup(bot_data: dict, media_type: str, tmdb_id: int,
             row.append(follow_button(tmdb_id, state))
             if not rows:
                 rows.append(row)
-            if await requestable_seasons(bot_data["seerr"], tmdb_id):
-                rows.append([remaining_button(tmdb_id)])
+            left = await requestable_seasons(bot_data["seerr"], tmdb_id)
+            for button in await left_buttons(bot_data, chat_id, tmdb_id, left):
+                rows.append([button])
     return InlineKeyboardMarkup(rows) if rows else None
 
 

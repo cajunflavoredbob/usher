@@ -108,12 +108,13 @@ def _labels(ctx: ContextTypes.DEFAULT_TYPE) -> dict:
     return CATEGORY_LABELS
 
 
-async def _popular_results(client) -> list[MediaResult]:
-    """The server's most watched movies then shows over 7 days, as titles
-    only. Each is matched to a TMDb id through its Plex guids; one with no
-    TMDb guid (or whose lookup fails) gets tmdb_id 0 and so no buttons. Only
-    the title and year are kept from Tautulli's rows: no user names, no
-    `users_watched`, no play counts."""
+async def _popular_results(client, seerr) -> list[MediaResult]:
+    """The server's most watched movies then shows over 7 days. Each is
+    matched to a TMDb id through its Plex guids and read from the request
+    service, as every other list is, so its page has the poster, status and
+    buttons of the same title opened from Trending. One with no TMDb guid, or
+    that the service cannot find, is left out. Only the rank is kept from
+    Tautulli's rows: no user names, no `users_watched`, no play counts."""
     out: list[MediaResult] = []
     for stat_id, media_type in (("popular_movies", "movie"),
                                 ("popular_tv", "tv")):
@@ -137,10 +138,19 @@ async def _popular_results(client) -> list[MediaResult]:
                 return 0
             return tmdb_id_from_metadata(meta) or 0
 
+        async def read(tmdb_id: int) -> "MediaResult | None":
+            if not tmdb_id:
+                return None
+            try:
+                return await seerr.get_media_result(media_type, tmdb_id)
+            except Exception:
+                logger.warning("Popular title read failed (tmdb=%s)", tmdb_id,
+                               exc_info=True)
+                return None
+
         ids = await asyncio.gather(*(tmdb_for(r) for r in rows))
-        for row, tmdb_id in zip(rows, ids):
-            out.append(MediaResult(media_type, tmdb_id, str(row["title"]),
-                                   str(row.get("year") or ""), None))
+        found = await asyncio.gather(*(read(i) for i in ids))
+        out.extend(r for r in found if r is not None)
     return out
 
 
@@ -242,7 +252,7 @@ async def _load_and_render(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             results = await seerr.discover_genre(
                 genre[0], genre[1], limit=REQUEST_SEARCH_FETCH_LIMIT)
         elif category == POPULAR_CATEGORY:
-            results = await _popular_results(ctx.bot_data["tautulli"])
+            results = await _popular_results(ctx.bot_data["tautulli"], seerr)
         else:
             results = await seerr.discover(category,
                                            limit=REQUEST_SEARCH_FETCH_LIMIT)

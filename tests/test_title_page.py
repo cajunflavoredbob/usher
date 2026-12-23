@@ -94,6 +94,11 @@ def _main(ctx):
      ["🔔 Subscribe", "➕ Request remaining seasons"]),
     ("tv", MEDIA_STATUS_PARTIALLY_AVAILABLE, [(1, False), (2, True)], None,
      ["🔔 Subscribe", "➕ Request remaining seasons"]),
+    ("tv", MEDIA_STATUS_PENDING, [(1, False), (2, True), (3, True)], None,
+     ["🔔 Subscribe", "➕ Request remaining seasons", "☑️ Pick seasons"]),
+    ("tv", MEDIA_STATUS_PARTIALLY_AVAILABLE,
+     [(1, False), (2, True), (3, True)], None,
+     ["🔔 Subscribe", "➕ Request remaining seasons", "☑️ Pick seasons"]),
     ("tv", MEDIA_STATUS_AVAILABLE, [(1, False)], None, ["🔔 Subscribe"]),
     ("movie", MEDIA_STATUS_AVAILABLE, None, URL, ["▶️ Watch now"]),
     ("movie", MEDIA_STATUS_AVAILABLE, None, None, []),
@@ -166,6 +171,128 @@ async def test_a_user_without_a_link_who_taps_request_remaining_seasons_is_told_
     await remaining_seasons_ask(upd, ctx)
     assert "/link first" in upd.effective_message.reply_calls[-1]["text"]
     ctx.bot_data["seerr"].create_request.assert_not_awaited()
+
+
+# --- Pick seasons ---------------------------------------------------------------
+
+def _quota_tv(limit, days=30):
+    from seerr import Quota, QuotaBucket
+    none = QuotaBucket(days=0, limit=0, used=0, remaining=None,
+                       restricted=False)
+    return Quota(movie=none, tv=QuotaBucket(
+        days=days, limit=limit, used=0, remaining=limit, restricted=False))
+
+
+_SEASONS_1_OF_3 = [SeasonAvailability(1, False), SeasonAvailability(2, True),
+                   SeasonAvailability(3, True)]
+
+
+async def test_a_season_limit_under_the_seasons_left_offers_pick_seasons_and_not_request_remaining(
+        fresh_store):
+    ctx = await _ctx(fresh_store)
+    seerr = ctx.bot_data["seerr"]
+    seerr.get_tv_season_availability.return_value = _SEASONS_1_OF_3
+    seerr.get_quota.return_value = _quota_tv(1)
+    await send_detail_card(
+        ctx, USER_ID, _result("tv", MEDIA_STATUS_PARTIALLY_AVAILABLE))
+    assert _main(ctx) == ["🔔 Subscribe", "☑️ Pick seasons"]
+
+
+async def test_a_season_limit_that_fits_the_seasons_left_keeps_request_remaining(
+        fresh_store):
+    ctx = await _ctx(fresh_store)
+    seerr = ctx.bot_data["seerr"]
+    seerr.get_tv_season_availability.return_value = _SEASONS_1_OF_3
+    seerr.get_quota.return_value = _quota_tv(2)
+    await send_detail_card(
+        ctx, USER_ID, _result("tv", MEDIA_STATUS_PARTIALLY_AVAILABLE))
+    assert _main(ctx) == ["🔔 Subscribe", "➕ Request remaining seasons",
+                          "☑️ Pick seasons"]
+
+
+async def test_a_failed_quota_lookup_keeps_request_remaining(fresh_store):
+    ctx = await _ctx(fresh_store)
+    seerr = ctx.bot_data["seerr"]
+    seerr.get_tv_season_availability.return_value = _SEASONS_1_OF_3
+    seerr.get_quota.side_effect = RuntimeError("down")
+    await send_detail_card(
+        ctx, USER_ID, _result("tv", MEDIA_STATUS_PARTIALLY_AVAILABLE))
+    assert _main(ctx) == ["🔔 Subscribe", "➕ Request remaining seasons",
+                          "☑️ Pick seasons"]
+
+
+async def test_pick_seasons_on_a_partly_here_show_lists_only_the_missing_seasons(
+        fresh_store):
+    ctx = await _ctx(fresh_store)
+    seerr = ctx.bot_data["seerr"]
+    seerr.get_media_result.return_value = _result(
+        "tv", MEDIA_STATUS_PARTIALLY_AVAILABLE)
+    seerr.get_tv_season_availability.return_value = _SEASONS_1_OF_3
+    await send_detail_card(
+        ctx, USER_ID, _result("tv", MEDIA_STATUS_PARTIALLY_AVAILABLE))
+    _, buttons = _sent(ctx)
+    data = next(b.callback_data for b in buttons
+                if b.text == "☑️ Pick seasons")
+    upd = make_update(callback_data=data, user_id=USER_ID)
+    assert await _request(upd, ctx) == RQ_PICK_SEASONS
+    reply = upd.effective_message.reply_calls[-1]
+    labels = [b.text for row in reply["reply_markup"].inline_keyboard
+              for b in row]
+    assert labels[:2] == ["S2", "S3"]
+    assert not any("S1" in t for t in labels)
+
+
+async def _pick_and_confirm(ctx, picks):
+    """Tap Pick seasons, toggle `picks`, tap Done; the confirm's reply."""
+    from bot.request_flow import request_seasons_done, request_toggle_season
+    seerr = ctx.bot_data["seerr"]
+    seerr.get_media_result.return_value = _result(
+        "tv", MEDIA_STATUS_PARTIALLY_AVAILABLE)
+    seerr.get_tv_season_availability.return_value = _SEASONS_1_OF_3
+    upd = _tap("tv", SHOW)
+    assert await _request(upd, ctx) == RQ_PICK_SEASONS
+    kb = upd.effective_message.reply_calls[-1]["reply_markup"]
+    datas = {b.text: b.callback_data for row in kb.inline_keyboard
+             for b in row}
+    for n in picks:
+        await request_toggle_season(
+            make_update(callback_data=datas[f"S{n}"], user_id=USER_ID), ctx)
+    done = make_update(callback_data=datas["▶️ Done"], user_id=USER_ID)
+    assert await request_seasons_done(done, ctx) == RQ_CONFIRM
+    return done.callback_query.edits[-1]
+
+
+async def test_a_single_picked_season_of_a_partly_here_show_is_filed(
+        fresh_store):
+    from bot.request_flow import request_submit
+    from seerr import CreatedRequest, REQUEST_STATUS_PENDING
+    ctx = await _ctx(fresh_store)
+    ctx.bot_data["seerr"].create_request.return_value = CreatedRequest(
+        id=3, status=REQUEST_STATUS_PENDING, seasons=[2])
+    confirm = await _pick_and_confirm(ctx, [2])
+    assert "Title (2026) - S2" in confirm["text"]
+    go = next(b.callback_data for row in confirm["reply_markup"].inline_keyboard
+              for b in row if b.text == "✅ Request")
+    await request_submit(make_update(callback_data=go, user_id=USER_ID), ctx)
+    kwargs = ctx.bot_data["seerr"].create_request.call_args.kwargs
+    assert kwargs["seasons"] == [2] and kwargs["is4k"] is False
+
+
+async def test_a_single_picked_season_can_be_requested_in_4k_by_a_viewer_allowed_it(
+        fresh_store):
+    from bot.request_flow import request_submit
+    from seerr import CreatedRequest, REQUEST_STATUS_PENDING
+    ctx = await _ctx(fresh_store)
+    seerr = ctx.bot_data["seerr"]
+    seerr.get_my_permissions.return_value = PERMISSION_REQUEST_4K
+    seerr.create_request.return_value = CreatedRequest(
+        id=3, status=REQUEST_STATUS_PENDING, seasons=[3])
+    confirm = await _pick_and_confirm(ctx, [3])
+    go = next(b.callback_data for row in confirm["reply_markup"].inline_keyboard
+              for b in row if b.text == "✨ 4K")
+    await request_submit(make_update(callback_data=go, user_id=USER_ID), ctx)
+    kwargs = seerr.create_request.call_args.kwargs
+    assert kwargs["seasons"] == [3] and kwargs["is4k"] is True
 
 
 # --- 4K on a movie that is here -------------------------------------------------
@@ -379,3 +506,22 @@ async def test_the_coming_soon_details_button_opens_the_title_page(fresh_store):
     ctx.bot_data["seerr"].get_media_result.return_value = _result("movie", None)
     await digest_info(make_update(callback_data=details, user_id=USER_ID), ctx)
     assert _main(ctx) == ["📨 Request"]
+
+
+async def test_picking_more_seasons_than_the_limit_says_they_can_never_fit(
+        fresh_store):
+    from bot.request_flow import request_submit
+    from seerr import QuotaExceededError
+    ctx = await _ctx(fresh_store)
+    seerr = ctx.bot_data["seerr"]
+    seerr.get_quota.return_value = _quota_tv(1)
+    seerr.create_request.side_effect = QuotaExceededError("Quota exceeded.")
+    confirm = await _pick_and_confirm(ctx, [2, 3])
+    go = next(b.callback_data for row in confirm["reply_markup"].inline_keyboard
+              for b in row if b.text == "✅ Request")
+    upd = make_update(callback_data=go, user_id=USER_ID)
+    await request_submit(upd, ctx)
+    text = (upd.callback_query.edits or upd.effective_message.reply_calls)[-1]["text"]
+    assert ("Your limit is 1 season per 30 days, so 2 seasons can never fit."
+            in text)
+    assert "Pick fewer seasons." in text and "frees up" not in text
