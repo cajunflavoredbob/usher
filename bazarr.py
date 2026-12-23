@@ -24,7 +24,9 @@ list and no other settings field. `set_language_profiles` writes Bazarr's
 language profiles, and the same `post` makes that a replace of the whole
 profile table: a profile missing from the list sent is deleted, one present is
 updated from the fields sent. A caller therefore reads the profiles fresh and
-sends every one back unchanged plus the new one (see bot/title_languages.py).
+sends every one back plus the new one, content kept: a basic profile as
+listed, an enhanced one in the grouped form the save takes (see
+bot/title_languages.py).
 Both settings writes run under `settings_write_lock()`. `set_series_profile`
 and `set_movie_profile` give one title a profile (POST /series and /movies,
 whose form fields are `seriesid`, `radarrid` and `profileid`).
@@ -55,19 +57,27 @@ _WRITE_LOCKS: weakref.WeakKeyDictionary[
 ANY_CUTOFF = 65535
 
 
+def profile_item_flag(item: dict, key: str) -> str:
+    """A profile item's flag (forced, hi, audio_exclude, audio_only_include)
+    as lower case text: Bazarr sends "True" and "False" as strings, and a
+    missing or null flag reads as "false"."""
+    value = item.get(key)
+    return str(value if value is not None else "False").strip().lower()
+
+
 def _plain_language(item) -> Optional[str]:
     """The lower case language of a profile item Bazarr looks for whatever the
     audio and not forced-only (hearing-impaired counts), else None."""
     if not isinstance(item, dict) or not isinstance(item.get("language"), str):
         return None
     if not item["language"] or any(
-            str(item.get(k)).strip().lower() == "true"
+            profile_item_flag(item, k) == "true"
             for k in ("forced", "audio_exclude", "audio_only_include")):
         return None
     return item["language"].lower()
 
 
-def _needs(items: list, operator, code: str) -> bool:
+def _group_needs_language(items: list, operator, code: str) -> bool:
     """True when a group of `items` joined by `operator` can only be
     satisfied once a `code` subtitle is there: an OR group whose every item is
     a plain `code` item, or any other group holding one."""
@@ -117,8 +127,9 @@ def searched_languages(profile: dict) -> set[str]:
     found: set[str] = set()
     for items, operator in groups:
         for code in {_plain_language(i) for i in items} - {None}:
-            if _needs(items, operator, code) and all(
-                    _needs(s_items, s_op, code) for s_items, s_op in stops):
+            if _group_needs_language(items, operator, code) and all(
+                    _group_needs_language(s_items, s_op, code)
+                    for s_items, s_op in stops):
                 found.add(code)
     return found
 
@@ -174,6 +185,8 @@ _MAX_PAGES = 200
 
 # The `profileid` filter on the series and movies lists arrived in Bazarr 1.6.1.
 _PROFILE_FILTER_SINCE = (1, 6, 1)
+# From 1.6.4 the settings save takes enhanced (grouped) profiles only.
+_GROUPS_REQUIRED_SINCE = (1, 6, 4)
 
 # The blacklist call answers only after Bazarr ran its own search, so it gets
 # a longer wait than the client's other calls (the shared request ceiling in
@@ -247,7 +260,8 @@ class BazarrClient:
             headers={"X-API-KEY": api_key, "Accept": "application/json"},
             timeout=timeout,
         )
-        self._profile_filter: Optional[bool] = None
+        self._version: Optional[tuple[int, int, int]] = None
+        self._version_read = False
         self._version_lock = asyncio.Lock()
 
     async def close(self) -> None:
@@ -370,19 +384,34 @@ class BazarrClient:
                 return without, total
         return await self._count_by_paging(kind)
 
-    async def _has_profile_filter(self) -> bool:
-        """True when Bazarr's version (read once per client, from
-        /system/status) is 1.6.1 or later. A version that cannot be read or
-        parsed is False, and a failed read is tried again next time."""
+    async def _parsed_version(self) -> Optional[tuple[int, int, int]]:
+        """Bazarr's version as (major, minor, patch), read once per client
+        from /system/status. None when it cannot be parsed, or when the read
+        fails (a failed read is tried again next time)."""
         async with self._version_lock:
-            if self._profile_filter is None:
+            if not self._version_read:
                 try:
-                    version = _parse_version(await self.ping())
+                    text = await self.ping()
                 except Exception:
-                    return False
-                self._profile_filter = (version is not None
-                                        and version >= _PROFILE_FILTER_SINCE)
-            return self._profile_filter
+                    return None
+                self._version = _parse_version(text)
+                self._version_read = True
+            return self._version
+
+    async def _has_profile_filter(self) -> bool:
+        """True when Bazarr's version is 1.6.1 or later; a version that cannot
+        be read or parsed is False."""
+        version = await self._parsed_version()
+        return version is not None and version >= _PROFILE_FILTER_SINCE
+
+    async def profiles_need_groups(self) -> bool:
+        """True when Bazarr's version is 1.6.4 or later (betas included),
+        whose settings save takes enhanced profiles only and reads a profile
+        with no profileType as enhanced (bazarr/api/system/settings.py
+        validate_languages_profiles, from v1.6.4-beta.0). A version that
+        cannot be read or parsed is False."""
+        version = await self._parsed_version()
+        return version is not None and version >= _GROUPS_REQUIRED_SINCE
 
     async def _filtered_totals(self, kind: str
                                ) -> tuple[Optional[int], Optional[int]]:

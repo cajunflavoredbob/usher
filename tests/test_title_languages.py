@@ -150,6 +150,7 @@ class FakeBazarr:
         self.held = False
         self.release = "1.6.2"   # whose settings save and profile list
         self.refuse_all = False  # every profile save answers 400
+        self.version = None      # the status version; None reports `release`
 
     async def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -169,6 +170,9 @@ class FakeBazarr:
                 await self.hold.wait()
                 return httpx.Response(200, json={"data": stale,
                                                  "total": len(stale)})
+            if path == "/api/system/status":
+                return httpx.Response(200, json={"data": {
+                    "bazarr_version": self.version or self.release}})
             if path == "/api/system/languages":
                 return httpx.Response(200, json=[
                     {"name": n, "code2": c, "code3": c + "x",
@@ -350,6 +354,33 @@ async def test_on_1_6_4_a_new_profile_is_written_as_one_all_of_group(rig):
     assert made["profileType"] == "enhanced" and made["cutoff"] is None
     assert [(g["operator"], [i["language"] for i in g["items"]])
             for g in made["groups"]] == [("AND", ["fr"])]
+
+
+async def test_on_1_6_4_an_empty_profile_table_gets_its_first_profile_as_groups(rig):
+    """With no profile listed, the form follows the version Bazarr reports:
+    1.6.4 refuses a flat profile."""
+    rig.bz.release, rig.bz.version = "1.6.4", "v1.6.4-beta.8"
+    rig.bz.profiles = []
+    rig.bz.movies[MOVIE_ID] = None
+    await rig.user(ALICE, "fr")
+    await add_languages_for(rig.bd, "movie", MOVIE_TMDB, ALICE, now=NOW)
+    assert rig.bz.movies[MOVIE_ID] == 1
+    (made,) = rig.bz.profiles
+    assert made["profileType"] == "enhanced"
+    assert [(g["operator"], [i["language"] for i in g["items"]])
+            for g in made["groups"]] == [("AND", ["fr"])]
+
+
+async def test_on_1_6_3_an_empty_profile_table_gets_a_flat_first_profile(rig):
+    rig.bz.release = "1.6.3"
+    rig.bz.profiles = []
+    rig.bz.movies[MOVIE_ID] = None
+    await rig.user(ALICE, "fr")
+    await add_languages_for(rig.bd, "movie", MOVIE_TMDB, ALICE, now=NOW)
+    assert rig.bz.movies[MOVIE_ID] == 1
+    (made,) = rig.bz.profiles
+    assert made["profileType"] == "basic" and "groups" not in made
+    assert langs(made) == ["fr"]
 
 
 async def test_on_1_6_4_a_title_with_an_enhanced_profile_keeps_its_groups_and_gains_one(rig):

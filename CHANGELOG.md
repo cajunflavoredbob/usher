@@ -11,7 +11,7 @@ A release's `### For users` section is what Users get in the What's new message,
 
 ### Fixed
 
-- **Subtitle languages on titles work with Bazarr 1.6.3 and later**: Bazarr refused every language profile Usher wrote once an enhanced profile (the kind its page makes) existed, so titles got no languages and nothing said so. Usher now sends enhanced profiles back in the grouped form Bazarr takes and writes its own in the form the table uses. A profile Usher makes drops the title's cutoff and puts a language held in an either-or group in a group of its own, so Bazarr looks for every added language, and the subtitle fetch no longer skips a language the cutoff or such a group lets Bazarr stop before. A profile made on Bazarr's page is reused instead of copied, and a refused profile save logs a warning with its status.
+- **Subtitle languages on titles work with Bazarr 1.6.3 and later**: Bazarr refused every language profile Usher wrote once an enhanced profile (the kind its page makes) existed, so titles got no languages and nothing said so. Usher now sends enhanced profiles back in the grouped form Bazarr takes and writes its own in the form the table uses, or with no profile yet, in the form the running Bazarr's version takes. A profile Usher makes drops the title's cutoff and puts a language held in an either-or group in a group of its own, so Bazarr looks for every added language, and the subtitle fetch no longer skips a language the cutoff or such a group lets Bazarr stop before. A profile made on Bazarr's page is reused instead of copied, and a refused profile save logs a warning with its status.
 
 ## [0.32.0] - 2026-12-22
 

@@ -15,15 +15,16 @@ A pass:
 3. Visits titles with a recent new-content record first, then the rest. A
    title is resolved to its Radarr movie or Sonarr series; one that is not
    there, or that Bazarr does not know, is skipped. A title with no Bazarr
-   language profile is skipped and counted. A title gets a profile only through bot.title_languages.
+   language profile is skipped and counted. A title gets a profile only
+   through bot.title_languages.
 4. For each movie, and each episode with a file, a wanted language is missing
    when it is neither a separate (not forced) subtitle nor a built-in one
    (Bazarr lists both) and is not covered by the title's profile (Bazarr's
    own searches cover a language it keeps looking for; a profile item that is
    forced-only or tied to an audio condition does not cover its language, nor
    does one the profile's cutoff or an either-or group lets Bazarr stop
-   before). One search is started per missing
-   language, at most the per-pass cap in all.
+   before). One search is started per missing language, at most the
+   per-pass cap in all.
 5. Bazarr's one-language search runs for unmonitored movies and episodes too
    (its source applies no monitored check there), so unmonitored items are
    not skipped.

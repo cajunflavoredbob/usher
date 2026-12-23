@@ -7,10 +7,11 @@ service works from). Adding means giving the title a profile that holds what
 it had plus the new languages, with no cutoff and no either-or group that
 lets the service stop before a new language (see plan_profile): an existing
 profile that matches it, or a new one named "Usher: English + Spanish". The
-service replaces its whole profile table when one is
-written (see bazarr.set_language_profiles), so a new profile is written by
-reading every profile fresh, sending them all back unchanged plus the new one,
-under bazarr.settings_write_lock(). The same lock is held across a title's
+service replaces its whole profile table when one is written (see
+bazarr.set_language_profiles), so a new profile is written by reading every
+profile fresh and sending them all back plus the new one, content kept (an
+enhanced profile in the grouped form the save takes), under
+bazarr.settings_write_lock(). The same lock is held across a title's
 read of its current profile, the plan and the write of its new profile, so two
 adds on one title cannot drop each other's languages. The fill of
 titles with no profile (below) holds it for FILL_CHUNK titles at a time, not
@@ -27,10 +28,11 @@ language added later to a title already tried keeps that title's place in the
 line, so a long wait list cannot starve newer titles and a repeat request
 cannot cut the line. Rows older than PENDING_MAX_AGE_S are dropped with a log
 line, and the table holds at most PENDING_ROWS_MAX rows: past that the oldest
-titles go, each with all its rows, unless the title just added to holds more on its own. The same pass works through the titles that
-have no profile, filling up to FILL_TITLES_MAX of each kind in a pass (a title
-that cannot be filled does not count toward it), giving them the Always get
-languages (nothing when Always get is empty). A User changing their languages later
+titles go, each with all its rows, unless the title just added to holds more
+on its own. The same pass works through the titles that have no profile,
+filling up to FILL_TITLES_MAX of each kind in a pass (a title that cannot be
+filled does not count toward it), giving them the Always get languages
+(nothing when Always get is empty). A User changing their languages later
 touches none of this: titles already Requested or Subscribed keep what they
 were given."""
 from __future__ import annotations
@@ -42,7 +44,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, NamedTuple, Optional
 
-from bazarr import searched_languages, settings_write_lock
+from bazarr import (profile_item_flag, searched_languages,
+                    settings_write_lock)
 from const import CALL_DEADLINE_S, PASS_DEADLINE_S
 from http_util import APIError
 
@@ -83,18 +86,13 @@ def default_language(bot_data) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _flag_text(value) -> str:
-    """A profile item's flag as lower case text: the service sends "True" and
-    "False" as strings, and a missing flag reads as "false"."""
-    return str(value if value is not None else "False").strip().lower()
-
-
 def _signature(item: dict) -> tuple:
     """(language, forced, hi, audio_exclude, audio_only_include) of a profile
-    item, the language lower case and each flag as lower case text."""
-    return (str(item.get("language", "")).lower(), _flag_text(item.get("forced")),
-            _flag_text(item.get("hi")), _flag_text(item.get("audio_exclude")),
-            _flag_text(item.get("audio_only_include")))
+    item, the language lower case and each flag as bazarr.profile_item_flag
+    reads it."""
+    return (str(item.get("language", "")).lower(), *(
+        profile_item_flag(item, k)
+        for k in ("forced", "hi", "audio_exclude", "audio_only_include")))
 
 
 def _plain_item(code: str, item_id: int) -> dict:
@@ -108,7 +106,7 @@ def _flag_on(value) -> bool:
     return str(value).strip().lower() not in ("none", "0", "false", "", "null")
 
 
-def _key(profile: dict) -> tuple:
+def _reuse_key(profile: dict) -> tuple:
     """What two profiles must share for one to stand in for the other: their
     items (as one list, or as groups with their operators), cutoff,
     originalFormat, mustContain and mustNotContain."""
@@ -150,7 +148,8 @@ class Plan:
 
 
 def plan_profile(profiles: list[dict], current_id: Optional[int],
-                 add_codes: list[str], names: dict[str, str]) -> Plan:
+                 add_codes: list[str], names: dict[str, str],
+                 groups_required: bool = False) -> Plan:
     """Decide the profile for a title that has `current_id` (None for none)
     and should gain `add_codes`. A language Bazarr already keeps looking for
     on the current profile (bazarr.searched_languages) is not new. The wanted
@@ -158,7 +157,9 @@ def plan_profile(profiles: list[dict], current_id: Optional[int],
     cutoff so Bazarr cannot stop before a new language, and adds each new
     language Bazarr would still not look for as a plain item: in a new AND
     group for an enhanced profile. A title with no profile gets a profile in
-    the enhanced form when any listed profile is enhanced. An existing
+    the enhanced form when any listed profile is enhanced, or when
+    `groups_required` (the service's save takes enhanced profiles only and
+    no listed profile shows the form). An existing
     profile is reused when its items (or groups and their operators),
     cutoff, originalFormat (0 and none alike), mustContain and
     mustNotContain equal the wanted one's. Otherwise the wanted profile is
@@ -175,7 +176,8 @@ def plan_profile(profiles: list[dict], current_id: Optional[int],
     if not new:
         return Plan(current["profileId"] if current else None)
     enhanced = (isinstance(current.get("groups"), list) if current
-                else any(isinstance(p.get("groups"), list) for p in profiles))
+                else groups_required or any(
+                    isinstance(p.get("groups"), list) for p in profiles))
     want = {"profileId": None, "name": "", "cutoff": None,
             "items": copy.deepcopy(current["items"]) if current else [],
             "mustContain": list((current or {}).get("mustContain") or []),
@@ -195,9 +197,9 @@ def plan_profile(profiles: list[dict], current_id: Optional[int],
                           if isinstance(g.get("id"), int)] or [0]) + 1
         want["groups"].append({"id": next_group, "operator": "AND",
                                "items": copy.deepcopy(added)})
-    wanted_key = _key(want)
+    wanted_key = _reuse_key(want)
     for p in profiles:
-        if p is not current and _key(p) == wanted_key:
+        if p is not current and _reuse_key(p) == wanted_key:
             return Plan(p["profileId"])
     label = " + ".join(dict.fromkeys(
         names.get(str(i.get("language")), str(i.get("language")))
@@ -223,7 +225,9 @@ async def _ensure_profile(bazarr, current_id: Optional[int],
     id is `current_id` when there is nothing to add. The caller holds
     settings_write_lock(). The profile table is read and planned fresh, and
     after a write read back: the new profile must be there with the languages
-    written; any other profile that vanished is logged."""
+    written; any other profile that vanished is logged. When no listed
+    profile is enhanced, the service's version decides the form of a new
+    one (bazarr.profiles_need_groups)."""
     rows = await _call(bazarr.get_languages())
     enabled = {r["code2"]: str(r.get("name") or r["code2"])
                for r in rows if isinstance(r, dict) and r.get("enabled")
@@ -233,7 +237,11 @@ async def _ensure_profile(bazarr, current_id: Optional[int],
     if not wanted:
         return current_id, skipped
     profiles = await _call(bazarr.get_language_profiles())
-    plan = plan_profile(profiles, current_id, wanted, enabled)
+    groups_required = not any(
+        isinstance(p, dict) and isinstance(p.get("groups"), list)
+        for p in profiles) and await _call(bazarr.profiles_need_groups())
+    plan = plan_profile(profiles, current_id, wanted, enabled,
+                        groups_required)
     if plan.create is None:
         return plan.profile_id, skipped
     try:
