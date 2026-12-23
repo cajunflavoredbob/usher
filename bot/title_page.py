@@ -18,8 +18,8 @@ them; `read_viewer` gathers the viewer's side. bot.media_card draws the page.
 A show on its way or here also gets Request remaining seasons when a season
 is left to request, except for a viewer whose season limit is smaller than the
 seasons left (it could only fail), and Pick seasons, which opens the season
-picker with the seasons left, when two or more are left. Unsubscribe replaces Subscribe, in every state, while the
-viewer is subscribed.
+picker with the seasons left, when two or more are left. Unsubscribe replaces
+Subscribe, in every state, while the viewer is subscribed.
 
 For someone (the Admin's Request for someone) the page keeps only its Request
 buttons: Request remaining seasons becomes Request, a movie on its way or here
@@ -44,7 +44,8 @@ from seerr import (
 )
 
 from bot.follows import subscribe_state
-from bot.remaining import requestable_seasons, season_limit
+from bot.remaining import (
+    limit_fits, requestable_seasons, season_limit, several_left)
 from bot.shared import token_for, watch_now_button
 
 logger = logging.getLogger("usher")
@@ -187,11 +188,11 @@ async def read_viewer(ctx, viewer_id: int, r: MediaResult) -> Viewer:
         if state in (ON_ITS_WAY, HERE):
             left = await requestable_seasons(seerr, r.tmdb_id)
             viewer = replace(viewer, seasons_left=bool(left))
-            if left and len(left) > 1:
+            if several_left(left):
                 bucket = await season_limit(ctx.bot_data, viewer_id)
                 viewer = replace(
                     viewer, several_left=True,
-                    remaining_fits=bucket is None or bucket.limit >= len(left))
+                    remaining_fits=limit_fits(bucket, len(left)))
     elif state == HERE:
         button = await watch_now_button(seerr, "movie", r.tmdb_id)
         if button is not None:

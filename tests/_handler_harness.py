@@ -146,6 +146,15 @@ def make_link(*, telegram_id: int = 42, plex_token: str = "plex-abc",
     )
 
 
+def make_tv_quota(limit: int, days: int = 30) -> Quota:
+    """A Quota whose series bucket holds `limit` seasons per `days` days and
+    whose movie bucket has no limit."""
+    none = QuotaBucket(days=0, limit=0, used=0, remaining=None,
+                       restricted=False)
+    return Quota(movie=none, tv=QuotaBucket(
+        days=days, limit=limit, used=0, remaining=limit, restricted=False))
+
+
 def make_ctx(*, admin_id: int = 999, user_data: Optional[dict] = None,
              bot_data_overrides: Optional[dict] = None,
              link: Optional[Link] = None):

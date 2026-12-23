@@ -38,18 +38,30 @@ def pick_button(tmdb_id: int) -> InlineKeyboardButton:
                                 callback_data=f"{TITLE_REQUEST}:tv:{tmdb_id}")
 
 
+def several_left(left: "list[int] | None") -> bool:
+    """Two or more seasons left to request: where Pick seasons is offered and
+    the season limit is looked up."""
+    return bool(left) and len(left) > 1
+
+
+def limit_fits(bucket, count: int) -> bool:
+    """True when a Request of `count` seasons is not over the season limit
+    `bucket` (None: no limit known)."""
+    return bucket is None or bucket.limit >= count
+
+
 async def season_limit(bot_data: dict, viewer_id: int):
     """The viewer's series quota bucket when it has a limit, else None
     (unlimited, no Link, or the lookup failed: the submit stays the
-    authority). The Admin's own bucket is read with the admin key."""
+    authority). The Admin has no season limit here: the Admin's Request is
+    filed with the admin key, so their own Link's quota does not refuse it."""
     try:
-        is_admin = viewer_id == bot_data.get("admin_id")
+        if viewer_id == bot_data.get("admin_id"):
+            return None
         link = await bot_data["store"].get(viewer_id)
-        if link is None or not link.seerr_id:
+        if link is None or not link.seerr_id or not link.plex_token:
             return None
-        token = None if is_admin else link.plex_token
-        if not is_admin and not token:
-            return None
+        token = link.plex_token
         quota = await bot_data["seerr"].get_quota(link.seerr_id,
                                                   as_plex_token=token)
         bucket = quota.tv
@@ -69,10 +81,11 @@ async def left_buttons(bot_data: dict, viewer_id: int, tmdb_id: int,
     are left."""
     if not left:
         return []
-    bucket = await season_limit(bot_data, viewer_id) if len(left) > 1 else None
+    bucket = (await season_limit(bot_data, viewer_id)
+              if several_left(left) else None)
     out = []
-    if bucket is None or bucket.limit >= len(left):
+    if limit_fits(bucket, len(left)):
         out.append(remaining_button(tmdb_id))
-    if len(left) > 1:
+    if several_left(left):
         out.append(pick_button(tmdb_id))
     return out

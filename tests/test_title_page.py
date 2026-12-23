@@ -27,7 +27,8 @@ from bot.media_card import send_detail_card
 from bot.shared import RQ_CONFIRM, RQ_PICK_SEASONS
 from bot.subscriptions import subscription_add
 
-from tests._handler_harness import make_ctx, make_link, make_update
+from tests._handler_harness import (
+    make_ctx, make_link, make_tv_quota, make_update)
 
 USER_ID = 42
 OTHER_ADMIN = 999
@@ -175,14 +176,6 @@ async def test_a_user_without_a_link_who_taps_request_remaining_seasons_is_told_
 
 # --- Pick seasons ---------------------------------------------------------------
 
-def _quota_tv(limit, days=30):
-    from seerr import Quota, QuotaBucket
-    none = QuotaBucket(days=0, limit=0, used=0, remaining=None,
-                       restricted=False)
-    return Quota(movie=none, tv=QuotaBucket(
-        days=days, limit=limit, used=0, remaining=limit, restricted=False))
-
-
 _SEASONS_1_OF_3 = [SeasonAvailability(1, False), SeasonAvailability(2, True),
                    SeasonAvailability(3, True)]
 
@@ -192,7 +185,7 @@ async def test_a_season_limit_under_the_seasons_left_offers_pick_seasons_and_not
     ctx = await _ctx(fresh_store)
     seerr = ctx.bot_data["seerr"]
     seerr.get_tv_season_availability.return_value = _SEASONS_1_OF_3
-    seerr.get_quota.return_value = _quota_tv(1)
+    seerr.get_quota.return_value = make_tv_quota(1)
     await send_detail_card(
         ctx, USER_ID, _result("tv", MEDIA_STATUS_PARTIALLY_AVAILABLE))
     assert _main(ctx) == ["🔔 Subscribe", "☑️ Pick seasons"]
@@ -203,7 +196,7 @@ async def test_a_season_limit_that_fits_the_seasons_left_keeps_request_remaining
     ctx = await _ctx(fresh_store)
     seerr = ctx.bot_data["seerr"]
     seerr.get_tv_season_availability.return_value = _SEASONS_1_OF_3
-    seerr.get_quota.return_value = _quota_tv(2)
+    seerr.get_quota.return_value = make_tv_quota(2)
     await send_detail_card(
         ctx, USER_ID, _result("tv", MEDIA_STATUS_PARTIALLY_AVAILABLE))
     assert _main(ctx) == ["🔔 Subscribe", "➕ Request remaining seasons",
@@ -293,6 +286,25 @@ async def test_a_single_picked_season_can_be_requested_in_4k_by_a_viewer_allowed
     await request_submit(make_update(callback_data=go, user_id=USER_ID), ctx)
     kwargs = seerr.create_request.call_args.kwargs
     assert kwargs["seasons"] == [3] and kwargs["is4k"] is True
+
+
+async def test_picking_more_seasons_than_the_limit_says_they_can_never_fit(
+        fresh_store):
+    from bot.request_flow import request_submit
+    from seerr import QuotaExceededError
+    ctx = await _ctx(fresh_store)
+    seerr = ctx.bot_data["seerr"]
+    seerr.get_quota.return_value = make_tv_quota(1)
+    seerr.create_request.side_effect = QuotaExceededError("Quota exceeded.")
+    confirm = await _pick_and_confirm(ctx, [2, 3])
+    go = next(b.callback_data for row in confirm["reply_markup"].inline_keyboard
+              for b in row if b.text == "✅ Request")
+    upd = make_update(callback_data=go, user_id=USER_ID)
+    await request_submit(upd, ctx)
+    text = (upd.callback_query.edits or upd.effective_message.reply_calls)[-1]["text"]
+    assert ("Your limit is 1 season per 30 days, so 2 seasons can never fit."
+            in text)
+    assert "Pick fewer seasons." in text and "frees up" not in text
 
 
 # --- 4K on a movie that is here -------------------------------------------------
@@ -506,22 +518,3 @@ async def test_the_coming_soon_details_button_opens_the_title_page(fresh_store):
     ctx.bot_data["seerr"].get_media_result.return_value = _result("movie", None)
     await digest_info(make_update(callback_data=details, user_id=USER_ID), ctx)
     assert _main(ctx) == ["📨 Request"]
-
-
-async def test_picking_more_seasons_than_the_limit_says_they_can_never_fit(
-        fresh_store):
-    from bot.request_flow import request_submit
-    from seerr import QuotaExceededError
-    ctx = await _ctx(fresh_store)
-    seerr = ctx.bot_data["seerr"]
-    seerr.get_quota.return_value = _quota_tv(1)
-    seerr.create_request.side_effect = QuotaExceededError("Quota exceeded.")
-    confirm = await _pick_and_confirm(ctx, [2, 3])
-    go = next(b.callback_data for row in confirm["reply_markup"].inline_keyboard
-              for b in row if b.text == "✅ Request")
-    upd = make_update(callback_data=go, user_id=USER_ID)
-    await request_submit(upd, ctx)
-    text = (upd.callback_query.edits or upd.effective_message.reply_calls)[-1]["text"]
-    assert ("Your limit is 1 season per 30 days, so 2 seasons can never fit."
-            in text)
-    assert "Pick fewer seasons." in text and "frees up" not in text

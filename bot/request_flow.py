@@ -18,7 +18,9 @@ details and the buttons that fit the title) as a new message under the list,
 which stays. Title pages are deliberately NOT recorded in the button-gate
 history (three of them would evict the live pick list); their buttons are
 gate-exempt. Request on a movie's page files the Request from the page; on a
-show's page it opens the season picker, then the confirm step.
+show's page it opens the season picker, then the confirm step. Pick seasons,
+on a show's page or availability notice, opens the same picker with only the
+seasons a new Request would stick for.
 
 Every flow-scoped callback (Cancel included) carries the search version,
 and the version counter survives _clear_rq_state, so buttons on a
@@ -108,7 +110,7 @@ from bot.hub import (
 )
 from bot.media_card import STATUS_NOTES, FromSearch, send_detail_card
 from bot.progress_card import APPROVED_LINE, card_text
-from bot.remaining import requestable_seasons, season_limit
+from bot.remaining import limit_fits, requestable_seasons, season_limit
 from bot.requests_hub import REQUESTS_HUB
 from bot.shared import (
     DECRYPT_FAILED_MSG,
@@ -1269,14 +1271,14 @@ async def _show_season_picker(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                               *, keep_list: bool = False,
                               as_reply: bool = False,
                               only_missing: bool = False) -> int:
-    """only_missing=True (a title page's Request or Pick seasons) lists only
-    the seasons a new Request would stick for, so a show that is partly here
-    shows just the seasons left.
-    keep_list=True (a search page's Request): dead ends reply as a NEW
+    """keep_list=True (a search page's Request): dead ends reply as a NEW
     message and stay in RQ_PICK_MEDIA so the list survives.
     keep_list=False (the from-ticket jump, no list exists): dead ends edit in
     place and END. as_reply=True (a title page's Request): the picker is a new
-    message, and without keep_list so are its dead ends, which END."""
+    message, and without keep_list so are its dead ends, which END.
+    only_missing=True (a title page's Request or Pick seasons) lists only
+    the seasons a new Request would stick for, so a show that is partly here
+    shows just the seasons left."""
     q = update.callback_query
     seerr: SeerrClient = ctx.bot_data["seerr"]
     media = ctx.user_data["rq_media"]
@@ -1908,7 +1910,7 @@ async def _never_fits_text(ctx: ContextTypes.DEFAULT_TYPE, user_id: int,
     season limit is smaller than that, so waiting never helps; None when it
     could fit once older requests age out (or the limit is unknown)."""
     bucket = await season_limit(ctx.bot_data, user_id)
-    if bucket is None or bucket.limit >= count:
+    if limit_fits(bucket, count):
         return None
     advice = (" Tap Pick seasons on the show's page to ask for fewer."
               if pick_hint else " Pick fewer seasons.")

@@ -1,6 +1,8 @@
 """Request remaining seasons: the button on a show's detail card and
 availability notice (only when a season is left to request), the confirm that
-names those seasons, and the send that asks Seerr for "all" as the user."""
+names those seasons, and the send that asks Seerr for "all" as the user. The
+last section covers Pick seasons beside the button and the season limit that
+swaps the one for the other."""
 from __future__ import annotations
 
 from seerr import (
@@ -14,11 +16,13 @@ from seerr import (
     NothingToRequestError,
 )
 from bot.media_card import card_keyboard, send_detail_card
+from bot.remaining import left_buttons
 from bot.title_page import Viewer
 from bot.request_flow import remaining_seasons_ask, remaining_seasons_send
 from bot.subscriptions import fan_out_availability
 
-from tests._handler_harness import make_ctx, make_link, make_update
+from tests._handler_harness import (
+    make_ctx, make_link, make_tv_quota, make_update)
 
 USER_ID = 42
 ADMIN_ID = 999
@@ -234,14 +238,6 @@ async def test_send_card_falls_back_to_the_requestable_seasons():
 
 # --- Pick seasons beside it -----------------------------------------------------
 
-def _tv_limit(limit, days=30):
-    from seerr import Quota, QuotaBucket
-    none = QuotaBucket(days=0, limit=0, used=0, remaining=None,
-                       restricted=False)
-    return Quota(movie=none, tv=QuotaBucket(
-        days=days, limit=limit, used=0, remaining=limit, restricted=False))
-
-
 async def _notice_cbs(ctx):
     app = ctx.application
     app.bot_data["store"].pop_subscribers.return_value = [USER_ID]
@@ -261,14 +257,34 @@ async def test_availability_notice_offers_no_pick_seasons_with_one_left():
 
 async def test_availability_notice_swaps_request_remaining_for_pick_seasons_under_a_season_limit():
     ctx = _linked_ctx()  # two seasons left
-    ctx.bot_data["seerr"].get_quota.return_value = _tv_limit(1)
+    ctx.bot_data["seerr"].get_quota.return_value = make_tv_quota(1)
     cbs = await _notice_cbs(ctx)
     assert f"rqrem:{SHOW}" not in cbs and f"tpr:tv:{SHOW}" in cbs
 
 
-async def test_send_quota_error_for_a_limit_under_the_seasons_left_says_it_never_fits():
+async def test_admin_with_a_season_limit_still_gets_request_remaining_seasons():
     ctx = _linked_ctx()  # two seasons left
-    ctx.bot_data["seerr"].get_quota.return_value = _tv_limit(1, days=30)
+    ctx.bot_data["admin_id"] = USER_ID
+    ctx.bot_data["seerr"].get_quota.return_value = make_tv_quota(1)
+    buttons = await left_buttons(ctx.bot_data, USER_ID, SHOW, [2, 3])
+    assert [b.callback_data for b in buttons] == [f"rqrem:{SHOW}",
+                                                  f"tpr:tv:{SHOW}"]
+
+
+async def test_admin_send_quota_error_never_says_the_limit_can_never_fit():
+    ctx = _linked_ctx()
+    ctx.bot_data["admin_id"] = USER_ID
+    ctx.bot_data["seerr"].get_quota.return_value = make_tv_quota(1)
+    ctx.bot_data["seerr"].create_request.side_effect = QuotaExceededError(
+        "Series Quota exceeded.")
+    upd = make_update(callback_data=f"rqrgo:{SHOW}", user_id=USER_ID)
+    await remaining_seasons_send(upd, ctx)
+    assert "can never fit" not in upd.callback_query.edits[-1]["text"]
+
+
+async def test_send_quota_error_for_a_limit_under_the_seasons_left_says_it_never_fits_and_points_to_pick_seasons():
+    ctx = _linked_ctx()  # two seasons left
+    ctx.bot_data["seerr"].get_quota.return_value = make_tv_quota(1, days=30)
     ctx.bot_data["seerr"].create_request.side_effect = QuotaExceededError(
         "Series Quota exceeded.")
     upd = make_update(callback_data=f"rqrgo:{SHOW}", user_id=USER_ID)

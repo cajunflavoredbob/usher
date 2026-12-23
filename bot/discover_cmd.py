@@ -20,7 +20,7 @@ import logging
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
-from http_util import user_friendly_message
+from http_util import NotFoundAPIError, user_friendly_message
 from seerr import MediaResult, SeerrClient
 from tautulli import tmdb_id_from_metadata
 
@@ -113,9 +113,12 @@ async def _popular_results(client, seerr) -> list[MediaResult]:
     matched to a TMDb id through its Plex guids and read from the request
     service, as every other list is, so its page has the poster, status and
     buttons of the same title opened from Trending. One with no TMDb guid, or
-    that the service cannot find, is left out. Only the rank is kept from
+    that the service does not know, is left out; a read that fails is left out
+    too, but when reads failed and no title could be read the failure is
+    raised, so the list shows "Couldn't fetch" with a retry. Only the rank is kept from
     Tautulli's rows: no user names, no `users_watched`, no play counts."""
     out: list[MediaResult] = []
+    read_errors: list[Exception] = []
     for stat_id, media_type in (("popular_movies", "movie"),
                                 ("popular_tv", "tv")):
         blocks = await client.get_home_stats(
@@ -143,14 +146,19 @@ async def _popular_results(client, seerr) -> list[MediaResult]:
                 return None
             try:
                 return await seerr.get_media_result(media_type, tmdb_id)
-            except Exception:
+            except NotFoundAPIError:
+                return None
+            except Exception as exc:
                 logger.warning("Popular title read failed (tmdb=%s)", tmdb_id,
                                exc_info=True)
+                read_errors.append(exc)
                 return None
 
         ids = await asyncio.gather(*(tmdb_for(r) for r in rows))
         found = await asyncio.gather(*(read(i) for i in ids))
         out.extend(r for r in found if r is not None)
+    if read_errors and not out:
+        raise read_errors[0]
     return out
 
 
@@ -193,8 +201,6 @@ def _render(ctx: ContextTypes.DEFAULT_TYPE,
     rows: list[list[InlineKeyboardButton]] = []
     btn_row: list[InlineKeyboardButton] = []
     for offset, r in enumerate(chunk):
-        if not r.tmdb_id:
-            continue  # a Popular title with no TMDb guid: listed, no buttons
         n = start + offset
         btn_row.append(InlineKeyboardButton(
             keycap_label(n),

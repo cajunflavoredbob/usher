@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 from bot.discover_cmd import dv_category, dv_info
+from bot.media_card import STATUS_NOTES
 from tautulli import tmdb_id_from_metadata
 
 from tests._handler_harness import make_ctx, make_link, make_update
@@ -129,11 +130,33 @@ async def test_a_title_the_service_fails_to_read_is_left_out_of_the_list():
     assert "Beta Show" not in edit["text"] and "Alpha Film" in edit["text"]
 
 
-async def test_popular_shows_each_titles_status_in_the_list():
-    from seerr import MEDIA_STATUS_AVAILABLE
-    ctx = _ctx(_tautulli(), statuses={111: MEDIA_STATUS_AVAILABLE})
+async def test_a_popular_list_where_every_read_fails_offers_a_retry():
+    ctx = _ctx(_tautulli())
+    ctx.bot_data["seerr"].get_media_result.side_effect = RuntimeError("down")
     edit = await _open_popular(ctx)
-    assert "✅ available" in edit["text"]
+    assert "Couldn't fetch the list" in edit["text"]
+    assert "Nothing in that list" not in edit["text"]
+
+
+async def test_a_popular_list_where_the_service_knows_no_title_says_nothing_here():
+    from http_util import NotFoundAPIError
+    ctx = _ctx(_tautulli())
+    ctx.bot_data["seerr"].get_media_result.side_effect = NotFoundAPIError(
+        "not found")
+    edit = await _open_popular(ctx)
+    assert "Nothing in that list right now" in edit["text"]
+
+
+async def test_popular_shows_each_titles_status_in_the_list():
+    from seerr import MEDIA_STATUS_AVAILABLE, MEDIA_STATUS_PENDING
+    ctx = _ctx(_tautulli(), statuses={111: MEDIA_STATUS_AVAILABLE,
+                                      333: MEDIA_STATUS_PENDING})
+    edit = await _open_popular(ctx)
+    lines = edit["text"].splitlines()
+    alpha = next(ln for ln in lines if "Alpha Film" in ln)
+    beta = next(ln for ln in lines if "Beta Show" in ln)
+    assert "✅ available" in alpha
+    assert STATUS_NOTES[MEDIA_STATUS_PENDING] in beta
 
 
 async def test_a_popular_movie_here_opens_with_watch_now_and_no_request():
