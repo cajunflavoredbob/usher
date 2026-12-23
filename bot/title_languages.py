@@ -225,9 +225,9 @@ async def _ensure_profile(bazarr, current_id: Optional[int],
     id is `current_id` when there is nothing to add. The caller holds
     settings_write_lock(). The profile table is read and planned fresh, and
     after a write read back: the new profile must be there with the languages
-    written; any other profile that vanished is logged. When no listed
-    profile is enhanced, the service's version decides the form of a new
-    one (bazarr.profiles_need_groups)."""
+    written; any other profile that vanished is logged. For a title with no
+    profile, when no listed profile is enhanced, the service's version
+    decides the form of the new one (bazarr.profiles_need_groups)."""
     rows = await _call(bazarr.get_languages())
     enabled = {r["code2"]: str(r.get("name") or r["code2"])
                for r in rows if isinstance(r, dict) and r.get("enabled")
