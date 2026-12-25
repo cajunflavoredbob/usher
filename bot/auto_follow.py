@@ -1,8 +1,10 @@
 """Automatic subscriptions (internally the auto-follow job): a daily job,
 Tautulli only.
 
-For each Linked user who is also a Tautulli user (matched by Plex username),
-shows with 2 or more distinct episodes watched in the last 30 days get a
+A first pass reads and saves the Plex account id of every Link still missing
+one. Then, for each Linked user who is also a Tautulli user (matched by Plex
+account id, or, for a Link with no id yet, by the safe name match of
+bot/history_user.py), shows with 2 or more distinct episodes watched in the last 30 days get a
 Follow with `auto` set, unless the user already has a row for that show
 (active, or removed by them) or switched Automatic subscriptions off. A pass
 that adds one Follow for a user sends one message with an Unsubscribe button;

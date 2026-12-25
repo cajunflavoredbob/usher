@@ -1,18 +1,23 @@
 """Watch history is matched by the Linked User's Plex account id (#215), with a
-safe name match only for a Link made before the id was saved."""
+safe name match only for a Link made before the id was saved, while plex.tv is
+failing transiently."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
+import pytest
 
+from bot import history_user as history_user_mod
 from bot.auto_follow import run_auto_follow
 from bot.mystats_cmd import UNKNOWN_USER_MSG, cmd_mystats
 from bot.ticket_flow import _reporter_tip
 from bot.webhook_handlers import handle_seerr_reported
+from http_util import PermanentAPIError, TransientAPIError
 from plex import PlexClient, PlexUser
 from seerr import IssueListItem
 from store import UserStore
@@ -43,9 +48,16 @@ def _plex(account_id=MINE):
         uuid="u", username="sam", id=account_id)))
 
 
+def _failing(exc):
+    return SimpleNamespace(get_user=AsyncMock(side_effect=exc))
+
+
 def _down():
-    return SimpleNamespace(get_user=AsyncMock(
-        side_effect=RuntimeError(f"account {MINE} unreachable")))
+    return _failing(TransientAPIError(f"account {MINE} unreachable"))
+
+
+def _refusing():
+    return _failing(PermanentAPIError("no", status_code=401))
 
 
 async def _link(store, telegram_id=USER, *, account_id=None, username="sam",
@@ -191,14 +203,14 @@ async def test_a_name_row_saved_as_another_links_account_shows_nothing(
 
 
 async def test_the_job_fills_every_id_before_matching_a_name(fresh_store):
-    # USER's token cannot be read back; OTHER_TG's Link gives THEIRS, so the
+    # USER's id lookup fails; OTHER_TG's Link gives THEIRS, so the
     # only row named "sam" is not USER's.
     await _link(fresh_store, token="bad")
     await _link(fresh_store, OTHER_TG, username="newname", token="good")
 
     async def get_user(token):
         if token == "bad":
-            raise RuntimeError("rejected")
+            raise TransientAPIError("unreachable")
         return PlexUser(uuid="u", username="newname", id=THEIRS)
 
     tau = _tau([_row(THEIRS)])
@@ -215,6 +227,75 @@ async def test_a_failed_id_read_logs_no_account_id(fresh_store, caplog):
     assert str(MINE) not in caplog.text
 
 
+# --- when the name may not stand in ----------------------------------------------
+
+
+@pytest.mark.parametrize("plex", [
+    _refusing(),
+    _failing(PermanentAPIError("no", status_code=403)),
+    _failing(PermanentAPIError("unreadable reply")),
+    _plex(account_id=None),
+], ids=["401", "403", "unreadable", "no id in reply"])
+async def test_a_lookup_that_fails_for_good_gives_no_name_match(
+        fresh_store, plex):
+    await _link(fresh_store)
+    tau = _tau([_row(MINE)])
+    text, read = await _mystats(fresh_store, tau, plex)
+    assert read == [] and text == UNKNOWN_USER_MSG
+    await _run_job(fresh_store, tau, plex)
+    tau.get_history.assert_not_called()
+
+
+async def test_a_401_from_plex_tv_gives_no_name_match(fresh_store, tmp_path):
+    client = PlexClient(client_id_path=tmp_path / "client_id")
+    await client._http.aclose()
+    client._http = httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda req: httpx.Response(401)))
+    await _link(fresh_store)
+    text, read = await _mystats(fresh_store, _tau([_row(MINE)]), client)
+    assert read == [] and text == UNKNOWN_USER_MSG
+    await client.close()
+
+
+@pytest.mark.parametrize("token", [None, ""])
+async def test_a_link_with_no_readable_token_gives_no_name_match(token):
+    link = make_link(plex_token=token, plex_username="sam")
+    tau = _tau([_row(MINE)])
+    store = SimpleNamespace(saved_plex_account_ids=AsyncMock(return_value=set()))
+    assert await history_user_mod.history_user(
+        {"plex": _plex(), "store": store}, tau, link) is None
+
+
+async def test_a_transport_error_still_gives_the_name_match(fresh_store):
+    await _link(fresh_store)
+    _, read = await _mystats(
+        fresh_store, _tau([_row(MINE)]),
+        _failing(httpx.ConnectError("down")))
+    assert read == [MINE]
+
+
+async def test_a_hanging_plex_tv_is_cut_off_and_the_name_match_used(
+        fresh_store, monkeypatch):
+    monkeypatch.setattr(history_user_mod, "PLEX_ID_TIMEOUT_S", 0.05)
+
+    async def get_user(token):
+        await asyncio.sleep(2)
+        return PlexUser(uuid="u", username="sam", id=THEIRS)
+
+    await _link(fresh_store)
+    _, read = await _mystats(
+        fresh_store, _tau([_row(MINE)]), SimpleNamespace(get_user=get_user))
+    assert read == [MINE]
+
+
+async def test_an_id_that_cannot_be_saved_is_still_used(fresh_store):
+    await _link(fresh_store)
+    fresh_store.set_plex_account_id = AsyncMock(side_effect=OSError("disk"))
+    _, read = await _mystats(
+        fresh_store, _tau([_row(THEIRS), _row(MINE)]), _plex())
+    assert read == [MINE]
+
+
 # --- last_play -------------------------------------------------------------------
 
 
@@ -228,10 +309,10 @@ def _issue(**kw):
     return IssueListItem(**d)
 
 
-async def _admin_dm(store, users):
+async def _admin_dm(store, users, plex=None):
     tau = _tau(users, history=[{"row_id": 7}])
     app = make_ctx(admin_id=ADMIN, bot_data_overrides={
-        "tautulli": tau, "plex": _down()}).application
+        "tautulli": tau, "plex": plex or _down()}).application
     app.bot_data["store"].find_by_seerr_id = store.find_by_seerr_id
     app.bot_data["store"].saved_plex_account_ids = store.saved_plex_account_ids
     app.bot_data["seerr"].get_issue.return_value = _issue()
@@ -250,6 +331,15 @@ async def test_the_admins_playback_lines_use_the_reporters_saved_id(
     text, read = await _admin_dm(
         fresh_store, [_row(THEIRS, email="x@example.com"), _row(MINE, "new")])
     assert read == [MINE] and "Den TV" in text
+
+
+@pytest.mark.parametrize("plex, expected", [
+    (_down(), [MINE]), (_refusing(), [])], ids=["outage", "refused"])
+async def test_playback_lines_for_a_link_with_no_id(
+        fresh_store, plex, expected):
+    await _link(fresh_store)
+    text, read = await _admin_dm(fresh_store, [_row(MINE)], plex)
+    assert read == expected and ("Den TV" in text) == bool(expected)
 
 
 async def test_a_linked_reporter_gets_no_email_match_for_playback_lines(

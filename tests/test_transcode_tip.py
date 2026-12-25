@@ -204,7 +204,9 @@ async def test_a_lookup_that_cannot_be_worked_out_shows_no_tip(case):
     else:
         ctx.bot_data["seerr"].get_media_rating_key.side_effect = RuntimeError(
             "down")
-    assert await transcode_tip(ctx.bot_data, link=make_link(plex_username=username, plex_token=None),
+    assert await transcode_tip(ctx.bot_data, link=make_link(
+        plex_username=username,
+        plex_token=None if case == "no username" else "plex-abc"),
                                media=MOVIE, season=None, episode=None) == ""
     if case == "no username":
         ctx.bot_data["seerr"].get_media_rating_key.assert_not_awaited()

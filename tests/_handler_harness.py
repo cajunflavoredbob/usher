@@ -22,7 +22,7 @@ from telegram.error import BadRequest
 
 from seerr import Quota, QuotaBucket
 from sonarr import FixScope, SonarrEpisode, SonarrSeries
-from plex import PlexUser
+from http_util import TransientAPIError
 from store import Link
 
 
@@ -307,10 +307,9 @@ def make_ctx(*, admin_id: int = 999, user_data: Optional[dict] = None,
         # keeps handlers from KeyErroring when they reach for the client.
         "plex": AsyncMock(),
     }
-    # plex.tv's answer for a Link's own token: no account id unless a test
-    # sets one.
-    bot_data["plex"].get_user.return_value = PlexUser(
-        uuid="uuid-abc", username="user1plex")
+    # A Link's own token gets no answer from plex.tv unless a test sets one, so
+    # a Link with no account id is matched by name.
+    bot_data["plex"].get_user.side_effect = TransientAPIError("unreachable")
     if bot_data_overrides:
         bot_data.update(bot_data_overrides)
 
