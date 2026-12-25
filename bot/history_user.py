@@ -17,7 +17,7 @@ logger = logging.getLogger("usher." + __name__)
 # leaves the callers' own time limits room for Tautulli.
 PLEX_ID_TIMEOUT_S = 3.0
 
-# Failures that may pass. Any other, a refused token included, will not.
+# Failures treated as passing. Any other, a refused token included, is not.
 _TRANSIENT = (asyncio.TimeoutError, TransientAPIError, httpx.TransportError)
 
 

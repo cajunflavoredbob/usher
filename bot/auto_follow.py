@@ -1,7 +1,7 @@
 """Automatic subscriptions (internally the auto-follow job): a daily job,
 Tautulli only.
 
-A first pass reads and saves the Plex account id of every Link still missing
+A first pass tries to read and save the Plex account id of every Link still missing
 one. Then, for each Linked user who is also a Tautulli user (matched by Plex
 account id, or, for a Link with no id yet, by the safe name match of
 bot/history_user.py), shows with 2 or more distinct episodes watched in the last 30 days get a

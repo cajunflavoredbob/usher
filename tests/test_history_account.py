@@ -1,6 +1,6 @@
 """Watch history is matched by the Linked User's Plex account id (#215), with a
-safe name match only for a Link made before the id was saved, while plex.tv is
-failing transiently."""
+safe name match only for a Link with no saved id, while plex.tv is failing
+transiently."""
 from __future__ import annotations
 
 import asyncio
@@ -227,7 +227,7 @@ async def test_a_failed_id_read_logs_no_account_id(fresh_store, caplog):
     assert str(MINE) not in caplog.text
 
 
-# --- when the name may not stand in ----------------------------------------------
+# --- when the name may and may not stand in ----------------------------------------
 
 
 @pytest.mark.parametrize("plex", [
