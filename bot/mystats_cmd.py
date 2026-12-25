@@ -13,11 +13,12 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from http_util import user_friendly_message
-from tautulli import TautulliClient, find_user_by_plex_username
+from tautulli import TautulliClient
 
 from bot.auto_retry import is_admin_chat
 from bot.callback_prefixes import MYSTATS
 from bot.discover_cmd import browse_hub
+from bot.history_user import history_user
 from bot.hub import end_markup
 from bot.shared import (DECRYPT_FAILED_MSG, NOT_LINKED_MSG, edit_or_send,
                         record_btn, send_typing)
@@ -25,8 +26,9 @@ from bot.shared import (DECRYPT_FAILED_MSG, NOT_LINKED_MSG, edit_or_send,
 logger = logging.getLogger("usher")
 
 TOP_TITLES = 5
-UNKNOWN_USER_MSG = ("Your watch history is empty so far. Watch something on "
-                    "Plex and check back.")
+UNKNOWN_USER_MSG = ("Your watch history isn't known yet. Run /link again, then "
+                    "try /mystats. If you haven't watched anything on Plex "
+                    "yet, check back after you do.")
 NOT_CONFIGURED_MSG = "Watch stats aren't available on this server."
 
 
@@ -74,10 +76,10 @@ async def build_mystats(ctx: ContextTypes.DEFAULT_TYPE, user_id: int
     link = await ctx.bot_data["store"].get(user_id)
     if link and link.plex_token_decrypt_failed:
         return DECRYPT_FAILED_MSG, False
-    if not link or not (link.plex_username or "").strip():
+    if not link:
         return NOT_LINKED_MSG, False
     try:
-        user = await find_user_by_plex_username(client, link.plex_username)
+        user = await history_user(ctx.bot_data, client, link)
         if user is None or user.get("user_id") is None:
             return UNKNOWN_USER_MSG, False
         tid = user["user_id"]

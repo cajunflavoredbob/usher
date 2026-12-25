@@ -16,6 +16,7 @@ import logging
 from datetime import tzinfo
 from typing import Optional
 
+from bot.history_user import history_user
 from bot.shared import zone_of
 from tautulli import find_user_by_plex_username, find_user_for_share
 
@@ -98,15 +99,21 @@ def _format(row: dict, stream: dict,
     return parts
 
 
-async def last_play(client, *, plex_username, email, rating_key,
-                    media_type, season, episode) -> Optional[tuple[dict, dict]]:
+async def last_play(bot_data, *, link, rating_key, media_type, season,
+                    episode, plex_username=None, email=None
+                    ) -> Optional[tuple[dict, dict]]:
     """The Reporter's most recent play of a title as (history row, stream
     data), or None when the Reporter has no Tautulli user or no matching play.
     Tautulli errors are raised. The Admin's playback lines and the Reporter's
-    transcode tip both use this history query and row pick; the tip matches
-    by the Reporter's Plex username only (email=None)."""
-    user = await find_user_by_plex_username(client, plex_username)
-    user = user or await find_user_for_share(client, email, plex_username)
+    transcode tip both use this history query and row pick. A Linked
+    Reporter's `link` alone picks the user (history_user); plex_username and
+    email are for a Reporter with no Link."""
+    client = bot_data["tautulli"]
+    if link is not None:
+        user = await history_user(bot_data, client, link)
+    else:
+        user = await find_user_by_plex_username(client, plex_username)
+        user = user or await find_user_for_share(client, email, plex_username)
     if not user or user.get("user_id") is None:
         return None
     key = ("rating_key" if media_type == "movie"
@@ -126,13 +133,16 @@ async def _playback_lines(bot_data, issue) -> list[str]:
     """HTML lines describing the Reporter's last play of the Ticket's
     title, or [] when anything is missing or fails. `issue` is a Seerr
     IssueListItem fetched with the Admin key."""
-    client = bot_data.get("tautulli")
     rating_key = getattr(issue, "rating_key", None)
-    if client is None or not rating_key:
+    if bot_data.get("tautulli") is None or not rating_key:
         return []
     try:
+        seerr_id = getattr(issue, "created_by_id", None)
+        link = (await bot_data["store"].find_by_seerr_id(seerr_id)
+                if seerr_id else None)
         play = await last_play(
-            client, plex_username=getattr(issue, "created_by_plex_username", None),
+            bot_data, link=link,
+            plex_username=getattr(issue, "created_by_plex_username", None),
             email=getattr(issue, "created_by_email", None),
             rating_key=rating_key, media_type=getattr(issue, "media_type", ""),
             season=getattr(issue, "problem_season", None),

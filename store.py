@@ -139,6 +139,8 @@ class Link:
     plex_uuid: Optional[str]
     plex_username: Optional[str]
     plex_token_decrypt_failed: bool = False  # True if a ciphertext exists but won't decrypt
+    # Personal data: never logged or shown. None until read from plex.tv.
+    plex_account_id: Optional[int] = None
 
 
 class TokenCrypto:
@@ -947,7 +949,7 @@ class UserStore:
     # schema; 0 = any pre-stamp database (CREATE TABLE IF NOT
     # EXISTS never reconciles an existing old-shape table, and a missing
     # column is a permanent poller kill).
-    SCHEMA_VERSION = 8
+    SCHEMA_VERSION = 9
 
     # Full expected column sets, table -> (column, ADD COLUMN ddl). ALTER
     # TABLE ADD COLUMN needs a default for NOT NULL adds, so nullable/
@@ -972,6 +974,7 @@ class UserStore:
             ("plex_token_enc", "ALTER TABLE user_mapping ADD COLUMN plex_token_enc TEXT"),
             ("plex_uuid",      "ALTER TABLE user_mapping ADD COLUMN plex_uuid TEXT"),
             ("plex_username",  "ALTER TABLE user_mapping ADD COLUMN plex_username TEXT"),
+            ("plex_account_id", "ALTER TABLE user_mapping ADD COLUMN plex_account_id INTEGER"),
         ],
         "autofix_events": [
             ("season",  "ALTER TABLE autofix_events ADD COLUMN season INTEGER"),
@@ -1102,11 +1105,13 @@ class UserStore:
         plex_token: str,
         plex_uuid: str,
         plex_username: str,
+        plex_account_id: Optional[int] = None,
     ) -> None:
         """Store a Link, or replace one on a re-link. An empty plex_uuid or
         plex_username (plex.tv could not be asked) keeps the stored one, so
         a failed lookup does not erase the username a Share removal
-        unlinks by."""
+        unlinks by. plex_account_id is replaced even by None: the new token
+        may be another account's."""
         enc = self.crypto.encrypt(plex_token)
 
         def _do():
@@ -1114,8 +1119,9 @@ class UserStore:
                 c.execute(
                     """
                     INSERT INTO user_mapping
-                        (telegram_id, seerr_id, seerr_display, plex_token_enc, plex_uuid, plex_username)
-                    VALUES (?, ?, ?, ?, ?, ?)
+                        (telegram_id, seerr_id, seerr_display, plex_token_enc, plex_uuid, plex_username,
+                         plex_account_id)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(telegram_id) DO UPDATE SET
                         seerr_id = excluded.seerr_id,
                         seerr_display = excluded.seerr_display,
@@ -1124,12 +1130,44 @@ class UserStore:
                                              plex_uuid),
                         plex_username = COALESCE(
                             NULLIF(excluded.plex_username, ''), plex_username),
+                        plex_account_id = excluded.plex_account_id,
                         linked_at = datetime('now')
                     """,
-                    (telegram_id, seerr_id, seerr_display, enc, plex_uuid, plex_username),
+                    (telegram_id, seerr_id, seerr_display, enc, plex_uuid, plex_username,
+                     plex_account_id),
                 )
 
         await self._run(_do)
+
+    async def set_plex_account_id(self, telegram_id: int, plex_token: str,
+                                  account_id: int) -> bool:
+        """Save the account id read with `plex_token`, unless the Link's
+        token was replaced since; returns whether it was saved."""
+        def _do() -> bool:
+            with self._conn() as c:
+                row = c.execute(
+                    "SELECT plex_token_enc FROM user_mapping "
+                    "WHERE telegram_id = ?", (telegram_id,)).fetchone()
+                if not row or self._decrypt_field(row[0])[0] != plex_token:
+                    return False
+                cur = c.execute(
+                    "UPDATE user_mapping SET plex_account_id = ? "
+                    "WHERE telegram_id = ? AND plex_token_enc = ?",
+                    (account_id, telegram_id, row[0]))
+                return cur.rowcount > 0
+
+        return await self._run(_do)
+
+    async def saved_plex_account_ids(self, *, except_telegram_id: int) -> set:
+        """The Plex account ids saved on every other Link."""
+        def _do() -> set:
+            with self._conn() as c:
+                return {r[0] for r in c.execute(
+                    "SELECT plex_account_id FROM user_mapping "
+                    "WHERE plex_account_id IS NOT NULL AND telegram_id != ?",
+                    (except_telegram_id,))}
+
+        return await self._run(_do)
 
     async def find_by_seerr_id(self, seerr_id: int) -> Optional[Link]:
         """Lookup by Seerr user id. The robust join key for webhook events
@@ -1144,7 +1182,7 @@ class UserStore:
                 return c.execute(
                     """
                     SELECT telegram_id, seerr_id, seerr_display,
-                           plex_token_enc, plex_uuid, plex_username
+                           plex_token_enc, plex_uuid, plex_username, plex_account_id
                     FROM user_mapping
                     WHERE seerr_id = ?
                     ORDER BY linked_at DESC, rowid DESC
@@ -1165,6 +1203,7 @@ class UserStore:
             plex_uuid=row[4],
             plex_username=row[5],
             plex_token_decrypt_failed=failed,
+            plex_account_id=row[6],
         )
 
     async def find_by_plex_username(self, plex_username: str) -> Optional[Link]:
@@ -1184,7 +1223,7 @@ class UserStore:
                 return c.execute(
                     """
                     SELECT telegram_id, seerr_id, seerr_display,
-                           plex_token_enc, plex_uuid, plex_username
+                           plex_token_enc, plex_uuid, plex_username, plex_account_id
                     FROM user_mapping
                     WHERE LOWER(plex_username) = LOWER(?)
                     ORDER BY linked_at DESC, rowid DESC
@@ -1205,6 +1244,7 @@ class UserStore:
             plex_uuid=row[4],
             plex_username=row[5],
             plex_token_decrypt_failed=failed,
+            plex_account_id=row[6],
         )
 
     # Request Progress cards
@@ -2538,7 +2578,7 @@ class UserStore:
                 return c.execute(
                     """
                     SELECT telegram_id, seerr_id, seerr_display,
-                           plex_token_enc, plex_uuid, plex_username
+                           plex_token_enc, plex_uuid, plex_username, plex_account_id
                     FROM user_mapping WHERE telegram_id = ?
                     """,
                     (telegram_id,),
@@ -2556,6 +2596,7 @@ class UserStore:
             plex_uuid=row[4],
             plex_username=row[5],
             plex_token_decrypt_failed=failed,
+            plex_account_id=row[6],
         )
 
     async def count_decrypt_failures(self) -> int:

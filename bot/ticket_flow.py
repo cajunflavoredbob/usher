@@ -873,7 +873,7 @@ async def _reporter_tip(ctx, tg_id: int, media: dict,
                        exc_info=True)
         return ""
     tip = await transcode_tip(
-        ctx.bot_data, plex_username=link.plex_username if link else None,
+        ctx.bot_data, link=link,
         media=media, season=season, episode=episode,
         fix_age_seconds=recent.age_seconds if recent else None)
     return f"{tip}\n\n" if tip else ""

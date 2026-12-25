@@ -19,8 +19,9 @@ from datetime import datetime, timedelta, timezone
 from telegram import InlineKeyboardMarkup
 
 from bot.follows import follow_button
+from bot.history_user import fill_account_id, history_user
 from bot.shared import watch_now_button
-from tautulli import find_user_by_plex_username, ids_from_guids
+from tautulli import ids_from_guids
 
 logger = logging.getLogger("usher")
 
@@ -114,13 +115,24 @@ async def run_auto_follow(app) -> None:
     store = app.bot_data["store"]
     tell = app.bot_data["settings_store"].settings.tg_notify_follows
     show_ids: dict = {}
-    for telegram_id in await store.list_linked_ids():
+    linked_ids = await store.list_linked_ids()
+    # Every Link's id first, whatever its switch: a name match below leaves
+    # out the ids saved on other Links.
+    for telegram_id in linked_ids:
+        try:
+            link = await store.get(telegram_id)
+            if link:
+                await fill_account_id(app.bot_data, link)
+        except Exception:
+            logger.warning("Auto-follow Link read failed (telegram_id=%d)",
+                           telegram_id, exc_info=True)
+    for telegram_id in linked_ids:
         try:
             if not (await store.get_prefs(telegram_id))["auto_follow"]:
                 continue
             link = await store.get(telegram_id)
-            tau_user = (await find_user_by_plex_username(
-                tautulli, link.plex_username) if link else None)
+            tau_user = (await history_user(app.bot_data, tautulli, link)
+                        if link else None)
             if not tau_user or tau_user.get("user_id") is None:
                 continue
             shows = await _watched_shows(tautulli, tau_user["user_id"])

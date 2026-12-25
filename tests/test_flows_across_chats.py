@@ -360,7 +360,7 @@ async def test_a_dm_link_poll_finishes_after_a_command_in_a_group(rig, monkeypat
         return "tok"
 
     plex.poll_pin = poll_pin
-    plex.get_user = AsyncMock(return_value=SimpleNamespace(uuid="u", username="un"))
+    plex.get_user = AsyncMock(return_value=SimpleNamespace(uuid="u", username="un", id=None))
     rig.seerr.login_with_plex = AsyncMock(return_value=(7, "U"))
     rig.app.bot_data["store"].link_with_plex = AsyncMock()
     await rig.say(DM_ID, "/link")
@@ -392,7 +392,7 @@ async def _relink_in_dm(rig, monkeypatch) -> None:
     plex.request_pin = AsyncMock(return_value=SimpleNamespace(
         id=1, auth_url="https://plex.example/auth", code="abcd"))
     plex.poll_pin = AsyncMock(return_value="fresh-tok")
-    plex.get_user = AsyncMock(return_value=SimpleNamespace(uuid="u", username="un"))
+    plex.get_user = AsyncMock(return_value=SimpleNamespace(uuid="u", username="un", id=None))
     rig.seerr.login_with_plex = AsyncMock(return_value=(7, "U"))
     rig.app.bot_data["store"].link_with_plex = AsyncMock()
     await rig.say(DM_ID, "/link")
@@ -1101,7 +1101,7 @@ async def test_an_error_in_a_group_leaves_a_dm_link_poll(rig, monkeypatch):
         return "tok"
 
     plex.poll_pin = poll_pin
-    plex.get_user = AsyncMock(return_value=SimpleNamespace(uuid="u", username="un"))
+    plex.get_user = AsyncMock(return_value=SimpleNamespace(uuid="u", username="un", id=None))
     rig.seerr.login_with_plex = AsyncMock(return_value=(7, "U"))
     rig.app.bot_data["store"].link_with_plex = AsyncMock()
     await rig.say(DM_ID, "/link")

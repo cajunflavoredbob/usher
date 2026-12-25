@@ -440,6 +440,7 @@ async def _finalize_link(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         plex_token=auth_token,
         plex_uuid=plex_user.uuid if plex_user else "",
         plex_username=plex_user.username if plex_user else "",
+        plex_account_id=plex_user.id if plex_user else None,
     )
     if is_new_link:
         await _add_to_autofix_list(ctx, tg_id)

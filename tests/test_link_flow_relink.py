@@ -259,6 +259,7 @@ async def test_a_relink_with_a_good_plex_lookup_replaces_the_plex_username(
         telegram_id=42, seerr_id=7, seerr_display="Seerr Name",
         plex_token="old-tok", plex_uuid="uuid-1", plex_username="friend")
     await _finalize_with(fresh_store, AsyncMock(
-        return_value=SimpleNamespace(uuid="uuid-2", username="renamed")))
+        return_value=SimpleNamespace(uuid="uuid-2", username="renamed",
+                                     id=None)))
     link = await fresh_store.get(42)
     assert (link.plex_username, link.plex_uuid) == ("renamed", "uuid-2")

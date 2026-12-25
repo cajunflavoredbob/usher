@@ -31,7 +31,7 @@ async def test_link_success_names_requests_as_well_as_tickets():
     ctx = make_ctx()
     ctx.bot_data["seerr"].login_with_plex = AsyncMock(return_value=(7, "User1"))
     ctx.bot_data["plex"].get_user = AsyncMock(
-        return_value=SimpleNamespace(uuid="u", username="user1plex"))
+        return_value=SimpleNamespace(uuid="u", username="user1plex", id=None))
     ctx.bot_data["store"].link_with_plex = AsyncMock()
     await link_flow._finalize_link(make_update(callback_data=LINK_HELP), ctx, "tok")
     text = ctx.bot.send_message.call_args.kwargs["text"]

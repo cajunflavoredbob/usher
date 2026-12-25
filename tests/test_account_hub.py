@@ -424,7 +424,7 @@ async def test_hub_link_success_ends_with_back():
     ctx = make_ctx()
     ctx.bot_data["seerr"].login_with_plex = AsyncMock(return_value=(7, "User1"))
     ctx.bot_data["plex"].get_user = AsyncMock(
-        return_value=SimpleNamespace(uuid="u", username="user1plex"))
+        return_value=SimpleNamespace(uuid="u", username="user1plex", id=None))
     ctx.bot_data["store"].link_with_plex = AsyncMock()
     upd = make_update(callback_data=LINK_HELP)
     await link_flow._finalize_link(upd, ctx, "tok", hub="account")

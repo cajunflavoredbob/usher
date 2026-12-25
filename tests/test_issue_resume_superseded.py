@@ -152,7 +152,7 @@ async def h(monkeypatch):
         id=1, code="ABCD", auth_url="https://plex.example/auth"))
     plex.poll_pin = AsyncMock(return_value="new-token")
     plex.get_user = AsyncMock(return_value=SimpleNamespace(
-        uuid="u", username="user1plex"))
+        uuid="u", username="user1plex", id=None))
 
     link_conv = _link_conversation()
     issue_conv = _new_ticket_conversation()

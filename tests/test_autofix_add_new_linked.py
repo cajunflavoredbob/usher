@@ -21,7 +21,7 @@ def _ctx(cfg, *, existing_link=None):
     ctx = make_ctx(link=existing_link)
     ctx.bot_data["settings_store"] = cfg
     ctx.bot_data["plex"] = SimpleNamespace(get_user=AsyncMock(
-        return_value=SimpleNamespace(uuid="u1", username="plexname")))
+        return_value=SimpleNamespace(uuid="u1", username="plexname", id=None)))
     ctx.bot_data["seerr"].login_with_plex = AsyncMock(return_value=(7, "Name"))
     ctx.bot_data["store"].link_with_plex = AsyncMock()
     return ctx

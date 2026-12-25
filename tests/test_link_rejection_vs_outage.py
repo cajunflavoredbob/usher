@@ -190,14 +190,14 @@ async def test_mystats_failure_never_tells_the_admin_to_tell_the_admin():
                    link=make_link(telegram_id=ADMIN_ID, plex_username="adm"))
     ctx.bot_data["tautulli"] = tautulli
     from bot import mystats_cmd
-    orig = mystats_cmd.find_user_by_plex_username
-    mystats_cmd.find_user_by_plex_username = AsyncMock(
+    orig = mystats_cmd.history_user
+    mystats_cmd.history_user = AsyncMock(
         return_value={"user_id": 1})
     try:
         text, failed = await build_mystats(ctx, ADMIN_ID)
         user_text, _ = await build_mystats(ctx, USER_ID)
     finally:
-        mystats_cmd.find_user_by_plex_username = orig
+        mystats_cmd.history_user = orig
     assert failed and "Couldn't fetch your stats" in text
     assert "tell the admin" not in text.lower()
     assert "tell the admin" in user_text.lower()

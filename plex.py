@@ -89,10 +89,11 @@ class PlexShare:
 
 @dataclass
 class PlexUser:
-    """Only the fields Usher stores. id and email were previously fetched
-    too -- a gratuitous PII pull nothing read; dropped in 0.12.0."""
+    """Only the fields Usher stores. `id` is the numeric account id that
+    watch history is matched by."""
     uuid: str
     username: str
+    id: Optional[int] = None
 
 
 @dataclass
@@ -268,6 +269,7 @@ class PlexClient:
         return PlexUser(
             uuid=d.get("uuid", ""),
             username=d.get("username", "") or d.get("title", ""),
+            id=d["id"] if type(d.get("id")) is int else None,
         )
 
     # Watchlist (a Linked user's own, with their own token)

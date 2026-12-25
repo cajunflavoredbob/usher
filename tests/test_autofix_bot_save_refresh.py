@@ -54,7 +54,7 @@ def _ctx(store, listed=()):
     b["seerr"].login_with_plex = AsyncMock(return_value=(7, "Name"))
     b["plex"] = AsyncMock()
     b["plex"].get_user = AsyncMock(
-        return_value=SimpleNamespace(uuid="u1", username="plexname"))
+        return_value=SimpleNamespace(uuid="u1", username="plexname", id=None))
     b["plex"].get_owned_server.return_value = ("machine-1", "server1")
     b["plex"].list_shares.return_value = [
         PlexShare(id=SHARE_ID, email="friend@example.com",

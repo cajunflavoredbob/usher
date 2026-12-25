@@ -22,6 +22,7 @@ from telegram.error import BadRequest
 
 from seerr import Quota, QuotaBucket
 from sonarr import FixScope, SonarrEpisode, SonarrSeries
+from plex import PlexUser
 from store import Link
 
 
@@ -134,7 +135,8 @@ def make_update(*, text: Optional[str] = None, callback_data: Optional[str] = No
 
 def make_link(*, telegram_id: int = 42, plex_token: str = "plex-abc",
                  plex_username: str = "user1plex",
-                 decrypt_failed: bool = False, seerr_id: int = 7) -> Link:
+                 decrypt_failed: bool = False, seerr_id: int = 7,
+                 plex_account_id: Optional[int] = None) -> Link:
     return Link(
         telegram_id=telegram_id,
         seerr_id=seerr_id,
@@ -143,6 +145,7 @@ def make_link(*, telegram_id: int = 42, plex_token: str = "plex-abc",
         plex_uuid="uuid-abc",
         plex_username=plex_username,
         plex_token_decrypt_failed=decrypt_failed,
+        plex_account_id=plex_account_id,
     )
 
 
@@ -223,6 +226,8 @@ def make_ctx(*, admin_id: int = 999, user_data: Optional[dict] = None,
     store = SimpleNamespace(
         get=AsyncMock(return_value=link),
         find_by_seerr_id=AsyncMock(return_value=None),
+        set_plex_account_id=AsyncMock(return_value=True),
+        saved_plex_account_ids=AsyncMock(return_value=set()),
         add_subscription=AsyncMock(return_value=True),
         set_subscription_label=AsyncMock(),
         remove_subscription=AsyncMock(return_value=True),
@@ -302,6 +307,10 @@ def make_ctx(*, admin_id: int = 999, user_data: Optional[dict] = None,
         # keeps handlers from KeyErroring when they reach for the client.
         "plex": AsyncMock(),
     }
+    # plex.tv's answer for a Link's own token: no account id unless a test
+    # sets one.
+    bot_data["plex"].get_user.return_value = PlexUser(
+        uuid="uuid-abc", username="user1plex")
     if bot_data_overrides:
         bot_data.update(bot_data_overrides)
 

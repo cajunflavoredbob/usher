@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import sqlite3
 import zipfile
 
 import pytest
@@ -11,6 +12,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from cryptography.fernet import Fernet
 
 import webui
+from store import TokenCrypto, UserStore
 
 SECRET = b"0123456789abcdef0123456789abcdef"
 _SESSION = webui._make_session_cookie(SECRET, "admin")
@@ -240,3 +242,29 @@ def test_a_typed_passphrase_skips_the_pop_up_and_hides_the_plain_text_note(tmp_p
     # hides it after typing.
     empty = _run_confirm_script(tmp_path, "", "yes")
     assert empty["warningHidden"] is False and empty["warningAfterTyping"] is True
+
+
+async def test_a_backup_from_before_the_plex_account_id_restores(env):
+    client, data_dir, key_path = env
+    old = data_dir.parent / "old.sqlite"
+    with sqlite3.connect(old) as c:
+        c.execute(
+            "CREATE TABLE user_mapping (telegram_id INTEGER PRIMARY KEY, "
+            "seerr_id INTEGER NOT NULL, seerr_display TEXT NOT NULL, "
+            "linked_at TEXT NOT NULL DEFAULT (datetime('now')), "
+            "plex_token_enc TEXT, plex_uuid TEXT, plex_username TEXT)")
+        c.execute("INSERT INTO user_mapping (telegram_id, seerr_id, "
+                  "seerr_display, plex_username) VALUES (42, 7, 'U', 'sam')")
+        c.execute("PRAGMA user_version = 8")
+    c.close()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.write(old, "mappings.sqlite")
+    form = {"csrf_token": CSRF, "passphrase": "", "confirm_restore": "1",
+            "backup": buf.getvalue()}
+    resp = await client.post("/admin/restore", data=form, cookies=_cookies())
+    assert resp.status == 200
+    store = UserStore(data_dir / "mappings.sqlite",
+                      crypto=TokenCrypto(key_path=key_path))
+    link = await store.get(42)
+    assert (link.plex_username, link.plex_account_id) == ("sam", None)

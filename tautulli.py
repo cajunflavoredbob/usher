@@ -208,14 +208,32 @@ def _same(a, b) -> bool:
 async def find_user_by_plex_username(client: TautulliClient,
                                      plex_username: Optional[str]
                                      ) -> Optional[dict]:
-    """The Tautulli user row for a Linked user's Plex username (letter case
-    ignored), or None. Tautulli's `user_id` is the Plex account id."""
+    """The first Tautulli user row with this Plex username (letter case
+    ignored), or None. For a Reporter with no Link; a Linked user's history
+    is matched by match_history_user."""
     if not (plex_username or "").strip():
         return None
     for u in await client.get_users():
         if _same(u.get("username"), plex_username):
             return u
     return None
+
+
+def match_history_user(users: list, *, account_id: Optional[int],
+                       username: Optional[str], taken_ids=()
+                       ) -> Optional[dict]:
+    """The row whose history is a Linked user's. With their Plex account id
+    (Tautulli's `user_id`), only that row. Without it, the one active row
+    with their username, unless its id is in `taken_ids`; else None."""
+    if account_id is not None:
+        return next((u for u in users
+                     if str(u.get("user_id")) == str(account_id)), None)
+    named = [u for u in users if u.get("is_active") not in (0, "0")
+             and _same(u.get("username"), username)]
+    if len(named) != 1:
+        return None
+    taken = {str(i) for i in taken_ids}
+    return None if str(named[0].get("user_id")) in taken else named[0]
 
 
 async def find_user_for_share(client: TautulliClient, email: Optional[str],

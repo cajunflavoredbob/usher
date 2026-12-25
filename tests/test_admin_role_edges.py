@@ -280,7 +280,7 @@ async def test_the_admins_own_link_is_not_added_to_the_auto_fix_list(tmp_path):
     ctx = make_ctx(admin_id=ADMIN)
     ctx.bot_data["settings_store"] = cfg
     ctx.bot_data["plex"] = SimpleNamespace(get_user=AsyncMock(
-        return_value=SimpleNamespace(uuid="u1", username="plexname")))
+        return_value=SimpleNamespace(uuid="u1", username="plexname", id=None)))
     ctx.bot_data["seerr"].login_with_plex = AsyncMock(return_value=(7, "Name"))
     ctx.bot_data["store"].link_with_plex = AsyncMock()
     await _finalize_link(make_update(text="", user_id=ADMIN), ctx, "tok")

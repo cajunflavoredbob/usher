@@ -139,7 +139,7 @@ def test_a_part_missing_from_the_stream_is_read_from_the_history_row():
 async def test_the_tip_looks_up_the_reporters_last_play_of_a_movie():
     tau = _tau()
     ctx = _ctx(tau=tau)
-    text = await transcode_tip(ctx.bot_data, plex_username="User1Plex",
+    text = await transcode_tip(ctx.bot_data, link=make_link(plex_username="User1Plex"),
                                media=MOVIE, season=None, episode=None)
     assert "Original or Maximum" in text
     ctx.bot_data["seerr"].get_media_rating_key.assert_awaited_once_with(
@@ -154,7 +154,7 @@ async def test_an_episode_ticket_uses_that_episodes_play():
             {"row_id": 2, "parent_media_index": 1, "media_index": 5}]
     tau = _tau(rows=rows)
     ctx = _ctx(tau=tau, media=SHOW)
-    await transcode_tip(ctx.bot_data, plex_username="user1plex", media=SHOW,
+    await transcode_tip(ctx.bot_data, link=make_link(plex_username="user1plex"), media=SHOW,
                         season=1, episode=5)
     assert tau.get_history.call_args.kwargs["grandparent_rating_key"] == "100"
     assert tau.get_stream_data.call_args.args[0] == 2
@@ -168,7 +168,7 @@ _SPECIALS_ROWS = [
 async def test_a_specials_episode_ticket_uses_only_a_play_of_season_0():
     tau = _tau(rows=_SPECIALS_ROWS)
     ctx = _ctx(tau=tau, media=SHOW)
-    await transcode_tip(ctx.bot_data, plex_username="user1plex", media=SHOW,
+    await transcode_tip(ctx.bot_data, link=make_link(plex_username="user1plex"), media=SHOW,
                         season=0, episode=3)
     assert tau.get_stream_data.call_args.args[0] == 2
 
@@ -204,7 +204,7 @@ async def test_a_lookup_that_cannot_be_worked_out_shows_no_tip(case):
     else:
         ctx.bot_data["seerr"].get_media_rating_key.side_effect = RuntimeError(
             "down")
-    assert await transcode_tip(ctx.bot_data, plex_username=username,
+    assert await transcode_tip(ctx.bot_data, link=make_link(plex_username=username, plex_token=None),
                                media=MOVIE, season=None, episode=None) == ""
     if case == "no username":
         ctx.bot_data["seerr"].get_media_rating_key.assert_not_awaited()
@@ -220,13 +220,13 @@ async def test_a_slow_lookup_shows_no_tip_after_the_playback_timeout(
     monkeypatch.setattr(playback, "PLAYBACK_TIMEOUT_S", 0.05)
     ctx = _ctx(tau=tau)
     start = time.monotonic()
-    assert await transcode_tip(ctx.bot_data, plex_username="user1plex",
+    assert await transcode_tip(ctx.bot_data, link=make_link(plex_username="user1plex"),
                                media=MOVIE, season=None, episode=None) == ""
     assert time.monotonic() - start < 0.4
     # Without the limit the same play gives a tip.
     monkeypatch.setattr(playback, "PLAYBACK_TIMEOUT_S", 5)
     assert "Original or Maximum" in await transcode_tip(
-        ctx.bot_data, plex_username="user1plex", media=MOVIE, season=None,
+        ctx.bot_data, link=make_link(plex_username="user1plex"), media=MOVIE, season=None,
         episode=None)
 
 
@@ -239,7 +239,7 @@ async def test_a_slow_rating_key_lookup_shows_no_tip_after_the_timeout(
     ctx = _ctx()
     ctx.bot_data["seerr"].get_media_rating_key = slow
     start = time.monotonic()
-    assert await transcode_tip(ctx.bot_data, plex_username="user1plex",
+    assert await transcode_tip(ctx.bot_data, link=make_link(plex_username="user1plex"),
                                media=MOVIE, season=None, episode=None) == ""
     assert time.monotonic() - start < 0.4
 
