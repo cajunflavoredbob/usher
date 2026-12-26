@@ -85,8 +85,8 @@ The container no longer runs Usher as root. It starts as root only long enough t
 
 Usher is not in Community Applications; the repo ships `unraid-template.xml` instead.
 
-1. Docker tab, **Template Repositories**, add `https://github.com/cajunflavoredbob/usher` and save.
-2. **Add Container**, pick **usher** from the template list.
+1. Save [`unraid-template.xml`](https://raw.githubusercontent.com/cajunflavoredbob/usher/main/unraid-template.xml) on your server as `/boot/config/plugins/dockerMan/templates-user/my-usher.xml`. Do this for the first install only: Unraid saves the container's settings in that same file, so saving the template there again overwrites them.
+2. On the Docker tab, click **Add Container**, then pick **usher** in the **Template** list, under **User templates**.
 3. Set **App Data** (e.g. `/mnt/user/appdata/usher`) and the **Web UI / Webhook Port** (default `8765`). Start the container. The advanced view has **PUID** and **PGID**, which default to `99` and `100`. Leave them unless your appdata belongs to another user. On the first start after an upgrade, Usher changes the owner of existing files in App Data to that user.
 4. Do [First-run setup](#first-run-setup).
 

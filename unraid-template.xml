@@ -9,13 +9,18 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/cajunflavoredbob/usher/issues</Support>
   <Project>https://github.com/cajunflavoredbob/usher</Project>
-  <Overview>A Telegram bot that lets your users report media issues to Seerr (the unified Overseerr/Jellyseerr successor), with optional self-service auto-fix that tells Radarr or Sonarr to delete the file and re-search. All configuration happens in a built-in admin web UI -- no environment variables required.</Overview>
+  <Overview>A Telegram bot and web admin panel for a Plex server and Seerr (the unified Overseerr/Jellyseerr successor). Users sign in with Plex, request movies and shows, browse what is trending, get told when a title becomes available, and report problems as Tickets. Optional self-service auto-fix tells Radarr or Sonarr to delete the file and re-search, and the admin can invite people to the Plex server. All configuration happens in a built-in admin web UI -- no environment variables required.</Overview>
   <Category>MediaApp:Other</Category>
   <WebUI>http://[IP]:[PORT:8765]/admin</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/cajunflavoredbob/usher/main/unraid-template.xml</TemplateURL>
   <Icon>https://raw.githubusercontent.com/cajunflavoredbob/usher/main/icon.png</Icon>
-  <Date>2026-11-14</Date>
-  <Changes>### Since v0.13.0&#xD;
+  <Date>2026-12-22</Date>
+  <Changes>### v0.32.0&#xD;
+- Time zone button in the bot's Settings&#xD;
+- Shorter What's new notes for users&#xD;
+- The Digest and Coming soon work when no time zone is set&#xD;
+&#xD;
+### v0.14.0 to v0.31.2&#xD;
 - Request updates and Progress cards, Subscriptions, Auto-fix repeat handling and more: see the project CHANGELOG&#xD;
 &#xD;
 ### v0.13.0&#xD;
@@ -33,7 +38,7 @@
   <Requires/>
   <DonateText/>
   <DonateLink/>
-  <Description>A Telegram bot that lets your users report media issues to [Seerr](https://seerr.dev/), with optional self-service auto-fix.&#xD;
+  <Description>A Telegram bot for a Plex server and [Seerr](https://seerr.dev/): users request movies and shows, browse what is trending, get told when a title becomes available, and report problems as Tickets, with optional self-service auto-fix. The admin can invite people to the Plex server.&#xD;
 &#xD;
 **Setup**&#xD;
 1. Install the container (no environment variables needed)&#xD;
@@ -46,7 +51,7 @@
 &#xD;
 **Web UI features**&#xD;
 - Edit any setting with hot reload (Telegram bot token + admin ID changes restart the container automatically)&#xD;
-- Download an encrypted backup ZIP (settings + mappings DB + encryption key)&#xD;
+- Download a backup (settings + mappings DB + encryption key): with a passphrase it is an encrypted `.usher-backup` file, without one a plain ZIP that holds every key and token in plain text&#xD;
 - Restore from backup (container restarts automatically)&#xD;
 - Change admin password&#xD;
 &#xD;
