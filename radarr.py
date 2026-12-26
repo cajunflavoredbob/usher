@@ -9,7 +9,8 @@ import httpx
 
 from fix_result import (FixResult, file_name_of, file_size_of, ReleaseFingerprint, build_fingerprint,
                         find_grab_for_import, grab_marked_failed,
-                        parse_queue_records, record_delete)
+                        parse_queue_records, record_delete,
+                        search_failed_result)
 from media_languages import FileLanguages, from_file_record
 from http_util import (APIError, DeleteOutcome, delete_file, execute,
                        json_or_raise, keeps_client_open, mark_grab_failed,
@@ -276,10 +277,8 @@ class RadarrClient:
             await self.trigger_search(movie.id)
             steps.append("search")
         except APIError as exc:
-            return FixResult.partial(
-                f"Cleaned up but couldn't trigger search {user_friendly_message(exc)}",
-                steps_done=steps, poll_info=poll_info, before=before,
-            )
+            return search_failed_result(exc, steps, poll_info=poll_info,
+                                        before=before)
 
         deleted = "delete" in steps
         if blocklist:

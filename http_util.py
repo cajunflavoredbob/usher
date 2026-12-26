@@ -272,12 +272,14 @@ DeleteStatus = Literal["deleted", "refused", "still_deleting"]
 
 @dataclass
 class DeleteOutcome:
-    """How a file delete ended: `deleted` (the file is gone), `refused`
-    (the DELETE got an error other than a lost answer or a 408, 502 or 504,
-    and the one check after it did not see the file gone), or
-    `still_deleting` (a lost answer or a 408, 502 or 504, and no check saw
-    the file gone before the wait limit passed). `error` is the delete's own
-    error, None once deleted."""
+    """How a file delete ended. `deleted`: the DELETE succeeded, or a check
+    saw the file gone. `refused`: the DELETE got an error other than a lost
+    answer or a 408, 502 or 504, and the one check after it did not see the
+    file gone. `still_deleting`: no check saw the file gone before the wait
+    limit passed, after a lost answer or a 408, 502 or 504, or with no
+    DELETE sent because an earlier one of the same file may still be
+    running. `error` is the DELETE's own error; None when deleted or when no
+    DELETE was sent."""
     status: DeleteStatus
     error: Optional[APIError] = None
 

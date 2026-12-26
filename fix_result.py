@@ -5,6 +5,8 @@ Status:
   partial : some work happened (e.g. blocklist + delete) but search failed,
             or vice versa. Caller should still surface what worked and
             enqueue the autofix poller if `should_poll` is True.
+            `search_failed` is True when the search call itself failed
+            after a delete or blocklist.
   failed  : first step failed; nothing happened that the user needs to know
             about beyond the message.
 """
@@ -15,7 +17,8 @@ from dataclasses import dataclass, field
 from typing import Literal, Optional
 
 import http_util
-from http_util import DeleteOutcome, user_friendly_message
+from http_util import (AmbiguousWriteError, APIError, DeleteOutcome,
+                       user_friendly_message)
 
 Status = Literal["ok", "partial", "failed"]
 
@@ -29,6 +32,8 @@ class FixResult:
     # What the file looked like before the Fix deleted it (empty when the
     # read failed or there was no file); stored on the pending fix row.
     before: "ReleaseFingerprint" = None  # type: ignore[assignment]
+    # The search call failed after a delete or blocklist ran.
+    search_failed: bool = False
 
     def __post_init__(self) -> None:
         if self.before is None:
@@ -54,9 +59,11 @@ class FixResult:
     @classmethod
     def partial(cls, message: str, steps_done: list[str],
                 poll_info: Optional[dict] = None,
-                before: "Optional[ReleaseFingerprint]" = None) -> "FixResult":
+                before: "Optional[ReleaseFingerprint]" = None,
+                search_failed: bool = False) -> "FixResult":
         return cls(status="partial", message=message, steps_done=list(steps_done),
-                   poll_info=poll_info, before=before)
+                   poll_info=poll_info, before=before,
+                   search_failed=search_failed)
 
     @classmethod
     def failed(cls, message: str, steps_done: Optional[list[str]] = None) -> "FixResult":
@@ -160,6 +167,44 @@ def still_removing_text(wait_s: Optional[float] = None) -> str:
     unit = "minute" if minutes == 1 else "minutes"
     return (f"Usher couldn't see the file gone after {minutes} {unit}, so no "
             "search was started for it.")
+
+
+def reason_text(exc: BaseException) -> str:
+    """user_friendly_message with the stop before its closing bracket
+    dropped, so a sentence can go on after it."""
+    text = user_friendly_message(exc)
+    return text[:-2] + ")" if text.endswith(".)") else text
+
+
+def search_failure(exc: APIError, what: str = "the search") -> str:
+    """The clause for a search call that failed: "`what` didn't start
+    (reason)", or, when its answer was lost, that it may not have started."""
+    if isinstance(exc, AmbiguousWriteError):
+        return (f"no answer came when {what} was asked for, so it may not "
+                "have started")
+    return f"{what} didn't start {reason_text(exc)}"
+
+
+def search_failed_result(exc: APIError, steps: list[str], *,
+                         poll_info: Optional[dict],
+                         before: "ReleaseFingerprint",
+                         extra: str = "") -> FixResult:
+    """The result of a one-file Fix whose search call failed: partial with
+    `search_failed` when the file was deleted or the release blocklisted,
+    saying which and that no search started (`extra` goes after it); failed
+    when neither ran."""
+    if "delete" in steps:
+        done = "The file was deleted"
+    elif "blocklist" in steps:
+        done = "The release was blocklisted"
+    else:
+        clause = search_failure(exc)
+        return FixResult.failed(
+            f"{clause[0].upper()}{clause[1:]}. Nothing was changed.")
+    return FixResult.partial(
+        f"{done}, but {search_failure(exc, 'the search for a new one')}.{extra}",
+        steps_done=steps, poll_info=poll_info, before=before,
+        search_failed=True)
 
 
 def record_delete(outcome: DeleteOutcome, steps: list[str], *,

@@ -140,12 +140,12 @@ async def test_a_whole_scope_fix_skips_episodes_that_have_no_file():
     assert fake.searched == [[4]]
 
 
-async def test_a_scope_with_no_file_in_it_refuses_and_changes_nothing():
+async def test_a_scope_with_no_file_in_it_only_searches_its_episodes():
     fake = FakeSonarr([_ep(5, 2, 2), _ep(7, 2, 3)])
-    result = await fake.client.auto_fix_scope(42, 2)
-    assert result.status == "failed"
-    assert "No episode in season 2 has a file" in result.message
-    assert fake.deleted == [] and fake.searched == [] and fake.blocklisted == []
+    result = await fake.client.mark_failed_scope(42, 2)
+    assert result.status == "ok"
+    assert fake.searched == [[5, 7]]
+    assert fake.deleted == [] and fake.blocklisted == []
 
 
 async def test_a_file_shared_by_two_episodes_is_deleted_once_and_both_are_searched():
@@ -244,7 +244,7 @@ async def test_a_failed_search_after_the_deletes_is_partial_and_is_not_polled():
     fake = FakeSonarr(SEASON_ONE, fail_search=True)
     result = await fake.client.auto_fix_scope(42, 1)
     assert result.status == "partial"
-    assert "couldn't trigger search" in result.message
+    assert "the search for 3 episodes didn't start" in result.message
     assert not result.should_poll
 
 

@@ -99,7 +99,7 @@ async def test_a_fix_that_never_searched_does_not_claim_a_download_started():
     await _submit(ctx, FixResult(status="partial", message="search failed",
                                  steps_done=["delete"]))
     (note,) = _notes(ctx)
-    assert "no fresh download was started" in note
+    assert "could not confirm that a fresh download was started" in note
     assert "search failed" in note
     ctx.bot_data["seerr"].add_issue_comment.assert_awaited_once_with(
         77, note, as_plex_token="plex-abc")

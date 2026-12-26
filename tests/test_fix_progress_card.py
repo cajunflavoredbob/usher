@@ -124,7 +124,8 @@ async def test_enqueue_failure_is_reported_on_progress_card():
     ctx.bot_data["store"].add_pending_autofix = AsyncMock(
         side_effect=RuntimeError("db"))
     upd = await _fix(ctx)
-    assert "couldn't enqueue completion notification" in _card_texts(ctx)[-1]
+    assert ("Couldn't set up the message for when the download finishes."
+            in _card_texts(ctx)[-1])
     assert _flat(upd.callback_query.edits[-1]["reply_markup"]) == TICKET_BUTTONS
     ctx.bot_data["store"].set_autofix_message.assert_not_awaited()
 

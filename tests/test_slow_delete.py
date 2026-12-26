@@ -534,7 +534,9 @@ async def test_the_admin_is_not_told_a_file_not_seen_gone_was_deleted():
         poll_info={"movie_id": 555}))
     (admin,) = _texts_to(ctx, ADMIN)
     assert admin["text"].startswith(
-        "⚠️ Auto-fix asked to delete a file on its own, without blocklisting")
+        "⚠️ Auto-fix ran Mark Failed on its own, without blocklisting, and "
+        "the file was not seen gone")
+    assert "asked to delete" not in admin["text"]
     assert "deleted a file" not in admin["text"]
 
 

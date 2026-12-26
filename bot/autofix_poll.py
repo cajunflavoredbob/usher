@@ -463,8 +463,8 @@ async def _notify_admin_blocklisted(ctx, fix, repeat: Repeat, message: str,
     elif run.file_deleted:
         head = "⚠️ Auto-fix deleted a file on its own, without blocklisting"
     elif run.file_removing:
-        head = ("⚠️ Auto-fix asked to delete a file on its own, without "
-                "blocklisting")
+        head = ("⚠️ Auto-fix ran Mark Failed on its own, without "
+                "blocklisting, and the file was not seen gone")
     else:
         head = "⚠️ Auto-fix ran Mark Failed on its own, without blocklisting"
     lines = [

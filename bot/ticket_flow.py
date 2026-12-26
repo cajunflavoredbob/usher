@@ -1353,8 +1353,8 @@ _FIX_NOTE_RAN = (
     "This can take a while to finish and reappear in Plex.")
 _FIX_NOTE_SKIPPED = "Auto-fix requested by reporter but skipped: "
 _FIX_NOTE_FAILED = "Auto-fix requested by reporter but it failed"
-_FIX_NOTE_NO_SEARCH = ("Auto-fix requested by reporter: it ran, but no fresh "
-                       "download was started")
+_FIX_NOTE_NO_SEARCH = ("Auto-fix requested by reporter: it ran, but Usher could "
+                       "not confirm that a fresh download was started")
 
 
 def _draft_snapshot(ctx) -> dict:
@@ -1765,6 +1765,9 @@ async def _submit_ticket_inner(
                     else:
                         # No search step ran, so there's nothing to poll for.
                         lines.append(f"⚠️ Auto-fix: {result.message}")
+                        if result.search_failed:
+                            lines.append("The search must be started again: "
+                                         "the admin can do it from the Ticket.")
             finally:
                 end_action(ctx, media_key)
 

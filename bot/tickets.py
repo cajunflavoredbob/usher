@@ -1266,17 +1266,27 @@ class _ProgressCard:
         self._chat_id = chat_id
         self.message_id: Optional[int] = None
 
-    async def show(self, text: str) -> None:
+    async def show(self, text: str, reply_markup=None,
+                   user_id: Optional[int] = None) -> None:
+        """Send or edit the card, the text cut to fit one message. A
+        keyboard is recorded with the button gate for `user_id`."""
         bot = self._ctx.bot
+        text = truncate_message(text, html=False)
+        extra = {"reply_markup": reply_markup} if reply_markup else {}
         try:
             if self.message_id is None:
-                sent = await bot.send_message(chat_id=self._chat_id, text=text)
+                sent = await bot.send_message(chat_id=self._chat_id, text=text,
+                                              **extra)
                 self.message_id = sent.message_id
             else:
-                await bot.edit_message_text(chat_id=self._chat_id,
-                                            message_id=self.message_id, text=text)
+                sent = await bot.edit_message_text(
+                    chat_id=self._chat_id, message_id=self.message_id,
+                    text=text, **extra)
         except Exception as exc:
             logger.exception("couldn't show the fix progress card", exc_info=exc)
+            return
+        if reply_markup and user_id is not None:
+            record_btn(self._ctx.application, user_id, sent)
 
     async def delete(self) -> None:
         if self.message_id is None:
@@ -1329,12 +1339,17 @@ async def _confirm_whole_fix(q, ctx: ContextTypes.DEFAULT_TYPE,
         return False
     if confirmed_files is not None and scope.files == confirmed_files:
         return True
+    if scope.search_only:
+        will = f"This will search {scope.count_text}. Nothing is deleted."
+        button = f"✅ Search {scope.count_text}"
+    else:
+        will = f"This will delete and re-search {scope.count_text}."
+        button = f"✅ {action_name} {scope.count_text}"
     text = (f"⚠️ {action_name} for #{ticket_id}\n{fix.label}\n"
-            f"{scope.line}\n\n"
-            f"This will delete and re-search {scope.count_text}.")
+            f"{scope.line}\n\n{will}")
     kb = InlineKeyboardMarkup([[
         InlineKeyboardButton(
-            f"✅ {action_name} {scope.count_text}",
+            button,
             callback_data=(f"{TK_FIX_CONFIRM}:{ticket_id}:"
                            f"{_CONFIRM_LETTER[strategy]}:{scope.files}")),
         InlineKeyboardButton("❌ Cancel", callback_data=f"{back}:{ticket_id}"),
@@ -1482,14 +1497,23 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
                 logger.exception("failed to enqueue pending autofix for #%d", ticket_id)
                 prefix = "🔧" if result.ok else "⚠️"
                 await card.show(
-                    f"{prefix} {action_name} for #{ticket_id} ({result.message}), "
-                    "but couldn't enqueue completion notification.")
+                    f"{prefix} {action_name} for #{ticket_id}.\n{fix.label}\n\n"
+                    f"{result.message}\n\nCouldn't set up the message for "
+                    "when the download finishes.")
                 return
 
         prefix = "🔧" if result.ok else "⚠️"
         tail = "\n\n🔔 I'll DM when the new file finishes downloading." if result.should_poll else ""
+        markup = None
+        if result.search_failed:
+            # Redownload: with the file gone it only searches, where a
+            # one-file Mark Failed would blocklist the same release again.
+            tail = "\n\nThe search must be started again: tap Try again."
+            markup = InlineKeyboardMarkup([[try_again_button(
+                f"{TK_FIX_REDOWNLOAD}:{ticket_id}")]])
         await card.show(
-            f"{prefix} {action_name} for #{ticket_id}.\n{fix.label}\n\n{result.message}{tail}")
+            f"{prefix} {action_name} for #{ticket_id}.\n{fix.label}\n\n{result.message}{tail}",
+            reply_markup=markup, user_id=update.effective_user.id)
         # The poller paints download progress onto the Progress card. It has
         # no keyboard: the Ticket card keeps its buttons, and its "⬅️ Tickets"
         # row when it was opened from the list.

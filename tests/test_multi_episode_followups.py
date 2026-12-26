@@ -81,7 +81,7 @@ async def test_search_failure_names_the_episodes_the_deleted_file_held():
         return httpx.Response(404, json={})
     result = await _client(handler).auto_fix_episode(42, 1, 1)
     assert result.status == "partial"
-    assert "couldn't trigger search" in result.message
+    assert "the search for a new one didn't start" in result.message
     assert "also held S01E02" in result.message
 
 

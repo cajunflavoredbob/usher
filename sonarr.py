@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -10,7 +10,8 @@ import httpx
 
 from fix_result import (FixResult, file_name_of, file_size_of, ReleaseFingerprint, build_fingerprint,
                         find_grab_for_import, grab_marked_failed,
-                        parse_queue_records, record_delete,
+                        parse_queue_records, reason_text, record_delete,
+                        search_failed_result, search_failure,
                         still_removing_text)
 from media_languages import FileLanguages, from_file_record
 from http_util import (APIError, DeleteOutcome, NotFoundAPIError, delete_file,
@@ -59,10 +60,16 @@ class _GrabFailed(Exception):
 class FixScope:
     """The episodes with a file in a whole season (`season` set, 0 for the
     Specials) or a whole show (`season` None), for the Admin's whole-scope
-    Fix."""
+    Fix. When none has a file, `episodes` is empty and `missing` holds the
+    scope's episodes, which the Fix only searches."""
     series: SonarrSeries
     season: Optional[int]
     episodes: list[SonarrEpisode]
+    missing: list[SonarrEpisode] = field(default_factory=list)
+
+    @property
+    def search_only(self) -> bool:
+        return not self.episodes
 
     @property
     def files(self) -> int:
@@ -78,17 +85,22 @@ class FixScope:
 
     @property
     def count_text(self) -> str:
-        """"10 episode files across 1 season", as the confirm step says it."""
+        """"10 episode files across 1 season", as the confirm step says it,
+        or "3 episodes with no file" for a search-only scope."""
+        if self.search_only:
+            return f"{_plural(len(self.missing), 'episode')} with no file"
         return (f"{_plural(self.files, 'episode file')} across "
                 f"{_plural(self.seasons, 'season')}")
 
     @property
     def line(self) -> str:
         """The Fix menu's line for this scope."""
+        count = (self.count_text if self.search_only
+                 else _plural(self.files, 'episode file'))
         if self.season == 0:
-            return f"Specials: {_plural(self.files, 'episode file')}"
+            return f"Specials: {count}"
         if self.season is not None:
-            return f"Season {self.season}: {_plural(self.files, 'episode file')}"
+            return f"Season {self.season}: {count}"
         return f"Whole show: {self.count_text}"
 
 
@@ -99,10 +111,23 @@ def _scope_name(season: Optional[int], whole: str = "whole show") -> str:
     return f"season {season}" if season is not None else whole
 
 
+# How many episode codes and distinct reasons a whole-scope result names.
+_MAX_CODES = 30
+_MAX_REASONS = 3
+
+
 def _scope_failure(failed: list[SonarrEpisode], reasons: list[str]) -> str:
-    codes = ", ".join(episode_code(e) for e in failed)
-    why = f" ({'; '.join(dict.fromkeys(reasons))})" if reasons else ""
-    return f"Couldn't handle {codes}{why}."
+    """"Couldn't handle S01E02, S01E03: reason; reason." naming at most
+    _MAX_CODES episodes and _MAX_REASONS reasons, with a count of the rest."""
+    codes = [episode_code(e) for e in failed]
+    shown = ", ".join(codes[:_MAX_CODES])
+    if len(codes) > _MAX_CODES:
+        shown += f" and {len(codes) - _MAX_CODES} more"
+    distinct = list(dict.fromkeys(reasons))
+    why = "; ".join(distinct[:_MAX_REASONS])
+    if len(distinct) > _MAX_REASONS:
+        why += f"; and {len(distinct) - _MAX_REASONS} other errors"
+    return f"Couldn't handle {shown}: {why}." if why else f"Couldn't handle {shown}."
 
 
 def _parse_date_added(value) -> Optional[datetime]:
@@ -396,10 +421,8 @@ class SonarrClient:
             gone = (f" The deleted file also held "
                     f"{', '.join(episode_code(e) for e in siblings)}."
                     if siblings and "delete" in steps else "")
-            return FixResult.partial(
-                f"Cleaned up but couldn't trigger search {user_friendly_message(exc)}{gone}",
-                steps_done=steps, poll_info=poll_info, before=before,
-            )
+            return search_failed_result(exc, steps, poll_info=poll_info,
+                                        before=before, extra=gone)
 
         also = (f" It also held {', '.join(episode_code(e) for e in siblings)},"
                 " searched again too." if siblings else "")
@@ -514,10 +537,11 @@ class SonarrClient:
     ) -> tuple[Optional[FixScope], Optional[FixResult]]:
         """The episodes that have a file in one season (season >= 1), in the
         Specials (season 0) or in every season from 1 up (season None).
-        Episodes with no file are left out, as are Specials of a whole show.
-        Returns (scope, None), or (None, a failed FixResult saying why): the
-        show or its episodes can't be read, or no episode in scope has a
-        file."""
+        Episodes with no file are left out, as are Specials of a whole show,
+        unless no episode in scope has a file: then the scope is search-only,
+        with every episode in scope in `missing`. Returns (scope, None), or
+        (None, a failed FixResult saying why): the show or its episodes
+        can't be read, or the scope holds no episode."""
         try:
             series = await self.get_series_by_tvdb(tvdb_id)
         except APIError as exc:
@@ -533,20 +557,25 @@ class SonarrClient:
         except APIError as exc:
             return None, FixResult.failed(
                 f"Couldn't look up the episodes {user_friendly_message(exc)}")
-        episodes = sorted(
+        in_scope = sorted(
             (e for e in found
-             if e.has_file and e.episode_file_id and e.season is not None
+             if e.season is not None
              and (e.season == season if season is not None
                   else e.season >= 1)),
             key=lambda e: (e.season, e.episode or 0))
-        if not episodes:
+        episodes = [e for e in in_scope if e.has_file and e.episode_file_id]
+        if episodes:
+            return FixScope(series=series, season=season,
+                            episodes=episodes), None
+        missing = [e for e in in_scope if not e.has_file]
+        if not missing:
             where = ("the Specials" if season == 0
                      else _scope_name(season, "the show"))
             return None, FixResult.failed(
-                f"No episode in {where} has a file, so there is "
-                "nothing to delete.")
-        return FixScope(series=series, season=season,
-                        episodes=episodes), None
+                f"The download system lists no episode in {where}, so there "
+                "is nothing to fix.")
+        return FixScope(series=series, season=season, episodes=[],
+                        missing=missing), None
 
     async def describe_scope(self, tvdb_id: int, season: Optional[int]) -> str:
         """Read-only: the line the Fix menu shows for a whole season or show
@@ -587,9 +616,13 @@ class SonarrClient:
         share is deleted once); then one search over every episode whose file
         went. A file that fails to blocklist or delete is left alone and the
         run carries on: the result is partial and says which episodes
-        failed. Failed only when nothing ran. The before-fingerprint is left
-        empty, so a whole-scope Fix is never judged a Repeat of one file."""
+        failed. Failed only when nothing ran. A search-only scope gets one
+        search over its `missing` episodes, with no blocklist or delete. The
+        before-fingerprint is left empty, so a whole-scope Fix is never
+        judged a Repeat of one file."""
         series = scope.series
+        if scope.search_only:
+            return await self._search_scope(scope)
         by_file: dict[int, list[SonarrEpisode]] = {}
         for e in scope.episodes:
             by_file.setdefault(e.episode_file_id, []).append(e)
@@ -599,6 +632,7 @@ class SonarrClient:
         reasons: list[str] = []
         grabs: dict = {}        # grab key -> True when blocklisted, False when it failed
         blocklisted = 0
+        unidentified = 0       # files deleted with no release found to blocklist
         still_removing = 0
         for group in by_file.values():
             anchor = group[0]
@@ -621,14 +655,14 @@ class SonarrClient:
                     if grab is not None:
                         grabs[grab.get("downloadId") or grab["id"]] = False
                     failed.extend(group)
-                    reasons.append(f"couldn't blocklist {user_friendly_message(exc)}")
+                    reasons.append(f"couldn't blocklist {reason_text(exc)}")
                     continue
             outcome = await self.delete_episode_file(anchor.episode_file_id,
                                                      anchor.id)
             if outcome.status == "refused":
                 failed.extend(group)
                 reasons.append(f"couldn't delete a file "
-                               f"{user_friendly_message(outcome.error)}")
+                               f"{reason_text(outcome.error)}")
                 continue
             if outcome.status == "still_deleting":
                 still_removing += 1
@@ -636,6 +670,8 @@ class SonarrClient:
                 reasons.append(still_removing_text().rstrip("."))
                 continue
             touched.extend(group)
+            if blocklist and grab is None:
+                unidentified += 1
         if blocklisted:
             steps.append("blocklist")
         if touched:
@@ -649,24 +685,32 @@ class SonarrClient:
         poll_info = ({"series_id": series.id, "episode_id": ids[0],
                       "episode_ids": ids} if ids else None)
         if not touched:
-            head = ("Blocklisted a release but couldn't delete any file. "
-                    if blocklisted else "")
+            head = (f"Blocklisted {_plural(blocklisted, 'release')} but "
+                    "couldn't delete any file. " if blocklisted else "")
             return FixResult.partial(head + _scope_failure(failed, reasons),
                                      steps_done=steps)
+        did = f"deleted {_plural(len({e.episode_file_id for e in touched}), 'episode file')}"
+        if blocklist:
+            note = (f" (no release found for "
+                    f"{_plural(unidentified, 'episode file')})"
+                    if unidentified else "")
+            if blocklisted:
+                did = f"blocklisted {_plural(blocklisted, 'release')}{note}, {did}"
+            elif False in grabs.values():
+                did = f"nothing was blocklisted{note}, {did}"
+            else:
+                did = ("couldn't identify a release, so nothing was "
+                       f"blocklisted; {did}")
         try:
             await self.trigger_episode_search(ids)
             steps.append("search")
         except APIError as exc:
-            return FixResult.partial(
-                f"Cleaned up {len(ids)} episodes but couldn't trigger search "
-                f"{user_friendly_message(exc)}", steps_done=steps,
-                poll_info=poll_info)
-        did = f"deleted {_plural(len({e.episode_file_id for e in touched}), 'episode file')}"
-        if blocklist:
-            did = (f"blocklisted {_plural(blocklisted, 'release')}, " + did
-                   if blocklisted else
-                   "couldn't identify a release, so nothing was blocklisted; "
-                   + did)
+            what = f"the search for {_plural(len(ids), 'episode')}"
+            message = f"'{series.title}' {scope.where}: {did}, but {search_failure(exc, what)}."
+            if failed:
+                message += f" {_scope_failure(failed, reasons)}"
+            return FixResult.partial(message, steps_done=steps,
+                                     poll_info=poll_info, search_failed=True)
         message = (f"'{series.title}' {scope.where}: {did}, and triggered "
                    f"re-search for {_plural(len(ids), 'episode')}.")
         if failed:
@@ -674,6 +718,25 @@ class SonarrClient:
                 f"{message} {_scope_failure(failed, reasons)}",
                 steps_done=steps, poll_info=poll_info)
         return FixResult.success(message, steps_done=steps, poll_info=poll_info)
+
+    async def _search_scope(self, scope: FixScope) -> FixResult:
+        """The search-only run of a scope where no episode has a file: one
+        search over its `missing` episodes."""
+        ids = [e.id for e in scope.missing]
+        where = f"'{scope.series.title}' {scope.where}"
+        try:
+            await self.trigger_episode_search(ids)
+        except APIError as exc:
+            clause = search_failure(exc)
+            return FixResult.failed(
+                f"{where}: no episode has a file, and {clause}. Nothing was "
+                "deleted.")
+        return FixResult.success(
+            f"{where}: no episode had a file, so nothing was deleted; "
+            f"triggered a search for {_plural(len(ids), 'episode')}.",
+            steps_done=["search"],
+            poll_info={"series_id": scope.series.id, "episode_id": ids[0],
+                       "episode_ids": ids})
 
     async def refresh_monitored_downloads(self) -> None:
         """Ask the arr to sync with its download clients NOW. The arrs only

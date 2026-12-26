@@ -115,12 +115,13 @@ async def test_a_specials_scope_reads_only_season_zero_files():
     assert await fake.client.describe_scope(42, 0) == "Specials: 2 episode files"
 
 
-async def test_a_specials_scope_with_no_file_says_the_specials_have_none():
+async def test_a_specials_scope_with_no_file_only_searches_the_specials():
     fake = FakeSonarr([_ep(1, 1, 1, 11), _ep(9, 0, 3)])
     result = await fake.client.auto_fix_scope(42, 0)
-    assert result.status == "failed"
-    assert "No episode in the Specials has a file" in result.message
-    _untouched(fake)
+    assert result.status == "ok"
+    assert "Specials: no episode had a file" in result.message
+    assert fake.searched == [[9]]
+    assert fake.deleted == [] and fake.blocklisted == []
 
 
 # --- the Admin's Fix on a Specials Ticket ------------------------------------------
