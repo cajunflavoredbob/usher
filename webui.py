@@ -391,15 +391,33 @@ def _form_secret(form, name: str, stored: str, *,
     """A secret posted from the Settings page: the typed value; else, on a
     clearable (optional) key with "Remove the saved key" ticked, empty; else
     the stored one."""
-    typed = (form.get(name) or "").strip()
+    typed = _typed_secret(form, name)
     if typed:
         return typed
-    if clearable and form.get(f"clear_{name}") is not None:
+    if _removes_secret(form, name, clearable=clearable):
         return ""
     return stored
 
 
-# Secret fields of the settings pages, in page order, with their labels.
+def _typed_secret(form, name: str) -> str:
+    return (form.get(name) or "").strip()
+
+
+def _removes_secret(form, name: str, *, clearable: bool) -> bool:
+    """Whether the Save removes this key: a clearable key, its "Remove the
+    saved key" box ticked and nothing typed (a typed key wins)."""
+    return (clearable and form.get(f"clear_{name}") is not None
+            and not _typed_secret(form, name))
+
+
+# Secret fields whose page renders a "Remove the saved key" box.
+_CLEARABLE_SECRETS = frozenset({
+    "plex_server_token", "tautulli_api_key", "sabnzbd_api_key",
+    "radarr_api_key", "sonarr_api_key", "bazarr_api_key",
+})
+
+
+# Secret fields of the settings pages, with their labels.
 _SECRET_LABELS = {
     "telegram_bot_token": "Bot Token",
     "seerr_api_key": "Seerr API Key",
@@ -418,15 +436,21 @@ def _and_list(items: list[str]) -> str:
         f"{', '.join(items[:-1])} and {items[-1]}")
 
 
-def _unsaved_secrets_note(form) -> str:
-    """For a refused Save: which typed secrets and ticked Remove boxes were
-    dropped (the page never echoes them back). Empty when none were."""
-    typed = [label for name, label in _SECRET_LABELS.items()
-             if (form.get(name) or "").strip()]
-    ticked = [label for name, label in _SECRET_LABELS.items()
-              if form.get(f"clear_{name}") is not None
-              and not (form.get(name) or "").strip()]
+def _unsaved_secrets_note(form, refused: tuple[str, ...] = ()) -> str:
+    """The text a refused Save adds: the labels of the secret fields in
+    refused that hold typed text, then of the others that do, then of the
+    keys whose rendered Remove box was ticked with nothing typed. Empty when
+    there are none."""
+    named = [(name, label) for name, label in _SECRET_LABELS.items()
+             if name not in refused]
+    rejected = [label for name, label in _SECRET_LABELS.items()
+                if name in refused and _typed_secret(form, name)]
+    typed = [label for name, label in named if _typed_secret(form, name)]
+    ticked = [label for name, label in named if _removes_secret(
+        form, name, clearable=name in _CLEARABLE_SECRETS)]
     parts = []
+    if rejected:
+        parts.append(f"Refused, not saved: {_and_list(rejected)}.")
     if typed:
         parts.append(f"Not saved, type again: {_and_list(typed)}.")
     if ticked:
@@ -1503,14 +1527,14 @@ def _form_seerr(c: _Ctx) -> str:
   <input type="text" name="seerr_public_url" value="{_esc(v.text("seerr_public_url"))}" placeholder="https://seerr.example.com">
 
   <h2>Webhook</h2>
-  {'<div class="banner-warn">The Seerr webhook is not set up yet. Generate a secret below, Copy it and Save, then paste the URL and the secret into Seerr.</div>' if s.webhook_pending else ""}
+  {'<div class="banner-warn">The Seerr webhook is not set up yet. Copy the URL below into Seerr first, then Generate a secret, Copy it, paste it into Seerr and Save here.</div>' if s.webhook_pending else ""}
   <p>Seerr sends events to:</p>
   <div class="url-box">{_esc(c.webhook_url)}</div>
   <div class="note">In Seerr: Settings → Notifications → Webhook. Set this URL and enable every issue and request event.</div>
 
   <label>Webhook Secret</label>
   {_secret_field("webhook_secret", s.webhook_secret, field_id="webhook_secret")}
-  <div class="note">Paste the same value into Seerr's <code>Authorization Header</code> field. The saved secret is never shown again, so Generate a new one, Copy it, Save, then paste it into Seerr. Test webhook uses the saved secret.</div>
+  <div class="note">Paste the same value into Seerr's <code>Authorization Header</code> field. The saved secret is never shown again, so Generate a new one, Copy it, paste it into Seerr, then Save here. If the page refuses the Save with an error line, paste the secret back in, fix what the error names and Save again. Test webhook uses the saved secret.</div>
   <div class="btn-row">
     <button type="button" class="secondary" id="wh-show">Show</button>
     <button type="button" class="secondary" id="wh-generate">Generate</button>
@@ -2791,15 +2815,18 @@ async def _topic_error_async(request: web.Request, topic: str, error: str,
 
 
 def _topic_error(request: web.Request, topic: str, error: str, form=None,
-                 status: int = 400, marker_target: str = "") -> web.Response:
-    return _topic_response(request, topic, error=_refused_error(error, form),
+                 status: int = 400, marker_target: str = "",
+                 refused: tuple[str, ...] = ()) -> web.Response:
+    """refused names the secret fields the error itself refused."""
+    return _topic_response(request, topic,
+                           error=_refused_error(error, form, refused),
                            form=form, status=status,
                            marker_target=marker_target)
 
 
-def _refused_error(error: str, form) -> str:
-    """A refused Save's error line, plus which typed secrets were dropped."""
-    note = _unsaved_secrets_note(form) if form is not None else ""
+def _refused_error(error: str, form, refused: tuple[str, ...] = ()) -> str:
+    """A refused Save's error line, plus _unsaved_secrets_note's text."""
+    note = _unsaved_secrets_note(form, refused) if form is not None else ""
     return f"{error} {note}" if note else error
 
 
@@ -2843,8 +2870,27 @@ async def _test_saved(store: SettingsStore, key: str):
     return ok, detail
 
 
-NOT_SET_UP_SAVED = ("Not set up: it needs both an address and a key, "
-                    "so nothing was Tested.")
+# A connection's name and the label of its address field on its page.
+_CONN_URL_LABELS = {
+    "seerr": ("Seerr", "Seerr URL"),
+    "plex": ("Plex", "Plex server address"),
+    "radarr": ("Radarr", "Radarr URL"),
+    "sonarr": ("Sonarr", "Sonarr URL"),
+    "bazarr": ("Bazarr", "Bazarr URL"),
+    "tautulli": ("Tautulli", "Tautulli URL"),
+    "sabnzbd": ("SABnzbd", "SABnzbd URL"),
+}
+
+
+def _not_set_up_saved(key: str) -> str:
+    """The text a Save adds when connection key is left Not set up."""
+    if key == "telegram":
+        return ("Not set up: the Telegram connection needs a Bot Token, "
+                "so nothing was Tested.")
+    name, url_label = _CONN_URL_LABELS[key]
+    key_label = _SECRET_LABELS[_CONN_FIELDS[key][1]]
+    return (f"Not set up: the {name} connection needs both a {url_label} "
+            f"and a {key_label}, so nothing was Tested.")
 
 
 async def _save_and_render(
@@ -2868,7 +2914,7 @@ async def _save_and_render(
     if test_key:
         outcome = await _test_saved(store, test_key)
         if outcome is None:
-            success_msg = f"{success_msg} {NOT_SET_UP_SAVED}"
+            success_msg = f"{success_msg} {_not_set_up_saved(test_key)}"
         else:
             ok, detail = outcome
             if ok:
@@ -2938,7 +2984,8 @@ async def telegram_post(request: web.Request) -> web.Response:
     admin_tg_raw = (form.get("admin_telegram_id") or "").strip()
     token_err = validate_bot_token(token) if token else None
     if token_err:
-        return _topic_error(request, "telegram", token_err, form)
+        return _topic_error(request, "telegram", token_err, form,
+                            refused=("telegram_bot_token",))
     if not token:
         return _topic_error(request, "telegram", "Bot token is required.", form)
     try:

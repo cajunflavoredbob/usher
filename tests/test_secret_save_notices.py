@@ -1,6 +1,8 @@
-"""A refused Save says which typed secrets were not saved, a Save that leaves
-a connection Not set up says so, a typed key beats a ticked Remove box, and
-the Seerr page gives its webhook steps in an order that works."""
+"""A refused Save names the typed secrets and ticked Remove boxes it did not
+save, a Save that leaves a connection Not set up says so, a typed key beats a
+ticked Remove box, and the Seerr page's banner, its secret note and README's
+step 1 put the URL first and the Save after the secret is pasted into
+Seerr."""
 from __future__ import annotations
 
 import re
@@ -115,8 +117,40 @@ async def test_save_that_removes_the_key_says_not_set_up(client):
     assert r.status == 200
     assert client.store.settings.radarr_api_key == ""
     assert _flash(await r.text()) == (
-        "Saved. Not set up: it needs both an address and a key, "
-        "so nothing was Tested.")
+        "Saved. Not set up: the Radarr connection needs both a Radarr URL "
+        "and a Radarr API Key, so nothing was Tested.")
+
+
+async def test_plex_save_without_a_token_names_the_plex_token(client):
+    r = await _post(client, "/admin/plex", {
+        "plex_server_url": "http://192.0.2.10:32400",
+        "plex_server_token": ""})
+    assert r.status == 200
+    assert _flash(await r.text()) == (
+        "Saved. Not set up: the Plex connection needs both a Plex server "
+        "address and a Plex token, so nothing was Tested.")
+
+
+async def test_refused_save_names_no_remove_box_the_page_lacks(client):
+    r = await _post(client, "/admin/seerr", {
+        "seerr_url": "http://192.0.2.10:5056",
+        "seerr_public_url": "seerr.example.com",
+        "seerr_api_key": "", "clear_seerr_api_key": "on"})
+    html = await r.text()
+    assert r.status == 400
+    assert _flash(html).startswith("Seerr Public URL: ")
+    assert "tick again" not in _flash(html)
+
+
+async def test_refused_bot_token_is_called_refused_not_type_again(client):
+    r = await _post(client, "/admin/telegram", {
+        "telegram_bot_token": "BAD token", "admin_telegram_id": "4242"})
+    html = await r.text()
+    assert r.status == 400
+    assert _flash(html) == (
+        "That bot token contains spaces or unusual characters. "
+        "Refused, not saved: Bot Token.")
+    assert "BAD token" not in html
 
 
 async def test_typed_key_wins_over_a_ticked_remove_box(client):
@@ -128,37 +162,75 @@ async def test_typed_key_wins_over_a_ticked_remove_box(client):
     assert _flash(await r.text()) == "Saved. Test passed."
 
 
-def _in_order(text: str, words: list[str]) -> bool:
-    at = 0
-    for word in words:
-        at = text.find(word, at)
-        if at < 0:
-            return False
-        at += len(word)
-    return True
+def _url_then_paste_then_save(text: str, url: str, generate: str,
+                              copy: str, paste: str, save: str) -> bool:
+    """The URL before Generate, then Copy, then paste, and the first Save
+    after Generate only after the paste."""
+    g = text.find(generate)
+    if g < 0 or not 0 <= text.find(url) < g:
+        return False
+    c = text.find(copy, g + len(generate))
+    p = text.find(paste, c) if c >= 0 else -1
+    s = text.find(save, g)
+    return c >= 0 and p >= 0 and s > p
 
 
-async def test_seerr_page_webhook_steps_copy_before_save_then_paste(client):
+async def _seerr_page(client) -> str:
     client.store.settings.webhook_pending = True
     r = await client.get("/admin/seerr",
                          cookies={webui.SESSION_COOKIE: _SESSION,
                                   "usher_csrf": CSRF})
-    page = _text(await r.text())
-    steps = ["Generate", "Copy", "Save", "paste"]
-    start = page.index("The Seerr webhook is not set up yet.")
-    banner = page[start:page.index("Seerr sends events to", start)]
-    assert _in_order(banner, steps), banner
-    note = page[page.index("The saved secret is never shown again"):]
-    note = note[:note.index("Test webhook")]
-    assert _in_order(note, steps), note
+    return _text(await r.text())
+
+
+def _readme_step1() -> str:
     readme = README.read_text(encoding="utf-8")
     step1 = readme[readme.index("1. In `/admin`, open the **Seerr** page"):]
-    step1 = step1[:step1.index("\n")]
-    assert _in_order(step1, ["**Generate**", "**Copy**", "**Save**"])
-    assert "paste the secret" in readme[readme.index(step1):]
+    return step1[:step1.index("\n")]
 
 
-async def test_generated_secret_saved_is_the_one_usher_holds(client):
+async def test_seerr_page_webhook_steps_paste_into_seerr_before_save(client):
+    page = await _seerr_page(client)
+    start = page.index("The Seerr webhook is not set up yet.")
+    banner = page[start:page.index("Seerr sends events to", start)]
+    assert _url_then_paste_then_save(
+        banner, "URL", "Generate", "Copy", "paste", "Save"), banner
+    note = page[page.index("The saved secret is never shown again"):]
+    note = note[:note.index("Test webhook")]
+    assert _url_then_paste_then_save(
+        "URL " + note, "URL", "Generate", "Copy", "paste", "Save"), note
+    step1 = _readme_step1()
+    assert _url_then_paste_then_save(
+        step1, "copy the webhook URL", "**Generate**", "**Copy**",
+        "paste it into Seerr", "**Save**"), step1
+
+
+async def test_seerr_page_and_readme_say_what_to_do_after_a_refused_save(
+        client):
+    line = ("If the page refuses the Save with an error line, paste the "
+            "secret back in, fix what the error names and Save again.")
+    assert line in await _seerr_page(client)
+    assert line in _readme_step1()
+
+
+async def test_arr_test_button_tests_the_typed_key_over_a_ticked_box(
+        client, monkeypatch):
+    pinged = []
+
+    async def recording_ping(key, url, secret):
+        pinged.append((key, url, secret))
+        return True, "ok"
+
+    monkeypatch.setattr(webui, "_ping_connection", recording_ping)
+    r = await _post(client, "/admin/test/radarr", {
+        "radarr_url": "http://192.0.2.10:7878",
+        "radarr_api_key": "TYPED-radarr-key", "clear_radarr_api_key": "on"})
+    assert (await r.json())["ok"] is True
+    assert pinged == [("radarr", "http://192.0.2.10:7878",
+                       "TYPED-radarr-key")]
+
+
+async def test_posted_webhook_secret_is_saved_and_not_echoed(client):
     r = await _post(client, "/admin/seerr", {
         "seerr_url": "http://192.0.2.10:5056",
         "webhook_secret": "GENERATED-and-copied"})
