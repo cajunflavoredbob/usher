@@ -8,8 +8,10 @@ plex.tv with the fresh token (kept in memory only, for ACCESS_ASK_TOKEN_TTL_S)
 and stores one Access ask, then DMs the Admin with Approve and Ignore.
 
 Approve is an entry point of the invite conversation (bot.invite_flow); it
-calls `approve_access_ask` once the Invite is sent. Ignore is handled here and
-tells the person nothing."""
+calls `approve_access_ask` once the Invite is sent. With a pending Invite
+already there, the button reads "Tell them to accept" and the same entry point
+closes the ask through `approve_access_ask` without inviting. Ignore is handled
+here and tells the person nothing."""
 from __future__ import annotations
 
 import html
@@ -166,11 +168,13 @@ def ask_text(ask: AccessAsk, *, username: Optional[str] = None,
     return "\n".join(lines)
 
 
-async def _share_line(ctx: ContextTypes.DEFAULT_TYPE,
-                      email: str) -> Optional[str]:
-    """Whether the Plex email already has a Share. Best effort: None when
-    the Admin has no usable Plex link, owns no server or plex.tv fails."""
-    if not email:
+async def share_state(ctx: ContextTypes.DEFAULT_TYPE, email: str,
+                      username: str) -> Optional[str]:
+    """The Share of a Plex email or username: "accepted", "pending" or "none".
+    None when it can't be told: neither given, the Admin has no usable Plex
+    link, owns no server or plex.tv fails."""
+    want_email, want_name = (email or "").lower(), (username or "").lower()
+    if not (want_email or want_name):
         return None
     try:
         store: UserStore = ctx.bot_data["store"]
@@ -180,21 +184,31 @@ async def _share_line(ctx: ContextTypes.DEFAULT_TYPE,
         plex = ctx.bot_data["plex"]
         machine_id, _name = await plex.get_owned_server(link.plex_token)
         shares = await plex.list_shares(link.plex_token, machine_id)
+        found = [s.accepted for s in shares
+                 if (want_email and s.email.lower() == want_email)
+                 or (want_name and s.username.lower() == want_name)]
     except Exception as exc:
-        logger.info("access ask: share lookup skipped: %s", exc)
+        logger.info("share lookup skipped: %s", exc)
         return None
-    for share in shares:
-        if share.email and share.email.lower() == email.lower():
-            state = "accepted" if share.accepted else "an Invite, not accepted yet"
-            return (f"ℹ️ This email already has a Share ({state}): they "
-                    "may need help linking, not access.")
-    return "No Share for this email yet."
+    if not found:
+        return "none"
+    return "accepted" if any(found) else "pending"
 
 
-def _admin_kb(ask_id: int) -> InlineKeyboardMarkup:
+_SHARE_LINES = {
+    "accepted": ("ℹ️ This email already has a Share (accepted): they may need "
+                 "help linking, not access."),
+    "pending": ("ℹ️ This email already has a Share (an Invite, not accepted "
+                "yet): they need to accept it, not get a new one."),
+    "none": "No Share for this email yet.",
+}
+
+
+def _admin_kb(ask_id: int, pending: bool = False) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[
-        InlineKeyboardButton("✅ Approve",
-                             callback_data=f"{ACCESS_APPROVE}:{ask_id}"),
+        InlineKeyboardButton(
+            "✉️ Tell them to accept" if pending else "✅ Approve",
+            callback_data=f"{ACCESS_APPROVE}:{ask_id}"),
         InlineKeyboardButton("🚫 Ignore",
                              callback_data=f"{ACCESS_IGNORE}:{ask_id}"),
     ]])
@@ -257,12 +271,13 @@ async def _send(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         return
     ask = await store.get_access_ask(ask_id)
     try:
-        share_line = await _share_line(ctx, account.email)
+        state = await share_state(ctx, account.email, account.username)
         sent = await ctx.bot.send_message(
             chat_id=admin_id,
             text=ask_text(ask, username=getattr(user, "username", None),
-                          share_line=share_line),
-            parse_mode="HTML", reply_markup=_admin_kb(ask_id))
+                          share_line=_SHARE_LINES.get(state)),
+            parse_mode="HTML",
+            reply_markup=_admin_kb(ask_id, state == "pending"))
         # No record_btn: these buttons are exempt from the Admin's 3-slot
         # history, and recording them would push a real menu out of it.
         await store.set_access_ask_message(
@@ -300,34 +315,44 @@ async def access_ask_ignore(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
                        parse_mode="HTML")
 
 
-async def approve_access_ask(ctx: ContextTypes.DEFAULT_TYPE,
-                             ask_id: int) -> None:
-    """The Invite for an ask was sent: mark it approved, DM the person to
-    accept it in Plex and link again, and update the Admin DM. Never raises:
-    the Invite already went out."""
+_INVITED_DM = ("✅ The Admin approved your ask and sent you an Invite to the "
+               "Plex server. Accept it in Plex (check your email), then /link "
+               "again.")
+
+
+async def approve_access_ask(ctx: ContextTypes.DEFAULT_TYPE, ask_id: int, *,
+                             dm: str = _INVITED_DM,
+                             outcome: str = "✅ Approved: Invite sent.",
+                             unreached: Optional[str] = None
+                             ) -> Optional[bool]:
+    """Close an open ask as approved, DM the person `dm` and put `outcome` on
+    the Admin DM (`unreached`, when given, if the person couldn't be messaged).
+    Returns whether they were messaged, or None when this call closed nothing.
+    Never raises: an Invite may already have gone out."""
     store: UserStore = ctx.bot_data["store"]
     try:
         ask = await store.get_access_ask(ask_id)
         if ask is None or not await store.decide_access_ask(ask_id, "approved"):
-            return
+            return None
     except Exception:
         logger.exception("couldn't mark access ask %s approved", ask_id)
-        return
+        return None
+    told = True
     try:
-        await ctx.bot.send_message(
-            chat_id=ask.telegram_id,
-            text=("✅ The Admin approved your ask and sent you an Invite to "
-                  "the Plex server. Accept it in Plex (check your email), "
-                  "then /link again."))
+        await ctx.bot.send_message(chat_id=ask.telegram_id, text=dm)
     except TelegramError as exc:
+        told = False
         logger.info("couldn't tell %s their access ask was approved: %s",
                     ask.telegram_id, exc)
     if ask.admin_message_id:
+        if not told and unreached is not None:
+            outcome = unreached
         try:
             await ctx.bot.edit_message_text(
                 chat_id=ctx.bot_data["admin_id"],
                 message_id=ask.admin_message_id,
-                text=ask_text(ask, outcome="✅ Approved: Invite sent."),
+                text=ask_text(ask, outcome=outcome),
                 parse_mode="HTML")
         except TelegramError as exc:
             logger.info("couldn't update the access ask DM: %s", exc)
+    return told

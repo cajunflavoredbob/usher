@@ -30,7 +30,8 @@ from plex import PlexClient
 from seerr import SeerrClient, plex_sign_in_rejected
 from store import UserStore
 
-from bot.access_asks import forget_sign_in, offer_markup, remember_sign_in
+from bot.access_asks import (forget_sign_in, offer_markup, remember_sign_in,
+                             share_state)
 from bot.auto_retry import is_admin_chat
 from bot.callback_prefixes import (
     ACCOUNT_LINK,
@@ -360,6 +361,18 @@ def _is_admin(ctx: ContextTypes.DEFAULT_TYPE, tg_id: int) -> bool:
     return is_admin_chat(ctx.bot_data.get("admin_id"), tg_id)
 
 
+async def _invite_pending(ctx: ContextTypes.DEFAULT_TYPE,
+                          auth_token: str) -> bool:
+    """Whether the refused Plex account has an Invite it has not accepted.
+    False when that can't be read."""
+    try:
+        account = await ctx.bot_data["plex"].get_account(auth_token)
+    except Exception as exc:
+        logger.info("refused sign-in: Plex account not read: %s", exc)
+        return False
+    return await share_state(ctx, account.email, account.username) == "pending"
+
+
 def _try_again_markup(hub: Optional[str], retry: str) -> InlineKeyboardMarkup:
     """Try again (plus the Hub's back button when started from a Hub)."""
     if hub is not None:
@@ -398,6 +411,13 @@ async def _finalize_link(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             text = ("✓ Plex authorized you, but the request system didn't "
                     "accept the sign-in. Check its connection in Usher, or "
                     "sign in with the Plex account that owns this server.")
+            markup = _try_again_markup(hub, retry)
+        elif await _invite_pending(ctx, auth_token):
+            forget_sign_in(ctx)
+            text = ("✓ Plex authorized you, but you haven't accepted your "
+                    "Invite to this server yet.\n\n"
+                    "Accept it in Plex first (check your email), then tap "
+                    "Try again.")
             markup = _try_again_markup(hub, retry)
         else:
             # Keep the fresh sign-in in memory so "Ask for access" can read
