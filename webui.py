@@ -410,7 +410,8 @@ def _removes_secret(form, name: str, *, clearable: bool) -> bool:
             and not _typed_secret(form, name))
 
 
-# Secret fields whose page renders a "Remove the saved key" box.
+# Secret fields whose page calls _secret_field with clearable=True (a "Remove
+# the saved key" box shows when a key is stored).
 _CLEARABLE_SECRETS = frozenset({
     "plex_server_token", "tautulli_api_key", "sabnzbd_api_key",
     "radarr_api_key", "sonarr_api_key", "bazarr_api_key",
@@ -439,8 +440,8 @@ def _and_list(items: list[str]) -> str:
 def _unsaved_secrets_note(form, refused: tuple[str, ...] = ()) -> str:
     """The text a refused Save adds: the labels of the secret fields in
     refused that hold typed text, then of the others that do, then of the
-    keys whose rendered Remove box was ticked with nothing typed. Empty when
-    there are none."""
+    other fields in _CLEARABLE_SECRETS whose clear_ box was posted with
+    nothing typed. Empty when there are none."""
     named = [(name, label) for name, label in _SECRET_LABELS.items()
              if name not in refused]
     rejected = [label for name, label in _SECRET_LABELS.items()
@@ -1534,7 +1535,7 @@ def _form_seerr(c: _Ctx) -> str:
 
   <label>Webhook Secret</label>
   {_secret_field("webhook_secret", s.webhook_secret, field_id="webhook_secret")}
-  <div class="note">Paste the same value into Seerr's <code>Authorization Header</code> field. The saved secret is never shown again, so Generate a new one, Copy it, paste it into Seerr, then Save here. If the page refuses the Save with an error line, paste the secret back in, fix what the error names and Save again. Test webhook uses the saved secret.</div>
+  <div class="note">Paste the same value into Seerr's <code>Authorization Header</code> field. The saved secret is never shown again, so Generate a new one, Copy it, paste it into Seerr, then Save here. If the page refuses the Save with an error line, paste the secret back in (or Generate a new one and paste that into Seerr too), fix what the error names and Save again. Test webhook uses the saved secret.</div>
   <div class="btn-row">
     <button type="button" class="secondary" id="wh-show">Show</button>
     <button type="button" class="secondary" id="wh-generate">Generate</button>

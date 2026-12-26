@@ -1,8 +1,8 @@
 """A refused Save names the typed secrets and ticked Remove boxes it did not
 save, a Save that leaves a connection Not set up says so, a typed key beats a
-ticked Remove box, and the Seerr page's banner, its secret note and README's
-step 1 put the URL first and the Save after the secret is pasted into
-Seerr."""
+ticked Remove box, and the Seerr page's banner and README's step 1 put the URL
+before Generate, and the banner, the page's secret note and README's step 1
+put the first Save after Generate after the paste."""
 from __future__ import annotations
 
 import re
@@ -162,12 +162,12 @@ async def test_typed_key_wins_over_a_ticked_remove_box(client):
     assert _flash(await r.text()) == "Saved. Test passed."
 
 
-def _url_then_paste_then_save(text: str, url: str, generate: str,
+def _url_then_paste_then_save(text: str, url: str | None, generate: str,
                               copy: str, paste: str, save: str) -> bool:
-    """The URL before Generate, then Copy, then paste, and the first Save
-    after Generate only after the paste."""
+    """The URL before Generate (not checked when url is None), then Copy, then
+    paste, and the first Save after Generate only after the paste."""
     g = text.find(generate)
-    if g < 0 or not 0 <= text.find(url) < g:
+    if g < 0 or (url is not None and not 0 <= text.find(url) < g):
         return False
     c = text.find(copy, g + len(generate))
     p = text.find(paste, c) if c >= 0 else -1
@@ -198,7 +198,7 @@ async def test_seerr_page_webhook_steps_paste_into_seerr_before_save(client):
     note = page[page.index("The saved secret is never shown again"):]
     note = note[:note.index("Test webhook")]
     assert _url_then_paste_then_save(
-        "URL " + note, "URL", "Generate", "Copy", "paste", "Save"), note
+        note, None, "Generate", "Copy", "paste", "Save"), note
     step1 = _readme_step1()
     assert _url_then_paste_then_save(
         step1, "copy the webhook URL", "**Generate**", "**Copy**",
@@ -208,7 +208,8 @@ async def test_seerr_page_webhook_steps_paste_into_seerr_before_save(client):
 async def test_seerr_page_and_readme_say_what_to_do_after_a_refused_save(
         client):
     line = ("If the page refuses the Save with an error line, paste the "
-            "secret back in, fix what the error names and Save again.")
+            "secret back in (or Generate a new one and paste that into Seerr "
+            "too), fix what the error names and Save again.")
     assert line in await _seerr_page(client)
     assert line in _readme_step1()
 

@@ -175,7 +175,7 @@ If an Auto-fix, Redownload or Mark Failed from anyone already ran on the same mo
 
 Usher receives events from Seerr so Ticket comments and resolutions, and Request updates, reach the user in Telegram.
 
-1. In `/admin`, open the **Seerr** page, copy the webhook URL and set it as the URL in Seerr → Settings → Notifications → **Webhook**. A secret is mandatory and Usher rejects unauthenticated webhook POSTs. The panel never shows a saved secret again, so then click **Generate**, **Copy** the new secret, paste it into Seerr's **Authorization Header** field, and click **Save** on Usher's Seerr page. A refused Save saves nothing on the page and comes back with the secret box blank. If the page refuses the Save with an error line, paste the secret back in, fix what the error names and Save again.
+1. In `/admin`, open the **Seerr** page, copy the webhook URL and set it as the URL in Seerr → Settings → Notifications → **Webhook**. A secret is mandatory and Usher rejects unauthenticated webhook POSTs. The panel never shows a saved secret again, so then click **Generate**, **Copy** the new secret, paste it into Seerr's **Authorization Header** field, and click **Save** on Usher's Seerr page. A refused Save saves nothing on the page and comes back with the secret box blank. If the page refuses the Save with an error line, paste the secret back in (or Generate a new one and paste that into Seerr too), fix what the error names and Save again.
 2. On Seerr's webhook page, enable the **Issue Reported**, **Issue Comment**, and **Issue Resolved** events, plus the Request events: Request Pending Approval, Request Approved, Request Automatically Approved, Request Available, Request Declined and Request Processing Failed (Usher handles all of them; leaving one off drops that notification type, and /status lists the missing ones).
 3. Use the Seerr page's **Test webhook** button to confirm Usher's receiver accepts the saved secret, then use Seerr's own **Test** button on its webhook page to confirm Seerr can reach Usher with it.
 
@@ -327,7 +327,7 @@ segment, and Usher logs a startup warning saying so. Recommended setups:
 | Can't reach `/admin` | Check the container is up and port `8765` is mapped/reachable; the first visit to `/admin` prints a setup token in the logs and writes it to `/data/setup_token` |
 | Bot doesn't respond in groups | `@BotFather` → `/setprivacy` → select bot → **Disable** |
 | `/link` fails after Plex approval | Seerr refused the account (401/403): invite them in Seerr first. A timeout or 5xx is an outage: Try again |
-| Webhook events not arriving | A secret mismatch, or Seerr can't reach the Usher port. Seerr's webhook **Test** button tells which. For a mismatch, generate a new secret on the Seerr page, copy it, Save, and paste it into Seerr's Authorization header |
+| Webhook events not arriving | A secret mismatch, or Seerr can't reach the Usher port. Seerr's webhook **Test** button tells which. For a mismatch, copy the webhook URL from the Seerr page into Seerr first, then Generate a new secret on that page, Copy it, paste it into Seerr's Authorization header and Save |
 | Auto-fix not offered | Telegram ID not on the Auto-fix list, Issue type is "Other", or today's limit is hit |
 | Auto-fix says "not in Radarr/Sonarr" | The media isn't managed by *arr: add it there first |
 | `/status` shows ❌ for a service | Check the URL is reachable from inside the container (use an IP, not `localhost`) |

@@ -548,8 +548,9 @@ class SettingsStore:
             s.webhook_secret = secrets.token_urlsafe(32)
             logger.warning(
                 "Auto-generated webhook_secret. Before Seerr can deliver events, "
-                "generate a new one on the Seerr page (/admin/seerr), copy it, Save, and "
-                "paste it into your Seerr webhook 'Authorization' header."
+                "copy the webhook URL from the Seerr page (/admin/seerr) into Seerr "
+                "first, then Generate a new secret on that page, Copy it, paste it "
+                "into your Seerr webhook 'Authorization' header and Save."
             )
             self._write(s)
 
