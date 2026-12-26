@@ -1076,7 +1076,8 @@ async def _render_results_screen(
     sent = await reply_method("\n".join(lines), reply_markup=InlineKeyboardMarkup(rows))
     record_btn(ctx.application, user_id, sent)
     if getattr(sent, "message_id", None) is not None:
-        # The gate admits this list's taps while its version is live.
+        # The gate admits this list's number and page taps while it is
+        # younger than BTN_TTL_SECONDS (_live_search_list_tap).
         ctx.user_data[RQ_LIST_KEY] = (sent.chat_id, sent.message_id, version)
     return RQ_PICK_MEDIA
 

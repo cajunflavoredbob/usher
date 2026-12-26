@@ -1026,10 +1026,11 @@ async def _group_tap_allowed(ctx, message, user_id: int, data) -> bool:
 
 def _live_search_list_tap(ctx, q, data: str, now: datetime) -> bool:
     """A number or page arrow carrying the version of the open /request
-    search's own list message (RQ_LIST_KEY, one of RQ_KEYS, so ending the
-    flow drops it and the next search's list replaces it), on that message,
-    while it is younger than BTN_TTL_SECONDS: admitted however many menus
-    (one season picker per title opened from it) were recorded since. The
+    search's own list message (RQ_LIST_KEY, one of RQ_KEYS, so whatever
+    clears the /request draft drops it, and the next search's list replaces
+    it), on that message, while it is younger than BTN_TTL_SECONDS: admitted
+    however many menus (one season picker per show opened from it) were
+    recorded since. The
     handlers still check the version against the user's current one."""
     parts = data.split(":")
     if parts[0] not in (RQ_MEDIA, RQ_PAGE) or len(parts) < 2:
@@ -1064,7 +1065,8 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     concurrent webhook that appends a fresh entry mid-await can't shift the
     decision out from under us. A callback is admitted iff its source message
     matches one of the recent BTN_HISTORY_MAX entries AND is younger than
-    BTN_TTL_SECONDS. A user with no history at all (new, after a restart, or
+    BTN_TTL_SECONDS, except a number or page tap on the live search list,
+    which skips the history match (_live_search_list_tap). A user with no history at all (new, after a restart, or
     pruned once every entry expired) is admitted only when the tapped message
     itself was sent or edited within BTN_TTL_SECONDS.
     """
