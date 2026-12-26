@@ -10,9 +10,10 @@ when its earliest row ever falls in the period and every episode file Sonarr
 holds for it was added no more than IMPORT_GRACE before the show's earliest
 import on record (or before that row, when the import is more than
 FIRST_RECORD_LAG older than it) and before the period ends, so new episodes
-or a new season of a show already on the server are never listed (a show Sonarr cannot be
-asked about is left out). A row's period is set by when the poller recorded
-it, never by its import time, so no row lands in a period already sent. Each
+or a new season of a show already on the server are never listed (a show
+Sonarr cannot be asked about is left out). A row's period is set by when the
+poller recorded it, never by its import time, so no row lands in a period
+already sent. Each
 user's message leaves out the titles they Subscribe to (a title already pinged
 on arrival too) or Requested themselves, ranks the rest by TMDb popularity
 (highest first, ties by title), lists up to the user's titles per message and
@@ -208,9 +209,9 @@ def label(prefix: str, title: str) -> str:
 async def _show_is_new(sonarr, tvdb_id: int, anchor: datetime,
                        end: datetime) -> bool:
     """True when every episode file Sonarr holds for the show was added from
-    IMPORT_GRACE before `anchor` up to `end`. False when there is no such file, a file's date is missing,
-    Sonarr is not linked, the show has no TVDb id on record, Sonarr does not
-    know it, or any lookup fails."""
+    IMPORT_GRACE before `anchor` up to `end`. False when there is no such
+    file, a file's date is missing, Sonarr is not linked, the show has no TVDb
+    id on record, Sonarr does not know it, or any lookup fails."""
     if sonarr is None or not tvdb_id:
         return False
     try:

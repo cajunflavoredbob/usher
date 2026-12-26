@@ -131,7 +131,8 @@ class TicketFollowup:
 class FirstEpisodeTimes(NamedTuple):
     """A show's earliest episode times, UTC 'YYYY-MM-DD HH:MM:SS'."""
     recorded: str  # earliest added_at: when the poller recorded a row
-    imported: str  # earliest import time (a row without one counts its added_at)
+    # Earliest import time; a row without one counts its added_at.
+    imported: str
 
 
 @dataclass

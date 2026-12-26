@@ -334,8 +334,9 @@ async def _import_history(arr, find_id, now: float,
     new. A delete in the same second as the first import is not exempt: a
     Library-Imported title upgraded by an atomic move writes both in one
     second. A first import alone (however late Plex lists it) does not
-    count. A delete with no reason counts. `first_import` is the item's earliest import when `earlier` is
-    False and history holds one, else None. `earlier` is False when there is
+    count. A delete with no reason counts. `first_import` is the item's
+    earliest import when `earlier` is False and history holds one, else
+    None. `earlier` is False when there is
     no such client, or it does not know the item. A lookup error propagates
     so the caller reads the item again; once `fail_open` is set (the retry
     window has passed) the error is logged and the item counts as new, so it
