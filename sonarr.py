@@ -234,8 +234,9 @@ class SonarrClient:
 
     async def delete_episode_file(self, episode_file_id: int,
                                   episode_id: int) -> DeleteOutcome:
-        """Delete an episode's file, sent once and waited out (see
-        http_util.delete_file)."""
+        """Delete an episode's file and wait it out (see
+        http_util.delete_file). The DELETE is resent only after a connect
+        failure or a 429."""
         return await delete_file(
             self._client, f"/episodefile/{episode_file_id}", service=_SERVICE,
             has_file=lambda: self.episode_has_file(episode_id))

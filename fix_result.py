@@ -152,13 +152,13 @@ def find_grab_for_import(records: list[dict]) -> Optional[dict]:
 
 
 def still_removing_text(wait_s: Optional[float] = None) -> str:
-    """The result text for a delete still running when the wait passed
-    (`wait_s`, by default http_util.DELETE_WAIT_S)."""
+    """The result text for a delete whose file no check saw gone before the
+    wait passed (`wait_s`, by default http_util.DELETE_WAIT_S)."""
     if wait_s is None:
         wait_s = http_util.DELETE_WAIT_S
     minutes = max(1, round(wait_s / 60))
     unit = "minute" if minutes == 1 else "minutes"
-    return (f"the file was still being removed after {minutes} {unit}, so no "
+    return (f"Usher couldn't see the file gone after {minutes} {unit}, so no "
             "search was started.")
 
 
@@ -166,7 +166,7 @@ def record_delete(outcome: DeleteOutcome, steps: list[str], *,
                   blocklisted: bool, poll_info: Optional[dict],
                   before: "ReleaseFingerprint") -> Optional[FixResult]:
     """Add a one-file delete's step to `steps` ("delete" when the file went,
-    "deleting" when it was still being removed at the wait limit). Returns
+    "deleting" when no check saw it gone before the wait limit). Returns
     the result that ends the Fix when the file did not go: failed when the
     delete was refused and nothing was blocklisted, else partial. None when
     the file went."""
@@ -182,8 +182,7 @@ def record_delete(outcome: DeleteOutcome, steps: list[str], *,
         steps.append("deleting")
         text = still_removing_text()
         return FixResult.partial(
-            f"Blocklisted release but {text}" if blocklisted
-            else text[0].upper() + text[1:],
+            f"Blocklisted release but {text}" if blocklisted else text,
             steps_done=steps, poll_info=poll_info, before=before)
     steps.append("delete")
     return None

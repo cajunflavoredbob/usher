@@ -84,8 +84,9 @@ class RadarrClient:
 
     async def delete_movie_file(self, movie_file_id: int,
                                 movie_id: int) -> DeleteOutcome:
-        """Delete the movie's file, sent once and waited out (see
-        http_util.delete_file)."""
+        """Delete the movie's file and wait it out (see
+        http_util.delete_file). The DELETE is resent only after a connect
+        failure or a 429."""
         return await delete_file(
             self._client, f"/moviefile/{movie_file_id}", service=_SERVICE,
             has_file=lambda: self.movie_has_file(movie_id))

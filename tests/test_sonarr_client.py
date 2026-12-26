@@ -312,7 +312,7 @@ async def test_auto_fix_episode_stays_partial_when_file_still_there(monkeypatch)
     await client.close()
 
     assert result.status == "partial"
-    assert "still being removed" in result.message
+    assert "couldn't see the file gone" in result.message
     assert sum(1 for r in requests if r.method == "DELETE") == 1
     assert not any(r.url.path == "/api/v3/command" for r in requests)
 

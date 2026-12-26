@@ -4,10 +4,11 @@ and a user-friendly message helper for surfacing API errors to humans.
 Single exception hierarchy across all the API clients so the bot can
 handle them uniformly. Retry policy is idempotency-aware: idempotent requests
 (GET/HEAD/PUT/DELETE) retry on any transient failure (429/5xx + connection/
-timeout); non-idempotent requests (POST/PATCH) retry ONLY when the request
-provably never reached the server (pre-send connect errors) or was rejected
-before processing (429), so a flaky network can't produce duplicate side
-effects like a double-posted ticket or comment. Parses Seerr/Arr error body
+timeout), except a file delete (delete_file), which is resent only after a
+connect failure or a 429; non-idempotent requests (POST/PATCH) retry ONLY
+when the request provably never reached the server (pre-send connect
+errors) or was rejected before processing (429), so a flaky network can't
+produce duplicate side effects like a double-posted ticket or comment. Parses Seerr/Arr error body
 so user-facing messages carry the real reason instead of "Client error
 '422 ...'".
 """
@@ -245,9 +246,9 @@ async def execute(
 
 # A file delete in Radarr or Sonarr answers only after the file is in the
 # Recycle Bin, a full copy when the bin is on another mount. The DELETE is
-# sent once; after a timeout the file is checked every DELETE_POLL_S until it
-# is gone or DELETE_WAIT_S has passed on the clock (5 minutes: a 30 GB copy
-# at 100 MB/s).
+# resent only after a connect failure or a 429; after a timeout the file is
+# checked every DELETE_POLL_S until it is gone or DELETE_WAIT_S has passed on
+# the clock (5 minutes: a 30 GB copy at 100 MB/s).
 DELETE_WAIT_S = 300.0
 DELETE_POLL_S = 5.0
 # How long a Mark Failed whose answer was lost is looked for in history.
@@ -263,10 +264,11 @@ DeleteStatus = Literal["deleted", "refused", "still_deleting"]
 @dataclass
 class DeleteOutcome:
     """How a file delete ended: `deleted` (the file is gone), `refused`
-    (the app turned it down or was never reached, and the file is still
-    there), or `still_deleting` (no answer, and the file was still there when
-    the wait limit passed). `error` is the delete's own error, None once
-    deleted."""
+    (the DELETE got an error other than a lost answer or a 408, 502 or 504,
+    and the one check after it did not see the file gone), or
+    `still_deleting` (a lost answer or a 408, 502 or 504, and no check saw
+    the file gone before the wait limit passed). `error` is the delete's own
+    error, None once deleted."""
     status: DeleteStatus
     error: Optional[APIError] = None
 
@@ -275,8 +277,8 @@ async def poll_until(check: Callable[[], Awaitable[bool]], *, wait_s: float,
                      poll_s: float, service: str, what: str) -> bool:
     """Run `check` every `poll_s`, at least once, until it returns True or
     `wait_s` has passed on the monotonic clock. A check still running at the
-    limit is cut off there (it gets at least `poll_s`); a check that fails
-    or is cut off counts as False."""
+    limit is cut off there (it gets at least `poll_s`); a check that raises
+    APIError or is cut off counts as False."""
     deadline = _now() + wait_s
     while True:
         await asyncio.sleep(max(0.0, min(poll_s, deadline - _now())))
@@ -303,11 +305,13 @@ async def delete_file(
     wait_s: Optional[float] = None,
     poll_s: Optional[float] = None,
 ) -> DeleteOutcome:
-    """Send one file DELETE, never resent once it may have reached the app.
+    """Send a file DELETE. The DELETE is resent only after a connect
+    failure or a 429.
     A refusal is followed by one `has_file` check; a lost or proxy-timed-out
     answer by a `has_file` check every `poll_s` (DELETE_POLL_S) until the
     file is gone or `wait_s` (DELETE_WAIT_S) has passed (see poll_until).
-    A failed check is read as the file still being there."""
+    A check that raises APIError or is cut off is read as the file still
+    being there."""
     wait_s = DELETE_WAIT_S if wait_s is None else wait_s
     poll_s = DELETE_POLL_S if poll_s is None else poll_s
     try:
@@ -329,7 +333,8 @@ async def delete_file(
     if await poll_until(gone, wait_s=wait_s, poll_s=poll_s, service=service,
                         what="the file after a delete"):
         return DeleteOutcome("deleted")
-    logger.warning("%s: file still there %.0fs after a delete with no answer",
+    logger.warning("%s: file still there %.0fs after a delete whose answer was "
+                   "lost or a 408, 502 or 504",
                    service, wait_s)
     return DeleteOutcome("still_deleting", error)
 

@@ -1,6 +1,7 @@
 """A Fix whose file delete answers slowly (the app copies the file to its
-Recycle Bin first) sends the DELETE once and checks the app for the file
-until it is gone or the wait limit passes; a lost answer to the blocklist
+Recycle Bin first) sends the DELETE, resent only after a connect failure or
+a 429, and checks the app for the file until it is gone or the wait limit
+passes; a lost answer to the blocklist
 step is checked against the app's history; a refused delete with nothing
 else done is a failed Fix; the result says "deleted" only when a file went.
 
@@ -263,7 +264,7 @@ async def test_a_delete_still_running_at_the_limit_starts_no_search_and_is_not_c
     assert app.deletes() == 1
     assert not app.searched()
     assert clock.now >= http_util.DELETE_WAIT_S
-    assert "still being removed" in result.message
+    assert "couldn't see the file gone" in result.message
     assert result.message.endswith("so no search was started.")
     assert "deleted" not in result.message.lower()
 
@@ -291,10 +292,10 @@ async def test_an_episode_delete_still_running_at_the_limit_starts_no_search(
     assert "deleting" in result.steps_done
     assert app.deletes() == 1
     assert not app.searched()
-    assert "still being removed" in result.message
+    assert "couldn't see the file gone" in result.message
 
 
-async def test_a_season_file_still_being_deleted_is_not_searched(clock):
+async def test_a_season_file_not_seen_gone_is_not_searched(clock):
     import json
     app = _FakeApp(clock, delete_takes=None)
     client = _sonarr(app, files=(33, 34))
@@ -306,7 +307,7 @@ async def test_a_season_file_still_being_deleted_is_not_searched(clock):
                  if r.url.path == "/api/v3/command"]
     assert search["episodeIds"] == [71]
     assert "deleting" in result.steps_done
-    assert "still being removed" in result.message
+    assert "couldn't see the file gone" in result.message
 
 
 # --- a lost answer to the blocklist step is checked ---
@@ -364,10 +365,10 @@ async def test_season_blocklist_whose_answer_was_lost_but_landed_carries_on(
     assert app.deletes() == 1
 
 
-# --- a refused delete changes nothing and is a failed Fix ---
+# --- a refused delete: failed with nothing blocklisted, partial after a blocklist ---
 
 
-async def test_a_refused_movie_delete_is_a_failed_fix_that_changed_nothing(
+async def test_a_refused_delete_in_a_movie_auto_fix_is_a_failed_fix_that_changed_nothing(
         clock):
     app = _FakeApp(clock, delete_status=400)
     client = _radarr(app)
@@ -379,7 +380,7 @@ async def test_a_refused_movie_delete_is_a_failed_fix_that_changed_nothing(
     assert not app.searched()
 
 
-async def test_a_refused_episode_delete_is_a_failed_fix_that_changed_nothing(
+async def test_a_refused_delete_in_an_episode_auto_fix_is_a_failed_fix_that_changed_nothing(
         clock):
     app = _FakeApp(clock, delete_status=400)
     client = _sonarr(app)
@@ -399,7 +400,7 @@ async def test_a_refused_delete_after_a_blocklist_stays_partial(clock):
     assert result.steps_done == ["blocklist"]
 
 
-async def test_a_reporter_auto_fix_whose_delete_was_refused_gives_the_use_back(
+async def test_a_reporter_video_auto_fix_whose_delete_was_refused_gives_the_use_back(
         clock):
     from tests.test_audio_autofix import MOVIE as TICKET_MOVIE, VIDEO, _ctx, _submit
     app = _FakeApp(clock, delete_status=400)
@@ -466,10 +467,10 @@ async def test_episode_mark_failed_with_no_file_does_not_say_deleted(clock):
     assert "no file" in result.message.lower()
 
 
-# --- Blocklist on repeat: a file still being removed is not "downloaded" ---
+# --- Blocklist on repeat: a file no check saw gone is not "downloaded" ---
 
 
-_STILL_REMOVING = ("the file was still being removed after 5 minutes, so no "
+_STILL_REMOVING = ("Usher couldn't see the file gone after 5 minutes, so no "
                    "search was started.")
 
 
@@ -500,7 +501,7 @@ def _texts_to(ctx, chat_id):
             if c.kwargs["chat_id"] == chat_id]
 
 
-async def test_a_reporter_whose_repeat_file_is_still_being_removed_is_told_so():
+async def test_a_reporter_whose_repeat_file_was_not_seen_gone_is_told_it_was_asked_to_be_removed():
     from tests.test_autofix_blocklist_on_repeat import ADMIN, _tick
     autofix_poll._inflight.clear()
     ctx = await _tick(mark_failed=FixResult.partial(
@@ -508,25 +509,25 @@ async def test_a_reporter_whose_repeat_file_is_still_being_removed_is_told_so():
         poll_info={"movie_id": 555}))
     reporter = _texts_to(ctx, 100)[-1]
     assert ("the copy of <b>Test Movie</b> that came back was the same one, "
-            "so it is being removed.") in reporter["text"]
+            "so I asked for it to be removed.") in reporter["text"]
     assert "so it was removed" not in reporter["text"]
     assert "downloaded" not in reporter["text"]
     buttons = [b.callback_data for row in reporter["reply_markup"].inline_keyboard
                for b in row]
     assert buttons == ["askadm:7"]
     (admin,) = _texts_to(ctx, ADMIN)
-    assert "still being removed" in admin["text"]
+    assert "see the file gone after 5 minutes" in admin["text"]
 
 
-async def test_the_admin_is_not_told_a_file_still_being_removed_was_deleted():
+async def test_the_admin_is_not_told_a_file_not_seen_gone_was_deleted():
     from tests.test_autofix_blocklist_on_repeat import ADMIN, _tick
     autofix_poll._inflight.clear()
     ctx = await _tick(mark_failed=FixResult.partial(
-        _STILL_REMOVING[0].upper() + _STILL_REMOVING[1:], ["deleting"],
+        _STILL_REMOVING, ["deleting"],
         poll_info={"movie_id": 555}))
     (admin,) = _texts_to(ctx, ADMIN)
     assert admin["text"].startswith(
-        "⚠️ Auto-fix started removing a file on its own, without blocklisting")
+        "⚠️ Auto-fix asked to delete a file on its own, without blocklisting")
     assert "deleted a file" not in admin["text"]
 
 
@@ -560,7 +561,7 @@ async def test_a_settings_save_during_a_delete_wait_keeps_the_client_open_until_
 # --- the wait limit is time, not a count of checks ---
 
 
-async def test_a_wait_whose_checks_are_slow_still_ends_at_the_stated_limit(clock):
+async def test_a_wait_whose_checks_are_slow_ends_within_one_check_of_the_limit(clock):
     app = _FakeApp(clock, delete_takes=None, check_takes=44.0)
     client = _radarr(app)
     result = await client.auto_fix(tmdb_id=42)
@@ -571,7 +572,7 @@ async def test_a_wait_whose_checks_are_slow_still_ends_at_the_stated_limit(clock
     assert clock.now <= READ_TIMEOUT_S + http_util.DELETE_WAIT_S + 44.0
 
 
-async def test_a_check_that_never_answers_is_cut_off_at_the_limit():
+async def test_a_check_that_never_answers_is_cut_off():
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ReadTimeout("slow")
 
@@ -611,10 +612,10 @@ async def test_a_lost_episode_blocklist_answer_that_shows_up_later_carries_on(cl
     assert result.steps_done == ["blocklist", "delete", "search"]
 
 
-# --- a whole season whose deletes were all refused changed nothing ---
+# --- a whole-season Auto-fix whose delete was refused changed nothing ---
 
 
-async def test_a_whole_season_whose_deletes_were_all_refused_says_nothing_was_changed(
+async def test_a_whole_season_auto_fix_whose_delete_was_refused_says_nothing_was_changed(
         clock):
     app = _FakeApp(clock, delete_status=400)
     client = _sonarr(app)

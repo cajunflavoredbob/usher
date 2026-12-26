@@ -38,7 +38,7 @@ from webhook import attach_webhook, start_http_server
 from webui import attach_webui, set_token_rejected
 from _version import __version__ as USHER_VERSION
 
-from bot.autofix_poll import poll_pending_autofixes
+from bot.autofix_poll import finish_followups, poll_pending_autofixes
 from bot.subtitle_fix import (CHOICE_NONE, CHOICE_SYNC, CHOICE_WRONG,
                               SUBTITLE_POLL_INTERVAL_S, poll_subtitle_searches)
 from bot.htmlcap import cap_html
@@ -568,6 +568,7 @@ def _build_app(settings_store: SettingsStore, session_secret: bytes, user_store:
         .token(token)
         .concurrent_updates(True)
         .post_init(_post_init)
+        .post_stop(_post_stop)
         .post_shutdown(_post_shutdown)
         .build()
     )
@@ -1213,6 +1214,12 @@ async def _post_init(app: Application) -> None:
             await app.bot.send_message(chat_id=admin_id, text=warn)
         except Exception as exc:
             logger.warning("Couldn't DM admin %d about %d decrypt failure(s): %s", admin_id, n_failed, exc)
+
+
+async def _post_stop(app: Application) -> None:
+    """Let a running Fix follow-up finish (bot.autofix_poll.finish_followups)
+    while the bot can still send and before the clients close."""
+    await finish_followups()
 
 
 async def _post_shutdown(app: Application) -> None:
