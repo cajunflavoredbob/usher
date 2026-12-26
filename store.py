@@ -22,7 +22,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterator, Optional, TypeVar
+from typing import Callable, Iterator, NamedTuple, Optional, TypeVar
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -126,6 +126,12 @@ class TicketFollowup:
     admin_delay_at: Optional[str]
     admin_close_at: Optional[str]
     auto_closed_at: Optional[str]
+
+
+class FirstEpisodeTimes(NamedTuple):
+    """A show's earliest episode times, UTC 'YYYY-MM-DD HH:MM:SS'."""
+    recorded: str  # earliest added_at: when the poller recorded a row
+    imported: str  # earliest import time (a row without one counts its added_at)
 
 
 @dataclass
@@ -2103,18 +2109,18 @@ class UserStore:
         return await self._run(_do)
 
     async def first_episode_times(self, tmdb_id: int
-                                  ) -> Optional[tuple[str, str]]:
-        """(earliest added_at, earliest import time) of the episode rows ever
-        recorded for the show, both UTC 'YYYY-MM-DD HH:MM:SS', or None when it
-        has none. A row with no imported_at counts its added_at."""
-        def _do() -> Optional[tuple[str, str]]:
+                                  ) -> Optional[FirstEpisodeTimes]:
+        """The earliest added_at and earliest import time of the episode rows
+        ever recorded for the show, or None when it has none. A row with no
+        imported_at counts its added_at."""
+        def _do() -> Optional[FirstEpisodeTimes]:
             with self._conn() as c:
                 row = c.execute(
                     "SELECT MIN(added_at), "
                     "MIN(COALESCE(imported_at, added_at)) FROM new_content "
                     "WHERE media_type = 'episode' AND tmdb_id = ?",
                     (tmdb_id,)).fetchone()
-            return (row[0], row[1]) if row and row[0] else None
+            return FirstEpisodeTimes(row[0], row[1]) if row and row[0] else None
         return await self._run(_do)
 
     # The Digest and Coming soon frequency ticks, by slot name.

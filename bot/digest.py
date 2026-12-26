@@ -8,8 +8,9 @@ pings read, filled by bot.new_content) since the slot's previous send. A movie
 is listed when its first import falls in the period. A show is listed only
 when its earliest row ever falls in the period and every episode file Sonarr
 holds for it was added no more than IMPORT_GRACE before the show's earliest
-import on record and before the period ends, so new episodes or a new season
-of a show already on the server are never listed (a show Sonarr cannot be
+import on record (or before that row, when the import is more than
+FIRST_RECORD_LAG older than it) and before the period ends, so new episodes
+or a new season of a show already on the server are never listed (a show Sonarr cannot be
 asked about is left out). A row's period is set by when the poller recorded
 it, never by its import time, so no row lands in a period already sent. Each
 user's message leaves out the titles they Subscribe to (a title already pinged
@@ -50,6 +51,7 @@ from bot.callback_prefixes import DIGEST_INFO
 from bot.follows import follow_button
 from bot.intro import intro_text, settings_button
 from bot.media_card import send_detail_card
+from bot.new_content import FIRST_RECORD_LAG
 from bot.shared import NOT_LINKED_MSG, watch_now_button, zone_of
 from const import db_time, parse_db_time
 from local_time import now_local
@@ -70,7 +72,7 @@ COVERED_PREFIX = "covered "
 # A user's own Requests are read this many at a time, at most this many pages.
 REQUESTS_PAGE = 100
 REQUESTS_PAGES_MAX = 20
-# A file may be this much older than the show's earliest import on record and
+# A file may be this much older than the show's anchor (see _new_titles) and
 # still count as added with it.
 IMPORT_GRACE = timedelta(minutes=10)
 
@@ -203,11 +205,10 @@ def label(prefix: str, title: str) -> str:
     return f"{prefix} {title}"
 
 
-async def _show_is_new(sonarr, tvdb_id: int, first_import: datetime,
+async def _show_is_new(sonarr, tvdb_id: int, anchor: datetime,
                        end: datetime) -> bool:
     """True when every episode file Sonarr holds for the show was added from
-    IMPORT_GRACE before `first_import` (the show's earliest import on record)
-    up to `end`. False when there is no such file, a file's date is missing,
+    IMPORT_GRACE before `anchor` up to `end`. False when there is no such file, a file's date is missing,
     Sonarr is not linked, the show has no TVDb id on record, Sonarr does not
     know it, or any lookup fails."""
     if sonarr is None or not tvdb_id:
@@ -221,7 +222,7 @@ async def _show_is_new(sonarr, tvdb_id: int, first_import: datetime,
         logger.warning("Digest show check failed (tvdb=%s)", tvdb_id,
                        exc_info=True)
         return False
-    earliest = first_import - IMPORT_GRACE
+    earliest = anchor - IMPORT_GRACE
     return bool(dates) and all(d is not None and earliest <= d < end
                                for d in dates)
 
@@ -244,8 +245,9 @@ async def _new_titles(app, rows: list[tuple], start: datetime,
     """The period's new titles, most popular first, ties by title: each
     movie with a first import in the rows, and each show whose earliest row
     ever falls in the period and whose every episode file was added no more
-    than IMPORT_GRACE before its earliest import on record and before the
-    period ends."""
+    than IMPORT_GRACE before its anchor and before the period ends. The
+    anchor is the show's earliest import on record when that is at most
+    FIRST_RECORD_LAG before its earliest row, else that row's time."""
     sonarr = app.bot_data.get("sonarr")
     seerr = app.bot_data.get("seerr")
     store = app.bot_data["store"]
@@ -262,9 +264,12 @@ async def _new_titles(app, rows: list[tuple], start: datetime,
         times = await store.first_episode_times(tmdb_id)
         if times is None:
             continue
-        first_row = parse_db_time(times[0])
+        first_row = parse_db_time(times.recorded)
+        imported = parse_db_time(times.imported)
+        anchor = (imported if first_row - imported <= FIRST_RECORD_LAG
+                  else first_row)
         if start <= first_row < end and await _show_is_new(
-                sonarr, tvdb_id, parse_db_time(times[1]), end):
+                sonarr, tvdb_id, anchor, end):
             found.append(("tv", tmdb_id, title))
     out = [Title(media_type, tmdb_id, title,
                  await _popularity(seerr, media_type, tmdb_id))

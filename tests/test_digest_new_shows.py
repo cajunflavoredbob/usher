@@ -6,6 +6,7 @@ from __future__ import annotations
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from typing import Optional
 from unittest.mock import AsyncMock
 
 from bot.digest import run_digest_if_due
@@ -173,14 +174,10 @@ async def test_a_show_with_a_file_older_than_its_first_import_is_left_out(
     assert _listed(ctx) == []
 
 
-def _upgraded_episode_ctx(first: datetime, upgrade: datetime,
-                          mark: datetime, delete: bool = True):
-    """The Tautulli path for one episode of Show 1: imported at `first`,
-    imported again at `upgrade` (with an Upgrade delete unless `delete` is
-    False), and listed by Plex just after that, with the Tautulli mark at
-    `mark`."""
-    listed = upgrade + timedelta(seconds=30)
-    tautulli = SimpleNamespace(
+def _tautulli_listing(listed: datetime):
+    """A Tautulli that lists one episode of Show 1, added by Plex at
+    `listed`."""
+    return SimpleNamespace(
         get_recently_added=AsyncMock(return_value=[{
             "rating_key": 10, "added_at": str(int(listed.timestamp())),
             "media_type": "episode", "parent_media_index": 1,
@@ -188,6 +185,16 @@ def _upgraded_episode_ctx(first: datetime, upgrade: datetime,
             "grandparent_title": "Show 1"}]),
         get_metadata=AsyncMock(return_value={
             "guids": ["tmdb://1001", "tvdb://2001"]}))
+
+
+def _upgraded_episode_ctx(first: datetime, upgrade: datetime,
+                          mark: datetime, delete: bool = True,
+                          listed: Optional[datetime] = None):
+    """The Tautulli path for one episode of Show 1: imported at `first`,
+    imported again at `upgrade` (with an Upgrade delete unless `delete` is
+    False), and listed by Plex at `listed` (30 seconds after `upgrade` when
+    not given), with the Tautulli mark at `mark`."""
+    tautulli = _tautulli_listing(listed or upgrade + timedelta(seconds=30))
     records = [
         {"id": 3, "eventType": "downloadFolderImported",
          "date": _iso(upgrade)},
@@ -219,18 +226,64 @@ async def test_a_new_show_upgraded_before_usher_first_reads_it_is_new(
     assert _listed(ctx) == ["📺 Show 1"]
 
 
-async def test_a_title_first_imported_at_the_tautulli_mark_and_imported_again_is_old(
+async def test_a_new_title_upgraded_after_the_mark_passed_its_import_is_new_once(
+        fresh_store):
+    # Imported at base, another item polled at base + 30 min moves the mark
+    # past it, upgraded at base + 1 h, listed by Plex at base + 2 h.
+    await _linked_daily(fresh_store)
+    poll = _utcnow()
+    base = poll - timedelta(hours=3)
+    tautulli, sonarr, mark = _upgraded_episode_ctx(
+        base, base + timedelta(hours=1), mark=base + timedelta(minutes=30),
+        listed=base + timedelta(hours=2))
+    await fresh_store.set_poller_mark("tautulli_added", mark)
+    now = poll + timedelta(minutes=1)
+    ctx = _ctx(fresh_store, sonarr, tautulli=tautulli, hour=now.hour)
+    await poll_new_content(ctx)
+    assert len(await fresh_store.list_new_content_between(
+        "2000-01-01 00:00:00", "2100-01-01 00:00:00")) == 1
+    await run_digest_if_due(ctx.application, now)
+    assert _listed(ctx) == ["📺 Show 1"]
+    ctx.application.bot.send_message.reset_mock()
+    await run_digest_if_due(ctx.application, now + timedelta(days=1))
+    assert _listed(ctx) == []
+
+
+async def test_a_title_first_imported_over_a_day_before_the_poll_and_imported_again_is_old(
         fresh_store):
     await _linked_daily(fresh_store)
     poll = _utcnow()
-    first = poll - timedelta(minutes=40)
+    first = poll - timedelta(days=1, minutes=30)
     tautulli, sonarr, mark = _upgraded_episode_ctx(
-        first, first + timedelta(minutes=30), mark=first, delete=False)
+        first, first + timedelta(minutes=30),
+        mark=first - timedelta(minutes=5), delete=False)
     await fresh_store.set_poller_mark("tautulli_added", mark)
     ctx = _ctx(fresh_store, sonarr, tautulli=tautulli, hour=poll.hour)
     await poll_new_content(ctx)
     assert await fresh_store.list_new_content_between(
         "2000-01-01 00:00:00", "2100-01-01 00:00:00") == []
+
+
+async def test_an_old_show_plex_lists_again_is_recorded_but_not_in_the_digest(
+        fresh_store):
+    # One import 90 days back and nothing since; the mark is recent.
+    await _linked_daily(fresh_store)
+    poll = _utcnow()
+    imported = poll - timedelta(days=90)
+    sonarr = _sonarr({1: [imported]}, imports={101: [
+        {"id": 1, "eventType": "downloadFolderImported",
+         "date": _iso(imported)}]})
+    await fresh_store.set_poller_mark(
+        "tautulli_added", str(int((poll - timedelta(hours=1)).timestamp())))
+    now = poll + timedelta(minutes=1)
+    ctx = _ctx(fresh_store, sonarr,
+               tautulli=_tautulli_listing(poll - timedelta(minutes=5)),
+               hour=now.hour)
+    await poll_new_content(ctx)
+    assert len(await fresh_store.list_new_content_between(
+        "2000-01-01 00:00:00", "2100-01-01 00:00:00")) == 1
+    await run_digest_if_due(ctx.application, now)
+    assert _listed(ctx) == []
 
 
 async def test_a_new_content_table_from_before_the_import_time_keeps_its_rows(
