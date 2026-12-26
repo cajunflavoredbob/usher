@@ -626,8 +626,9 @@ class SonarrClient:
         optional blocklist of its grab (each distinct grab once, so a season
         pack is blocklisted once) and a delete (a file several episodes
         share is deleted once); then one search over every episode whose file
-        went and every episode in `missing`, when any file went. A file that fails to blocklist or delete is left alone and the
-        run carries on: the result is partial and says which episodes
+        went and every episode in `missing`, when any file went. A file that
+        fails to blocklist or delete is left alone and the run carries on:
+        the result is partial and says which episodes
         failed. Failed only when nothing ran. A search-only scope gets one
         search over its `missing` episodes, with no blocklist or delete. The
         before-fingerprint is left empty, so a whole-scope Fix is never
