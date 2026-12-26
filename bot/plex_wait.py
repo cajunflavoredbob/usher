@@ -292,8 +292,8 @@ async def plex_lists_new_files(plex, fix, radarr, sonarr) -> bool:
 
 async def _show_lists(plex, show_key, seasons, wanted) -> bool:
     """True when the show lists every wanted (name, size) in its season."""
-    # One read of the show's season list (the caller's), then one read per
-    # season in scope.
+    # One read of the show's season list (the caller's), then at most one
+    # read per season in scope.
     for season, names in wanted.items():
         listed = set()
         for e in await _season_episodes(plex, show_key, season, seasons):

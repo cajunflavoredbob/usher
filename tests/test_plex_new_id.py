@@ -1,6 +1,6 @@
 """A Fix whose title Plex lists again under a new rating key: the title is
-found again by its guid (its Plex guid, an outside id it listed, or the TMDb
-id from Seerr's media record), exact match only, never by name."""
+found again by its guid (its Plex guid, another guid it listed, or the TMDb
+or TVDb id from Seerr's media record), exact match only, never by name."""
 from __future__ import annotations
 
 from types import SimpleNamespace
