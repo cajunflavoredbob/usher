@@ -1,7 +1,7 @@
 """What's new after an update: at startup the Admin gets one DM listing the
-headlines of every release since the version they last heard about, then
-"Users will get:" and the exact text Users would get, with Send to users and
-Don't send buttons (see the What's new entry in GLOSSARY.md).
+headlines of the releases since the version they last heard about, cut to fit
+one message, then "Users will get:" and the exact text Users would get, with
+Send to users and Don't send buttons (see the What's new entry in GLOSSARY.md).
 
 Two marks live in the store's poller_marks table. The Admin mark is the
 version the Admin was told about. It is written only after the DM went out,
