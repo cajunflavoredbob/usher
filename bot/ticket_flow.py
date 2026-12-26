@@ -1579,15 +1579,26 @@ async def _submit_ticket_inner(
                        hub, TICKETS_REPORT, edit=False)
         return ConversationHandler.END
 
+    # Seerr reads season 0 as "all seasons": this record is what keeps a
+    # Specials Ticket the Specials for the Admin's Fix. The Ticket exists,
+    # so a failed write is only logged.
+    if media["type"] == "tv" and season == 0:
+        try:
+            await store.add_specials_ticket(created.id)
+        except Exception:
+            logger.exception("couldn't record ticket #%d as Specials", created.id)
+
     emoji, name = ISSUE_TYPES[issue_type]
     label = format_media_label(
         media["title"], media.get("year") or "",
         season=season if media["type"] == "tv" else None,
         episode=episode,
     )
-    # The whole-season "(whole season)" hint is unique to this surface, so
-    # tack it on after the canonical label.
-    if media["type"] == "tv" and season and not episode:
+    # The whole-season "(whole season)" and "Specials" hints are unique to
+    # this surface, so tack them on after the canonical label.
+    if media["type"] == "tv" and season == 0 and not episode:
+        label += " - Specials"
+    elif media["type"] == "tv" and season and not episode:
         label += " (whole season)"
 
     # What the Auto-fix did, for the note added to the Seerr Ticket once known.

@@ -521,7 +521,9 @@ async def test_a_plex_error_while_reading_a_whole_scope_keeps_the_wait():
 def _whole_fix_ctx(plex, season):
     """The context for confirming an Admin's whole-scope Fix of one episode
     (id 101) of a show Plex knows as "100": `season` is the issue's
-    problem_season (None or 0 gives a scope with no season)."""
+    problem_season (None or 0 gives a scope with no season; a season 0
+    Ticket here is Seerr's whole show, made after Usher began recording
+    Specials Tickets)."""
     from seerr import IssueListItem
     from sonarr import FixScope, SonarrEpisode, SonarrSeries
     ctx = make_ctx(admin_id=ADMIN)
@@ -543,6 +545,9 @@ def _whole_fix_ctx(plex, season):
         poll_info={"series_id": 8, "episode_id": 101, "episode_ids": [101]})
     ctx.bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=1))
     ctx.bot_data["store"].add_pending_autofix = AsyncMock(return_value=41)
+    ctx.bot_data["store"].is_specials_ticket = AsyncMock(return_value=False)
+    ctx.bot_data["store"].specials_known_since = AsyncMock(
+        return_value="2026-01-01 00:00:00")
     return ctx, sonarr
 
 

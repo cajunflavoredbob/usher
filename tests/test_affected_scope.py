@@ -60,10 +60,24 @@ def test_extract_tolerates_garbage_values():
     (1, 5, "Season 1, Episode 5"),
     (2, None, "Season 2"),
     (None, None, "All seasons"),
-    (0, None, "All seasons"),   # Seerr uses season 0 for whole-series Tickets
+    # Seerr uses season 0 for whole-series Tickets, and Usher for the Specials
+    (0, None, "Specials or all seasons"),
+    (0, 3, "Specials, Episode 3"),
 ])
 def test_scope_label_tv(season, episode, expected):
     assert format_scope_label("tv", season, episode) == expected
+
+
+@pytest.mark.parametrize("specials,expected", [
+    (True, "Specials"), (False, "All seasons"),
+    (None, "Specials or all seasons")])
+def test_scope_label_for_season_zero_follows_what_is_known_of_the_specials(
+        specials, expected):
+    assert format_scope_label("tv", 0, None, specials=specials) == expected
+
+
+def test_scope_label_for_one_specials_episode_ignores_the_specials_answer():
+    assert format_scope_label("tv", 0, 2, specials=False) == "Specials, Episode 2"
 
 
 def test_scope_label_movie_is_empty():
@@ -125,10 +139,11 @@ async def test_followup_no_seerr_client_renders_nothing():
     assert await followup_scope_label(None, {"issue": {}}, 42, "tv") == ""
 
 
-async def test_followup_season_zero_is_all_seasons():
-    """A genuine whole-series ticket (season 0) still reads 'All seasons'."""
+async def test_followup_season_zero_reads_specials_or_all_seasons():
+    """A season 0 ticket with no episode is the Specials or the whole show."""
     seerr = _seerr(season=0, episode=None)
-    assert await followup_scope_label(seerr, {"issue": {}}, 42, "tv") == "All seasons"
+    assert (await followup_scope_label(seerr, {"issue": {}}, 42, "tv")
+            == "Specials or all seasons")
 
 
 async def test_followup_whole_season_ticket():

@@ -22,6 +22,7 @@ from telegram.constants import ChatType
 from telegram.ext import (ApplicationHandlerStop, CommandHandler, ContextTypes,
                           ConversationHandler)
 
+from const import parse_db_time
 from seerr import SeerrClient
 from store import UserStore
 
@@ -291,23 +292,70 @@ def extract_affected_se(payload: dict):
     return _se_to_int(season), _se_to_int(episode)
 
 
-def format_scope_label(media_type, season, episode) -> str:
+def format_scope_label(media_type, season, episode, *,
+                       specials: Optional[bool] = None) -> str:
     """Human-readable affected scope for a TV ticket:
-    'Season 1, Episode 5' / 'Season 1' / 'All seasons'. Empty for movies.
+    'Season 1, Episode 5' / 'Season 1' / 'Specials, Episode 2' / 'Specials'
+    / 'All seasons'. Empty for movies.
 
-    Seerr uses season 0 (and absence) to mean a whole-series / all-seasons
-    ticket, so a falsy season renders as 'All seasons'.
+    Season 0 with an episode is one Specials episode. Season 0 with no
+    episode is the Specials or Seerr's "all seasons": `specials` is
+    whole_specials' answer (True, False, or None when it can't be told,
+    which reads 'Specials or all seasons'). No season reads 'All seasons'.
 
     Only safe when the caller KNOWS the scope was carried in the payload (the
     ISSUE_CREATED webhook). For follow-up events, where absence means "not
     sent" rather than "whole series", use followup_scope_label instead."""
     if (media_type or "").lower() != "tv":
         return ""
+    if season == 0:
+        if episode:
+            return f"Specials, Episode {episode}"
+        if specials is None:
+            return "Specials or all seasons"
+        return "Specials" if specials else "All seasons"
     if not season:
         return "All seasons"
     if episode:
         return f"Season {season}, Episode {episode}"
     return f"Season {season}"
+
+
+# A season 0 Ticket made this soon after Usher began recording Specials
+# Tickets still cannot be told apart (the two clocks may differ).
+SPECIALS_CLOCK_MARGIN: Final = timedelta(hours=1)
+
+
+async def whole_specials(store, ticket) -> Optional[bool]:
+    """For a TV Ticket on season 0 with no episode: True when Usher filed it
+    on the Specials, False when it is Seerr's whole show (made after Usher
+    began recording Specials Tickets, and not by the report flow), None when
+    that can't be told (an older Ticket, one the report flow filed with no
+    Specials record, or a failed read). False for any other Ticket. Never
+    raises."""
+    if (getattr(ticket, "media_type", None) != "tv"
+            or getattr(ticket, "problem_season", None) != 0
+            or getattr(ticket, "problem_episode", None)):
+        return False
+    try:
+        if await store.is_specials_ticket(ticket.id):
+            return True
+        # The report flow files season 0 only for the Specials.
+        if await store.get_ticket_followup(ticket.id) is not None:
+            return None
+        since = await store.specials_known_since()
+        if not since:
+            return None
+        start = parse_db_time(since)
+        created = datetime.fromisoformat(
+            str(ticket.created_at).replace("Z", "+00:00"))
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+    except Exception:
+        logger.warning("couldn't tell the Specials from the whole show for "
+                       "#%s", getattr(ticket, "id", "?"), exc_info=True)
+        return None
+    return False if created >= start + SPECIALS_CLOCK_MARGIN else None
 
 
 def coerce_tmdb_id(raw) -> Optional[int]:
@@ -353,8 +401,7 @@ async def followup_scope_label(seerr, payload: dict, ticket_id, media_type) -> s
             episode = _se_to_int(getattr(ticket, "problem_episode", None))
     if season is None and episode is None:
         # Genuinely unknown (no payload fields, no/failed lookup). A
-        # whole-series ticket comes back as season 0, which is not None and
-        # still renders "All seasons" below.
+        # season 0 ticket is not None and still renders a line below.
         return ""
     return format_scope_label(media_type, season, episode)
 

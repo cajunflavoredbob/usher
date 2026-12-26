@@ -41,6 +41,9 @@ logger = logging.getLogger("usher." + __name__)
 
 T = TypeVar("T")
 
+# poller_marks key: when the specials_tickets table first existed.
+SPECIALS_SINCE_MARK = "specials_tickets_since"
+
 # The Digest ticks by slot name, and a User's notification preferences with
 # their defaults (1 on, 0 off): Weekly is the one Digest tick a new User
 # starts with. The table's columns, the default row and a Linked User with no
@@ -309,7 +312,7 @@ class PendingAutofix:
     radarr_movie_id: Optional[int]      # for movies
     sonarr_series_id: Optional[int]     # for tv
     sonarr_episode_id: Optional[int]    # for single-episode tv
-    sonarr_season: Optional[int]        # whole-scope tv: the season, 0 for a whole show
+    sonarr_season: Optional[int]        # whole-scope tv: the season, 0 for a whole show or the Specials
     expected_episode_ids: list[int]     # episodes the deleted file held (tv)
     label: str                          # for the notification text
     ticket_id: int
@@ -966,6 +969,22 @@ class UserStore:
                 )
                 """
             )
+            # Schema 11: one row per Ticket the report flow filed on the
+            # Specials (season 0). Seerr reads season 0 as "all seasons", so
+            # this row is what tells a Specials Ticket from a whole show.
+            # The mark is when the table first existed: a season 0 Ticket
+            # made before it cannot be told apart.
+            c.execute(
+                """
+                CREATE TABLE IF NOT EXISTS specials_tickets (
+                    ticket_id INTEGER PRIMARY KEY,
+                    filed_at TEXT NOT NULL DEFAULT (datetime('now'))
+                )
+                """
+            )
+            c.execute(
+                "INSERT OR IGNORE INTO poller_marks (key, value) "
+                "VALUES (?, datetime('now'))", (SPECIALS_SINCE_MARK,))
             # NOTE: idx_pending_status is created in _migrate_schema, after
             # column reconciliation -- an old-shape table may not have the
             # status column yet when this runs.
@@ -1973,6 +1992,31 @@ class UserStore:
                      1 if autofix_ran else 0, pending_id))
         await self._run(_do)
 
+    async def add_specials_ticket(self, ticket_id: int) -> None:
+        """Record a Ticket the report flow filed on the Specials. A second
+        write for the same Ticket is ignored."""
+        def _do() -> None:
+            with self._conn() as c:
+                c.execute("INSERT OR IGNORE INTO specials_tickets (ticket_id) "
+                          "VALUES (?)", (ticket_id,))
+        await self._run(_do)
+
+    async def is_specials_ticket(self, ticket_id: int) -> bool:
+        def _do() -> bool:
+            with self._conn() as c:
+                return c.execute(
+                    "SELECT 1 FROM specials_tickets WHERE ticket_id = ?",
+                    (ticket_id,)).fetchone() is not None
+        return await self._run(_do)
+
+    async def specials_known_since(self) -> Optional[str]:
+        """When Usher began recording Specials Tickets (a stored UTC time),
+        or None when the mark is missing."""
+        def _do() -> Optional[str]:
+            with self._conn() as c:
+                return self._read_mark(c, SPECIALS_SINCE_MARK)
+        return await self._run(_do)
+
     async def get_ticket_followup(self, ticket_id: int
                                   ) -> Optional[TicketFollowup]:
         def _do():
@@ -2795,7 +2839,7 @@ class UserStore:
         sonarr_series_id: Optional[int] = None,
         sonarr_episode_id: Optional[int] = None,
         # sonarr_season: set only by an Admin's whole-season or whole-show
-        # Fix (the season, 0 for a whole show); the poller then skips the
+        # Fix (the season, 0 for a whole show or the Specials); the poller then skips the
         # language check. expected_episode_ids: the episodes the deleted
         # file or files held.
         sonarr_season: Optional[int] = None,

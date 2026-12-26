@@ -17,7 +17,7 @@ from datetime import tzinfo
 from typing import Optional
 
 from bot.history_user import history_user
-from bot.shared import zone_of
+from bot.shared import whole_specials, zone_of
 from tautulli import find_user_by_plex_username, find_user_for_share
 
 logger = logging.getLogger("usher." + __name__)
@@ -39,14 +39,17 @@ def _int(v) -> Optional[int]:
 
 
 def _pick_row(rows: list, media_type: str, season: Optional[int],
-              episode: Optional[int]) -> Optional[dict]:
+              episode: Optional[int], *,
+              specials: bool = False) -> Optional[dict]:
     """The newest history row for the Ticket's scope. A movie or a Ticket
     on the whole show takes the newest row; a season-only Ticket the newest
-    row of that season; an episode Ticket only that season and episode."""
+    row of that season (the whole Specials, with `specials`, season 0); an
+    episode Ticket only that season and episode."""
     # Seerr sends 0 for "not set". Season 0 with an episode number is
-    # Specials; season 0 with no episode is a whole-show Ticket.
+    # Specials; season 0 with no episode is a whole-show Ticket unless
+    # `specials` says it is the whole Specials.
     episode = episode or None
-    if episode is None:
+    if episode is None and not specials:
         season = season or None
     for r in rows:  # Tautulli returns newest first
         if media_type == "tv":
@@ -100,7 +103,8 @@ def _format(row: dict, stream: dict,
 
 
 async def last_play(bot_data, *, link, rating_key, media_type, season,
-                    episode, plex_username=None, email=None
+                    episode, plex_username=None, email=None,
+                    specials: bool = False
                     ) -> Optional[tuple[dict, dict]]:
     """The Reporter's most recent play of a title as (history row, stream
     data), or None when the Reporter has no Tautulli user or no matching play.
@@ -122,7 +126,7 @@ async def last_play(bot_data, *, link, rating_key, media_type, season,
         user_id=user["user_id"], order_column="date", order_dir="desc",
         length=1 if media_type == "movie" else _HISTORY_ROWS,
         **{key: rating_key})
-    row = _pick_row(rows, media_type, season, episode)
+    row = _pick_row(rows, media_type, season, episode, specials=specials)
     if row is None:
         return None
     stream = await client.get_stream_data(row["row_id"])
@@ -146,7 +150,8 @@ async def _playback_lines(bot_data, issue) -> list[str]:
             email=getattr(issue, "created_by_email", None),
             rating_key=rating_key, media_type=getattr(issue, "media_type", ""),
             season=getattr(issue, "problem_season", None),
-            episode=getattr(issue, "problem_episode", None))
+            episode=getattr(issue, "problem_episode", None),
+            specials=await whole_specials(bot_data.get("store"), issue) is True)
         return _format(*play, zone_of(bot_data)) if play else []
     except Exception:
         logger.debug("Tautulli playback lookup failed", exc_info=True)

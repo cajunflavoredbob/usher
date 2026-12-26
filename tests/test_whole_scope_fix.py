@@ -278,19 +278,26 @@ async def test_the_count_is_files_not_episodes_when_a_file_holds_two():
 # --- the Admin's Fix: menu, confirm, run ---------------------------------------------
 
 
-def _ctx(*, season=1, episode=None, status=1, scope_files=10, scope_seasons=1):
+def _ctx(*, season=1, episode=None, status=1, scope_files=10, scope_seasons=1,
+         specials=False):
+    """A season 0 Ticket here is a whole show made after Usher began
+    recording Specials Tickets, or with `specials` one it filed on them."""
     ctx = make_ctx(admin_id=ADMIN)
     ctx.bot_data["seerr"].get_issue.return_value = IssueListItem(
         id=42, issue_type=1, status=status, created_at="2026-05-29T12:00:00Z",
         tmdb_id=7, media_type="tv", problem_season=season,
         problem_episode=episode, created_by="someone")
+    store = ctx.bot_data["store"]
+    store.is_specials_ticket = AsyncMock(return_value=specials)
+    store.specials_known_since = AsyncMock(return_value="2026-01-01 00:00:00")
     ctx.bot_data["seerr"].get_tv_seasons.return_value = ([], 42)
     ctx.bot_data["seerr"].get_media_title.return_value = ("Show", "2020")
     eps = [SonarrEpisode(100 + i, 1 + i % scope_seasons, 1 + i, "E", True, 900 + i)
            for i in range(scope_files)]
     eps.sort(key=lambda e: (e.season, e.episode))
     scope = FixScope(series=SonarrSeries(id=8, title="Show"),
-                     season=season or None, episodes=eps)
+                     season=0 if specials else (season or None),
+                     episodes=eps)
     sonarr = ctx.bot_data["sonarr"]
     sonarr.read_scope.return_value = (scope, None)
     sonarr.describe_scope.return_value = scope.line
@@ -323,7 +330,7 @@ async def test_the_fix_menu_for_a_whole_season_shows_the_file_count_and_the_two_
         f"{TK_FIX_REDOWNLOAD}:42", f"{TK_FIX_MARK_FAILED}:42", f"{TK_BACK}:42"]
 
 
-async def test_the_fix_menu_for_a_whole_show_ticket_with_season_zero_shows_the_show_count():
+async def test_the_fix_menu_for_a_seerr_whole_show_ticket_with_season_zero_shows_the_show_count():
     ctx = _ctx(season=0, scope_files=34, scope_seasons=3)
     upd = make_update(callback_data=f"{TK_FIX}:42", user_id=ADMIN)
     await tk_fix(upd, ctx)
@@ -540,12 +547,13 @@ async def test_run_arr_action_refuses_a_whole_season_without_the_admin_argument(
     sonarr.mark_failed_scope.assert_not_called()
 
 
-async def test_run_arr_action_with_the_admin_argument_runs_the_whole_scope():
+@pytest.mark.parametrize("season", [None, 0, 2])
+async def test_run_arr_action_with_the_admin_argument_runs_the_whole_scope_it_is_given(season):
     sonarr = make_ctx().bot_data["sonarr"]
     sonarr.auto_fix_scope.return_value = FixResult.success("ok", ["search"])
-    await run_arr_action({"type": "tv", "tmdb_id": 7, "tvdb_id": 42}, 0, None,
-                         None, sonarr, action="fix", allow_whole=True)
-    sonarr.auto_fix_scope.assert_awaited_once_with(42, None)
+    await run_arr_action({"type": "tv", "tmdb_id": 7, "tvdb_id": 42}, season,
+                         None, None, sonarr, action="fix", allow_whole=True)
+    sonarr.auto_fix_scope.assert_awaited_once_with(42, season)
 
 
 async def test_resolve_fix_context_refuses_a_whole_season_unless_the_caller_opts_in():

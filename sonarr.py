@@ -54,8 +54,9 @@ class _GrabFailed(Exception):
 
 @dataclass
 class FixScope:
-    """The episodes with a file in a whole season (`season` set) or a whole
-    show (`season` None), for the Admin's whole-scope Fix."""
+    """The episodes with a file in a whole season (`season` set, 0 for the
+    Specials) or a whole show (`season` None), for the Admin's whole-scope
+    Fix."""
     series: SonarrSeries
     season: Optional[int]
     episodes: list[SonarrEpisode]
@@ -81,14 +82,18 @@ class FixScope:
     @property
     def line(self) -> str:
         """The Fix menu's line for this scope."""
-        if self.season:
+        if self.season == 0:
+            return f"Specials: {_plural(self.files, 'episode file')}"
+        if self.season is not None:
             return f"Season {self.season}: {_plural(self.files, 'episode file')}"
         return f"Whole show: {self.count_text}"
 
 
 def _scope_name(season: Optional[int], whole: str = "whole show") -> str:
-    """"season 2" for a season, `whole` for none."""
-    return f"season {season}" if season else whole
+    """"season 2" for a season, "Specials" for season 0, `whole` for none."""
+    if season == 0:
+        return "Specials"
+    return f"season {season}" if season is not None else whole
 
 
 def _scope_failure(failed: list[SonarrEpisode], reasons: list[str]) -> str:
@@ -486,7 +491,8 @@ class SonarrClient:
     # season_files_present) was removed in 0.12.0 as dead code. The Admin's
     # whole-scope workflow is below (read_scope, _run_scope_workflow): it
     # writes one poll_info naming every touched episode, and the pending row
-    # keeps the run's season (0 for a whole show) in sonarr_season.
+    # keeps the run's season (0 for a whole show or the Specials) in
+    # sonarr_season.
 
     async def mark_failed_episode(
         self, tvdb_id: int, season: int, episode: int
@@ -506,11 +512,12 @@ class SonarrClient:
     async def read_scope(
         self, tvdb_id: int, season: Optional[int]
     ) -> tuple[Optional[FixScope], Optional[FixResult]]:
-        """The episodes that have a file in one season (season >= 1) or in
-        every season from 1 up (season None). Episodes with no file are left
-        out, as are Specials (season 0) of a whole show. Returns (scope,
-        None), or (None, a failed FixResult saying why): the show or its
-        episodes can't be read, or no episode in scope has a file."""
+        """The episodes that have a file in one season (season >= 1), in the
+        Specials (season 0) or in every season from 1 up (season None).
+        Episodes with no file are left out, as are Specials of a whole show.
+        Returns (scope, None), or (None, a failed FixResult saying why): the
+        show or its episodes can't be read, or no episode in scope has a
+        file."""
         try:
             series = await self.get_series_by_tvdb(tvdb_id)
         except APIError as exc:
@@ -519,7 +526,7 @@ class SonarrClient:
         if series is None:
             return None, FixResult.failed("Series isn't in the download system.")
         try:
-            if season:
+            if season is not None:
                 found = await self.get_episodes(series.id, season)
             else:
                 found = await self.get_series_episodes(series.id)
@@ -528,15 +535,17 @@ class SonarrClient:
                 f"Couldn't look up the episodes {user_friendly_message(exc)}")
         episodes = sorted(
             (e for e in found
-             if e.has_file and e.episode_file_id
-             and e.season is not None and e.season >= 1
-             and (not season or e.season == season)),
+             if e.has_file and e.episode_file_id and e.season is not None
+             and (e.season == season if season is not None
+                  else e.season >= 1)),
             key=lambda e: (e.season, e.episode or 0))
         if not episodes:
+            where = ("the Specials" if season == 0
+                     else _scope_name(season, "the show"))
             return None, FixResult.failed(
-                f"No episode in {_scope_name(season, 'the show')} has a file, so there is "
+                f"No episode in {where} has a file, so there is "
                 "nothing to delete.")
-        return FixScope(series=series, season=season or None,
+        return FixScope(series=series, season=season,
                         episodes=episodes), None
 
     async def describe_scope(self, tvdb_id: int, season: Optional[int]) -> str:

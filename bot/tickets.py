@@ -106,6 +106,7 @@ from bot.shared import (
     record_btn,
     require_seerr,
     ticket_detail_kb,
+    whole_specials,
     token_for,
     end_action,
     flow_step_is_stale,
@@ -682,7 +683,7 @@ async def tk_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         try:
             fix_ctx, err = await resolve_fix_context(
                 seerr, ticket_id, action_name="Fix", preview=True,
-                allow_whole=True)
+                allow_whole=True, store=ctx.bot_data.get("store"))
             if fix_ctx is not None:
                 # The subtitle actions stay per episode: a whole season or
                 # show gets Redownload and Mark Failed only.
@@ -693,7 +694,7 @@ async def tk_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                     and _arr_refusal(ctx.bot_data, fix_ctx.media) == "")
                 whole = fix_ctx.whole
                 target = await describe_fix_target(
-                    fix_ctx.media, fix_ctx.season, fix_ctx.episode, sonarr,
+                    fix_ctx.media, fix_ctx.run_season, fix_ctx.episode, sonarr,
                     allow_whole=True)
                 # The line is the Ticket's own kind: a missing arr for that
                 # kind says so, and the other kind's arr is never mentioned.
@@ -1009,18 +1010,27 @@ class _FixContext:
     rating_key: Optional[str] = None   # the title's Plex rating key (Seerr)
     issue_type: Optional[int] = None   # the Ticket's Issue type (Seerr's number)
     reporter_id: Optional[int] = None  # the Reporter's Seerr user id
+    specials: bool = False  # a season 0 Ticket Usher filed on the Specials
 
     @property
     def whole(self) -> bool:
-        """True for a whole season or whole show (a TV Ticket with no
-        episode); only the Admin's Fix reaches one."""
+        """True for a whole season, the whole Specials or a whole show (a TV
+        Ticket with no episode); only the Admin's Fix reaches one."""
         return self.media.get("type") == "tv" and not self.episode
 
     @property
     def scope_season(self) -> Optional[int]:
-        """The season a whole-scope Fix covers; None for a whole show (Seerr
-        writes "all seasons" as season 0, or none)."""
+        """The season a whole-scope Fix covers: 0 for the Specials, None for
+        a whole show (Seerr writes "all seasons" as season 0, or none)."""
+        if self.specials:
+            return 0
         return self.season or None
+
+    @property
+    def run_season(self) -> Optional[int]:
+        """The season the Fix hands the download system: scope_season for a
+        whole scope, else the Ticket's season."""
+        return self.scope_season if self.whole else self.season
 
 
 # Start of the resolve_fix_context error that a retry can fix.
@@ -1030,6 +1040,7 @@ _FETCH_FAILED = "Couldn't fetch ticket"
 async def resolve_fix_context(
     seerr: SeerrClient, ticket_id: int, *, action_name: str,
     preview: bool = False, allow_whole: bool = False,
+    store: Optional[UserStore] = None,
 ) -> tuple[Optional[_FixContext], Optional[str]]:
     """Fetch the ticket + media title + tvdb_id and return a _FixContext.
     On any unrecoverable failure returns (None, user_facing_error_string).
@@ -1040,7 +1051,9 @@ async def resolve_fix_context(
     allow_whole: only the Admin's Fix menu, apply_fix and its confirm step
     pass it; a TV Ticket with no episode (a whole season, or a whole show)
     then resolves instead of being refused. Every other caller keeps the
-    refusal."""
+    refusal. A whole-scope Ticket on season 0 is the Specials or a whole
+    show: `store` (whole_specials) tells which, and one it can't tell, or
+    with no `store`, is refused."""
     try:
         ticket = await seerr.get_issue(ticket_id)
     except Exception as exc:
@@ -1064,6 +1077,16 @@ async def resolve_fix_context(
             f"{action_name} only works on individual episodes or movies, not "
             f"whole seasons or shows. For #{ticket_id}, it has to be fixed by hand."
         )
+
+    specials = False
+    if media_type == "tv" and season == 0 and not episode:
+        known = (await whole_specials(store, ticket)
+                 if store is not None else None)
+        if known is None:
+            return None, (
+                f"#{ticket_id} could be about the Specials or the whole show, "
+                f"so {action_name} won't run on it. Fix it by hand.")
+        specials = known
 
     media: dict = {"type": media_type, "tmdb_id": tmdb_id}
     label_title = ""
@@ -1091,11 +1114,14 @@ async def resolve_fix_context(
         season=season if media_type == "tv" else None,
         episode=episode,
     )
+    if specials:
+        label += " - Specials"
     return _FixContext(ticket_id=ticket_id, media=media, season=season,
                        episode=episode, label=label,
                        rating_key=getattr(ticket, "rating_key", None),
                        issue_type=getattr(ticket, "issue_type", None),
-                       reporter_id=getattr(ticket, "created_by_id", None)), None
+                       reporter_id=getattr(ticket, "created_by_id", None),
+                       specials=specials), None
 
 
 async def _reporter_telegram_id(store: UserStore,
@@ -1150,8 +1176,9 @@ async def enqueue_fix_completion(
         kwargs["expected_episode_ids"] = poll_info.get("episode_ids")
         kwargs["seerr_tvdb_id"] = fix.media.get("tvdb_id")
         if fix.whole:
-            # The run's season (0 for a whole show): a whole-scope row never
-            # gets the language check, which reads only one episode.
+            # The run's season (0 for a whole show or the Specials): a
+            # whole-scope row never gets the language check, which reads
+            # only one episode.
             kwargs["sonarr_season"] = fix.scope_season or 0
     return await store.add_pending_autofix(**kwargs)
 
@@ -1366,7 +1393,7 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
     await edit_or_send(q, f"⏳ Starting {action_name} for #{ticket_id}...")
 
     fix, err = await resolve_fix_context(seerr, ticket_id, action_name=action_name,
-                                         allow_whole=True)
+                                         allow_whole=True, store=store)
     if err is not None:
         fetch_failed = err.startswith(_FETCH_FAILED)
         await _edit_result(q, ctx, err, _fix_end_markup(
@@ -1406,8 +1433,8 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
             episode=fix.episode, whole=fix.whole)
         action: FixAction = "fix" if strategy == "redownload" else "mark_failed"
         result = await run_arr_action(
-            fix.media, fix.season, fix.episode, radarr, sonarr, action=action,
-            allow_whole=True,
+            fix.media, fix.run_season, fix.episode, radarr, sonarr,
+            action=action, allow_whole=True,
         )
 
         if result.status == "failed":
@@ -1987,7 +2014,8 @@ async def run_arr_action(
     ok/partial/failed status semantics and should_poll heuristic).
     A TV title with no episode (a whole season or show) is refused unless
     `allow_whole` is set; only apply_fix, the Admin's Fix, passes it, after
-    its confirm step."""
+    its confirm step, with `season` as the scope (_FixContext.scope_season:
+    None for a whole show, 0 for the Specials)."""
     op_label = "Auto-fix" if action == "fix" else "Mark Failed"
     try:
         if media["type"] == "movie":
@@ -2009,9 +2037,10 @@ async def run_arr_action(
             if not tvdb_id:
                 return FixResult.failed("Couldn't find TVDb ID for this show.")
             if not episode:
+                # The caller's scope as it is: 0 is the Specials.
                 if action == "fix":
-                    return await sonarr.auto_fix_scope(tvdb_id, season or None)
-                return await sonarr.mark_failed_scope(tvdb_id, season or None)
+                    return await sonarr.auto_fix_scope(tvdb_id, season)
+                return await sonarr.mark_failed_scope(tvdb_id, season)
             if action == "fix":
                 return await sonarr.auto_fix_episode(tvdb_id, season, episode)
             return await sonarr.mark_failed_episode(tvdb_id, season, episode)
@@ -2032,12 +2061,13 @@ async def describe_fix_target(
     whole seasons or when Sonarr is missing, "couldn't check" when the TVDb
     id is missing. With `allow_whole` (the Admin's Fix menu), a whole season
     or show gives the count of its episode files instead, such as "Season 2:
-    10 episode files". Never raises."""
+    10 episode files", with `season` as the scope (None for a whole show,
+    0 for the Specials). Never raises."""
     if (allow_whole and media.get("type") == "tv" and not episode
             and sonarr is not None):
         if not media.get("tvdb_id"):
             return PREVIEW_UNKNOWN_SCOPE
-        return await sonarr.describe_scope(media["tvdb_id"], season or None)
+        return await sonarr.describe_scope(media["tvdb_id"], season)
     if media.get("type") == "movie":
         title = media.get("title")
         if not title:

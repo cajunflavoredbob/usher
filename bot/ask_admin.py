@@ -31,6 +31,7 @@ from bot.shared import (
     record_btn,
     truncate_message,
     try_begin_action,
+    whole_specials,
 )
 
 logger = logging.getLogger("usher")
@@ -135,8 +136,9 @@ async def _build_admin_dm(ctx, ticket_id: int, ticket,
         title = f"{emoji} {name}" + (f" ({year})" if year else "")
     except Exception as exc:
         logger.warning("ask admin: couldn't fetch the title for #%d: %s", ticket_id, exc)
-    scope = format_scope_label(ticket.media_type, ticket.problem_season,
-                               ticket.problem_episode)
+    scope = format_scope_label(
+        ticket.media_type, ticket.problem_season, ticket.problem_episode,
+        specials=await whole_specials(ctx.bot_data["store"], ticket))
     lines = [
         f"🙋 Reporter asks for help with subtitles: ticket <b>#{ticket_id}</b>"
         if subtitle else
