@@ -428,17 +428,27 @@ async def _show_search_results(
     messages or `query.edit_message_text` for edits. `user_id` is needed
     to record the menu in the button gate's history. A search failure in a
     report started from the Tickets Hub carries Try again and the back
-    button."""
+    button. A search that a newer search or report overtook while it ran
+    ends quietly (returns None) and leaves the newer one alone.
+
+    The search's version is taken before the search runs and carried in
+    callback_data, so a tap on an older list can't pull the wrong tmdb_id
+    from a newer search_results dict."""
     seerr: SeerrClient = ctx.bot_data["seerr"]
+    version = _bump_version(ctx)
     try:
         results = await seerr.search(query, limit=SEARCH_RESULT_LIMIT)
     except Exception as exc:
+        if _current_version(ctx) != version:
+            return None
         logger.exception("search failed")
         text = f"Search failed. {user_friendly_message(exc)}"
         hub = _tickets_origin(ctx)
         await reply_end(ctx, reply_method, text, hub, TICKETS_REPORT,
                         user_id=user_id)
         return ConversationHandler.END
+    if _current_version(ctx) != version:
+        return None
     if not results:
         await reply_method(
             f'No matches for "{query}". TMDB search is strict about '
@@ -454,11 +464,6 @@ async def _show_search_results(
         if r.year:
             line += f" ({r.year})"
         lines.append(line)
-
-    # Bump the search-results version. callback_data carries it so a rapid
-    # /issue reentry that overwrites search_results doesn't make the
-    # in-flight pick pull the wrong tmdb_id from the new dict.
-    version = _bump_version(ctx)
 
     # Build the keyboard: keycap-emoji buttons (1️⃣ 2️⃣ …), 3 per row max.
     # Three per row keeps each button wide enough to tap comfortably while
@@ -633,21 +638,37 @@ async def ticket_pick_media(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> i
     return await _show_type_picker(update, ctx)
 
 
+def _lookup_is_stale(ctx, media: dict, version: int) -> bool:
+    """True when the report moved on while a Seerr lookup for `media` ran:
+    another title was picked (a new media dict), the report ended, or a newer
+    search or report started (a new version)."""
+    return (ctx.user_data.get("media") is not media
+            or _current_version(ctx) != version)
+
+
 async def _show_season_picker(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
+    """Look up the picked show's seasons and TVDb id, then show the season
+    picker. A lookup the report moved on from (see _lookup_is_stale) changes
+    nothing and ends quietly (returns None), failed or not."""
     q = update.callback_query
     seerr: SeerrClient = ctx.bot_data["seerr"]
-    tmdb_id = ctx.user_data["media"]["tmdb_id"]
+    media = ctx.user_data["media"]
+    version = _current_version(ctx)
     try:
-        seasons, tvdb_id = await seerr.get_tv_seasons(tmdb_id)
+        seasons, tvdb_id = await seerr.get_tv_seasons(media["tmdb_id"])
     except Exception as exc:
+        if _lookup_is_stale(ctx, media, version):
+            return None
         logger.exception("get_tv_seasons failed")
         await end_flow(update, ctx, f"Couldn't fetch seasons. {user_friendly_message(exc)}",
                        _tickets_origin(ctx), TICKETS_REPORT)
         return ConversationHandler.END
+    if _lookup_is_stale(ctx, media, version):
+        return None
     if not seasons:
         await end_flow(update, ctx, "No seasons found for this show.", _tickets_origin(ctx))
         return ConversationHandler.END
-    ctx.user_data["media"]["tvdb_id"] = tvdb_id
+    media["tvdb_id"] = tvdb_id
     ctx.user_data["seasons"] = {s.season_number: s for s in seasons}
     rows = []
     row = []
@@ -1103,10 +1124,19 @@ async def ticket_offer_autofix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -
     ]]
     # Edit BEFORE the Sonarr read: strips the Yes/No choices while it runs.
     await q.edit_message_text("Checking which file this will delete...")
+    media = ctx.user_data.get("media") or {}
+    season, episode = ctx.user_data.get("season"), ctx.user_data.get("episode")
     target = await describe_fix_target(
-        ctx.user_data.get("media") or {}, ctx.user_data.get("season"),
-        ctx.user_data.get("episode"), ctx.bot_data.get("sonarr"))
-    target_text = f"{escape_markdown(target)}\n\n" if target else ""
+        media, season, episode, ctx.bot_data.get("sonarr"))
+    lines = []
+    if media.get("type") == "tv":
+        # The Sonarr line names the episode only, or nothing it can't check.
+        lines.append("Show: " + format_media_label(
+            media.get("title") or "", media.get("year") or "",
+            season=season, episode=episode))
+    if target:
+        lines.append(target)
+    target_text = (escape_markdown("\n".join(lines)) + "\n\n") if lines else ""
     effect = _auto_fix_effect(
         _auto_fix_skips_release(ctx.user_data.get("issue_type")),
         confirming=True)

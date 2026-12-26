@@ -48,6 +48,8 @@ A release's `### For users` section is what Users get in the What's new message,
 - **A Save that leaves a connection Not set up says so**: the result names the connection and its two fields, for example "Saved. Not set up: the Plex connection needs both a Plex server address and a Plex token, so nothing was Tested." instead of a plain "Saved.".
 - **A newly typed key beats a ticked "Remove the saved key" box**: typing a new key and ticking the box now saves the new key instead of removing the key, and the Radarr, Sonarr and Bazarr Test buttons use the typed key too.
 - **The Seerr page's webhook steps can be followed in order**: the page and README now say to copy the URL into Seerr first, then Generate a secret, Copy it, paste it into Seerr and Save in Usher, and what to do when the Save is refused.
+- **A report's Auto-fix acts on the show the report names**: in /issue, a show's season lookup that finishes after another show was tapped, a newer search started, or the report ended, now changes nothing and says nothing, failed or not. Before, tapping one show and then another while the first lookup was slower filed the Ticket on the second show but deleted and searched the first show's episode. The Auto-fix confirm now names the show, season and episode.
+- **An older /issue search that finishes last no longer replaces the newer list**: a search overtaken by a newer search or report while it runs is dropped without a word, and a failed one no longer ends the newer report.
 
 ### For users
 
