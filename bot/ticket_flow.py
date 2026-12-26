@@ -33,7 +33,7 @@ from fix_result import FixResult, search_again_text
 from http_util import user_friendly_message
 from radarr import RadarrClient
 from seerr import (CreatedIssue, PlexTokenInvalidError, SeerrClient,
-                   with_specials_mark)
+                   has_4k_copy, with_specials_mark)
 from settings import SettingsStore
 from sonarr import SonarrClient
 from fix_kinds import (KIND_AUTO_FIX, KIND_MARK_FAILED, KIND_REDOWNLOAD,
@@ -639,6 +639,7 @@ async def ticket_pick_media(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> i
         "seerr_media_id": selected.seerr_media_id,
         "title": selected.title,
         "year": selected.year,
+        "status_4k": selected.status_4k,
     }
     if media_type == "tv":
         return await _show_season_picker(update, ctx)
@@ -952,6 +953,12 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     )
     if not eligible:
         return await _submit_ticket(update, ctx, autofix=False)
+    if has_4k_copy(media.get("status_4k")):
+        # Interim, until each server is known: an Auto-fix acts on the one
+        # set up on the panel, which may not hold the copy the Reporter
+        # watched. The reply names no copy: a Reporter may not see 4K.
+        await update.effective_message.reply_text(FOUR_K_TO_ADMIN_TEXT)
+        return await _submit_ticket(update, ctx, autofix=False)
     settings_store: SettingsStore = ctx.bot_data["settings_store"]
     s = settings_store.settings
     if s.daily_autofix_unlimited:
@@ -1036,6 +1043,10 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     record_btn(ctx.application, update.effective_user.id, sent)
     return OFFER_AUTOFIX
 
+
+# A Reporter's reply when the title has a 4K copy (see ticket_description).
+FOUR_K_TO_ADMIN_TEXT = ("(The admin will look at this one: submitting the "
+                        "Ticket without auto-fix.)")
 
 _FIX_KIND_NAMES = {KIND_AUTO_FIX: "An Auto-fix",
                    KIND_REDOWNLOAD: "A Redownload",

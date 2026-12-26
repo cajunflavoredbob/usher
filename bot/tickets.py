@@ -17,6 +17,7 @@ import asyncio
 import html
 import logging
 from dataclasses import dataclass
+from urllib.parse import urlsplit
 from enum import Enum
 from typing import Final, Literal, Optional
 
@@ -40,7 +41,8 @@ from fix_kinds import KIND_MARK_FAILED, KIND_REDOWNLOAD
 from fix_result import FixResult, search_again_text
 from http_util import user_friendly_message
 from radarr import RadarrClient
-from seerr import ISSUE_STATUS_RESOLVED, PlexTokenInvalidError, SeerrClient
+from seerr import (ISSUE_STATUS_RESOLVED, PlexTokenInvalidError, SeerrClient,
+                   has_4k_copy)
 from radarr import PREVIEW_UNKNOWN_MOVIE
 from sonarr import PREVIEW_UNKNOWN, PREVIEW_UNKNOWN_SCOPE, SonarrClient
 from store import UserStore
@@ -654,6 +656,27 @@ RADARR_NOT_CONFIGURED = "Radarr: not configured."
 SONARR_NOT_CONFIGURED = "Sonarr: not configured."
 
 
+def four_k_line(bot_data: dict, fix: "_FixContext") -> str:
+    """Interim, until each server is known: for a title with a 4K copy, the
+    Admin's line naming the server the Fix acts on (the panel's Radarr for a
+    movie, Sonarr for a show) by its address's host. Empty for a title with
+    no 4K copy, or when that server is not connected."""
+    if not fix.has_4k_copy:
+        return ""
+    client = bot_data.get("radarr" if fix.media.get("type") == "movie"
+                          else "sonarr")
+    if client is None:
+        return ""
+    try:
+        host = urlsplit(getattr(client, "base_url", "") or "").hostname
+    except ValueError:
+        host = None
+    where = (f"{host}, the server set up on the panel" if host
+             else "the server set up on the panel")
+    return (f"⚠️ This title also has a 4K copy. This Fix acts on the copy "
+            f"on {where}.")
+
+
 def _arr_refusal(bot_data: dict, media: dict) -> str:
     """The empty string when the download system for the title's kind (Radarr
     for a movie, Sonarr for an episode) is connected, else the line that says
@@ -689,6 +712,7 @@ async def tk_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         [InlineKeyboardButton("⬅️ Back", callback_data=f"{_back_prefix_for(_card_origin(q.message))}:{ticket_id}")],
     ])
     target = ""
+    four_k = ""
     refusal = ""
     subtitle_actions = False
     whole = False
@@ -717,6 +741,7 @@ async def tk_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 # The line is the Ticket's own kind: a missing arr for that
                 # kind says so, and the other kind's arr is never mentioned.
                 target = _arr_refusal(ctx.bot_data, fix_ctx.media) or target
+                four_k = four_k_line(ctx.bot_data, fix_ctx)
             elif err is not None and err.startswith(_FETCH_FAILED):
                 target = PREVIEW_UNKNOWN_FILE
             elif err is not None:
@@ -761,6 +786,7 @@ async def tk_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await q.edit_message_text(
         f"🔧 Fix #{ticket_id} - how?\n"
         + (f"{target}\n" if target else "")
+        + (f"{four_k}\n" if four_k else "")
         + warning,
         reply_markup=kb,
     )
@@ -1030,6 +1056,7 @@ class _FixContext:
     issue_type: Optional[int] = None   # the Ticket's Issue type (Seerr's number)
     reporter_id: Optional[int] = None  # the Reporter's Seerr user id
     specials: bool = False  # season 0, no episode: whole_specials answered True
+    has_4k_copy: bool = False  # Seerr's status4k for the title (has_4k_copy)
 
     @property
     def whole(self) -> bool:
@@ -1137,7 +1164,9 @@ async def resolve_fix_context(
                        rating_key=getattr(ticket, "rating_key", None),
                        issue_type=getattr(ticket, "issue_type", None),
                        reporter_id=getattr(ticket, "created_by_id", None),
-                       specials=specials), None
+                       specials=specials,
+                       has_4k_copy=has_4k_copy(
+                           getattr(ticket, "status_4k", None))), None
 
 
 async def _reporter_telegram_id(store: UserStore,
@@ -1381,6 +1410,9 @@ async def _confirm_whole_fix(q, ctx: ContextTypes.DEFAULT_TYPE,
         button = f"✅ {action_name} {scope.count_text}"
     text = (f"⚠️ {action_name} for #{ticket_id}\n{fix.label}\n"
             f"{scope.line}\n\n{will}")
+    four_k = four_k_line(ctx.bot_data, fix)
+    if four_k:
+        text += f"\n{four_k}"
     kb = InlineKeyboardMarkup([[
         InlineKeyboardButton(
             button,

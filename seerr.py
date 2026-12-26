@@ -119,6 +119,14 @@ MEDIA_STATUS_DELETED = 7
 COVERED_STATUSES = (MEDIA_STATUS_PENDING, MEDIA_STATUS_PROCESSING,
                     MEDIA_STATUS_AVAILABLE)
 
+
+def has_4k_copy(status_4k) -> bool:
+    """Whether Seerr's status4k says the title has a 4K copy: any known
+    status other than unknown (requested, on its way, here, or marked
+    deleted or blocklisted). None (not sent) counts as no 4K copy."""
+    return (isinstance(status_4k, int) and not isinstance(status_4k, bool)
+            and status_4k != MEDIA_STATUS_UNKNOWN)
+
 # Webhook notification-type bits the bot handles, with the label Seerr's UI
 # shows for each checkbox. Excludes ISSUE_REOPENED (optional: it only reopens the follow-up record) and
 # MEDIA_AUTO_REQUESTED (silent). The /status webhook check uses it to flag
@@ -321,6 +329,7 @@ class IssueListItem:
                                # SPECIALS_MARK (left out of `description`);
                                # None when the report was not read (list_issues,
                                # or Seerr sent no comments).
+    status_4k: Optional[int] = None   # media.status4k; get_issue only.
 
 
 class SeerrClient:
@@ -782,6 +791,7 @@ class SeerrClient:
             created_by_email=created_by.get("email") or None,
             created_by_plex_username=created_by.get("plexUsername") or None,
             specials_marked=specials_marked,
+            status_4k=media.get("status4k"),
         )
 
     async def get_media_title(self, media_type: str, tmdb_id: int) -> tuple[str, str]:

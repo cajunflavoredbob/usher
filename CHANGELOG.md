@@ -12,6 +12,7 @@ A release's `### For users` section is what Users get in the What's new message,
 ### Changed
 
 - **Pick seasons on a show's page**: a show on its way or partly here with two or more seasons left now offers Pick seasons, which follows Request remaining seasons, each on its own row, on its title page and on its available notice. It opens the season picker with only the seasons not yet here or requested, and the same confirm, 4K choice and submit a new show uses. A User whose season limit is smaller than the seasons left is no longer offered Request remaining seasons, which could only fail, and sees only Pick seasons. When a Request is refused because it asks for more seasons than the limit allows, the reply says its limit and that it can never fit, instead of saying the limit frees up.
+- **A Ticket on a title with a 4K copy waits for the Admin**: until Usher knows each Radarr and Sonarr Seerr has, a Fix acts on the one set up on the panel, which may not hold the copy the Reporter watched. So when Seerr says the title has a 4K copy (any 4K status but unknown), a Reporter who may Auto-fix is not offered it: the Ticket is filed for the Admin and the Reporter is told the admin will look at it. The Admin's Fix menu, and the confirm of a whole-season or whole-show Fix, add a line saying the title also has a 4K copy and naming the server the Fix acts on by its address's host. Titles with no 4K copy work as before.
 
 ### Fixed
 
@@ -54,6 +55,7 @@ A release's `### For users` section is what Users get in the What's new message,
 ### For users
 
 - A show that is partly here now has a Pick seasons button to request just the seasons you choose.
+- Reports on some titles now go straight to the admin instead of offering Auto-fix.
 
 ## [0.32.0] - 2026-12-22
 
