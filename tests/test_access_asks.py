@@ -128,7 +128,7 @@ async def test_send_creates_one_open_ask_and_one_admin_dm(fresh_store):
     assert _callbacks(kwargs["reply_markup"]) == [
         f"{ACCESS_APPROVE}:{ask_id}", f"{ACCESS_IGNORE}:{ask_id}"]
     assert "Sent to the Admin" in upd.callback_query.edits[-1]["text"]
-    assert "already have an Invite or access" in upd.callback_query.edits[-1]["text"]
+    assert "If they answer your ask" in upd.callback_query.edits[-1]["text"]
 
 
 async def test_the_admin_dm_is_not_recorded_in_the_admins_button_history(fresh_store):

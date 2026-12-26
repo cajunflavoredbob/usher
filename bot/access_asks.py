@@ -295,9 +295,9 @@ async def _send(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                    "Send it again?", _preview_markup())
         return
     forget_sign_in(ctx)
-    await show("📨 Sent to the Admin. If they invite you, or find you already "
-               "have an Invite or access, you'll get a message here saying "
-               "what to do next.", _end(hub))
+    await show("📨 Sent to the Admin. If they answer your ask, you'll get a "
+               "message here saying what to do next. An Invite can also just "
+               "arrive by email from Plex.", _end(hub))
 
 
 async def access_ask_ignore(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
