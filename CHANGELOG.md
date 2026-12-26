@@ -49,7 +49,7 @@ A release's `### For users` section is what Users get in the What's new message,
 - **A newly typed key beats a ticked "Remove the saved key" box**: typing a new key and ticking the box now saves the new key instead of removing the key, and the Radarr, Sonarr and Bazarr Test buttons use the typed key too.
 - **The Seerr page's webhook steps can be followed in order**: the page and README now say to copy the URL into Seerr first, then Generate a secret, Copy it, paste it into Seerr and Save in Usher, and what to do when the Save is refused.
 - **A report's Auto-fix acts on the show the report names**: in /issue, a show's season lookup that finishes after another title on the list was tapped, a newer search or report started, or the report was cancelled or timed out, now changes nothing and says nothing, failed or not. The Auto-fix offer is no longer sent when a new /issue in the same chat replaced the report while the transcode tip was looked up. Before, tapping one show and then another while the first lookup was slower filed the Ticket on the second show but deleted and searched the first show's episode. The Auto-fix confirm now names the show, season and episode.
-- **An older /issue search that finishes last no longer replaces the newer list**: a search overtaken by a newer search or report while it runs is dropped without a word, and a failed one no longer ends the newer report.
+- **An older /issue search that finishes last no longer replaces the newer list**: a search overtaken by a newer search or report, or cancelled, while it runs is dropped without a word, and a failed one no longer ends the newer report.
 
 ### For users
 

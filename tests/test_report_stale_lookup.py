@@ -1,6 +1,6 @@
-"""#219: a Seerr lookup in the report flow that finishes after the report
-moved on (another title tapped, a newer search, a /cancel) changes nothing
-and ends quietly, so the filed Ticket and its Auto-fix act on the title the
+"""#219: a title search or season lookup in the report flow that finishes
+after the report moved on (another title tapped, a newer search, a /cancel)
+changes nothing and ends quietly, so the filed Ticket and its Auto-fix act on the title the
 report names. The Auto-fix confirm names the show, season and episode."""
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from bot.callback_prefixes import (ISSUE_TYPE, TICKET_AUTOFIX_CONFIRM,
                                    TICKET_AUTOFIX_OFFER, TICKET_EPISODE,
                                    TICKET_MEDIA, TICKET_RESEARCH_PARENT,
                                    TICKET_SEASON)
-from bot.shared import PICK_MEDIA, PICK_SEASON
+from bot.shared import ISSUE_OWNER_KEY, PICK_MEDIA, PICK_SEASON, claim_draft
 from bot.ticket_flow import (ticket_confirm_autofix, ticket_description,
                              ticket_offer_autofix, ticket_pick_episode,
                              ticket_pick_media, ticket_pick_season,
@@ -249,6 +249,22 @@ async def test_an_older_search_that_finishes_last_does_not_replace_the_newer_lis
         return_value=(SEASONS[SHOW_B.tmdb_id], TVDB[SHOW_B.tmdb_id]))
     assert await ticket_pick_media(_tap(button.callback_data), ctx) == PICK_SEASON
     assert ctx.user_data["media"]["title"] == "Show B"
+
+
+async def test_a_search_that_finishes_after_a_cancel_changes_nothing():
+    ctx = _ctx()
+    ctx.user_data.pop("search_results")
+    release_old = _slow_searches(ctx)
+    old = make_update(text="old", user_id=USER)
+    claim_draft(ctx, old, ISSUE_OWNER_KEY)
+    old_task = asyncio.ensure_future(ticket_title(old, ctx))
+    await asyncio.sleep(0)
+    cancel = make_update(text="/cancel", user_id=USER)
+    assert await ticket_cancel(cancel, ctx) == ConversationHandler.END
+    release_old.set()
+    assert await old_task is None
+    assert old.effective_message.reply_calls == []
+    assert "search_results" not in ctx.user_data
 
 
 async def test_an_older_search_that_fails_last_does_not_end_the_newer_list():

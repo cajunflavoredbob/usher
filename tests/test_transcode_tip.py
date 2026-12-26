@@ -366,8 +366,7 @@ async def test_a_report_replaced_in_the_same_chat_during_the_lookup_ends_quietly
     ctx.user_data["search_version"] = 3
 
     async def bumps(*a, **k):
-        # A new /issue in this chat bumps the version (the only bump a
-        # report waiting for its description can meet).
+        # A new /issue in this chat bumps the version.
         ctx.user_data["search_version"] = 4
         return "100"
 

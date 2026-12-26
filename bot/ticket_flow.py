@@ -428,18 +428,25 @@ async def _show_search_results(
     messages or `query.edit_message_text` for edits. `user_id` is needed
     to record the menu in the button gate's history. A search failure in a
     report started from the Tickets Hub carries Try again and the back
-    button. A search that a newer search or report overtook while it ran
-    ends quietly (returns None) and leaves the newer one alone.
+    button. A search that a newer search or report overtook while it ran,
+    or whose draft was cleared meanwhile (a /cancel or a timeout), ends
+    quietly (returns None) and leaves the newer one alone.
 
     The search's version is taken before the search runs and carried in
     callback_data, so a tap on an older list can't pull the wrong tmdb_id
     from a newer search_results dict."""
     seerr: SeerrClient = ctx.bot_data["seerr"]
     version = _bump_version(ctx)
+    draft = draft_identity(ctx, ISSUE_OWNER_KEY)
+
+    def stale() -> bool:
+        return (_current_version(ctx) != version
+                or draft_identity(ctx, ISSUE_OWNER_KEY) != draft)
+
     try:
         results = await seerr.search(query, limit=SEARCH_RESULT_LIMIT)
     except Exception as exc:
-        if _current_version(ctx) != version:
+        if stale():
             return None
         logger.exception("search failed")
         text = f"Search failed. {user_friendly_message(exc)}"
@@ -447,7 +454,7 @@ async def _show_search_results(
         await reply_end(ctx, reply_method, text, hub, TICKETS_REPORT,
                         user_id=user_id)
         return ConversationHandler.END
-    if _current_version(ctx) != version:
+    if stale():
         return None
     if not results:
         await reply_method(
@@ -994,7 +1001,7 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
         return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,
                                            ISSUE_OWNER_KEY)
     if _current_version(ctx) != version:
-        # A new /issue in this chat replaced the report meanwhile.
+        # A newer report in this chat replaced this one meanwhile.
         return None
     if subtitle_offer:
         return await _offer_subtitle_fix(update, ctx, recent, remaining_msg,
