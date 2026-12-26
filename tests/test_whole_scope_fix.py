@@ -37,10 +37,15 @@ SERIES = {"id": 8, "tvdbId": 42, "title": "Show"}
 # --- a Sonarr on a fake transport ------------------------------------------------
 
 
-def _ep(eid, season, number, file_id=None):
+AIRED = "2020-01-01T00:00:00Z"
+
+
+def _ep(eid, season, number, file_id=None, *, monitored=True, aired=AIRED):
+    """A Sonarr episode row; `aired` is its airDateUtc (None for none)."""
     return {"id": eid, "seriesId": 8, "seasonNumber": season,
             "episodeNumber": number, "title": f"E{number}",
-            "hasFile": file_id is not None, "episodeFileId": file_id or 0}
+            "hasFile": file_id is not None, "episodeFileId": file_id or 0,
+            "monitored": monitored, "airDateUtc": aired}
 
 
 class FakeSonarr:

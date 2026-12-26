@@ -763,14 +763,16 @@ async def _read_reporter(ctx, fix) -> Optional[TicketReporter]:
 
 def _reporter_question(fix) -> str:
     """The comment that asks the Reporter whether the Ticket is resolved,
-    naming what was replaced: a movie, one episode, the several episodes
-    that shared one file, or, for a whole season or whole show, the count of
-    episodes that were replaced (the ones whose file Usher deleted)."""
+    naming what was replaced: a movie, one episode or the several episodes
+    that shared one file. For a whole season or whole show it counts the
+    episodes the poll waited on (those whose file Usher deleted and the
+    missing ones it searched), each with a file by the time it is asked."""
     count = len(fix.tracked_episode_ids())
     if fix.sonarr_season is not None:
-        what = (f"{count} episode{'' if count == 1 else 's'} "
-                f"of {fix.label}")
-    elif count > 1:
+        return (f"Got a new file for {count} episode{'' if count == 1 else 's'} "
+                f"of {fix.label}. Is it working now? Reply here if not, or "
+                "close the Ticket if it is.")
+    if count > 1:
         what = (f"{fix.label} and the {count - 1} other "
                 f"episode{'' if count == 2 else 's'} in the same file")
     else:

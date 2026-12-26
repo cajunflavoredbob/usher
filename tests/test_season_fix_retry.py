@@ -1,7 +1,7 @@
 """A whole-season Fix whose search failed can be run again: a scope where no
-episode has a file searches those episodes and deletes nothing, and one
-with files left deletes them and searches them with every episode that has
-no file. A search that fails after a delete says the file is gone, and the
+episode has a file searches its missing episodes and deletes nothing, and
+one with files left deletes them and searches them with every missing
+episode. A search that fails after a delete says the file is gone, and the
 Admin's Progress card offers Try again, which keeps that card's text. A
 settings save mid-run leaves the client the Fix holds open. A long
 whole-season result still fits one message, and its counts match what ran."""
@@ -81,7 +81,7 @@ async def test_a_second_run_after_a_failed_search_searches_the_episodes_with_no_
                                 "episode_ids": [1, 2, 3]}
 
 
-async def test_try_again_after_a_partly_failed_run_deletes_the_file_left_and_searches_every_episode():
+async def test_a_second_run_after_a_partly_failed_run_deletes_the_file_left_and_searches_every_episode():
     fake = _DroppingSonarr(_season_one(), fail_search=True, fail_delete={13})
     first = await fake.client.auto_fix_scope(42, 1)
     assert first.search_failed and fake.deleted == [11, 12]
@@ -95,7 +95,7 @@ async def test_try_again_after_a_partly_failed_run_deletes_the_file_left_and_sea
     assert second.poll_info["episode_ids"] == [1, 2, 3]
 
 
-async def test_a_failed_search_names_the_episodes_with_no_file_it_covered():
+async def test_a_failed_search_counts_the_episodes_with_no_file_it_covered():
     fake = FakeSonarr([_ep(1, 1, 1, 11), _ep(2, 1, 2)], fail_search=True)
     result = await fake.client.auto_fix_scope(42, 1)
     assert ("deleted 1 episode file, but the search for 2 episodes (1 with no "
@@ -127,7 +127,7 @@ async def test_a_scope_with_no_file_reads_as_a_search_of_its_episodes():
     scope, err = await fake.client.read_scope(42, 2)
     assert err is None
     assert scope.search_only and scope.files == 0
-    assert scope.line == "Season 2: 2 episodes with no file"
+    assert scope.line == "Season 2: 2 missing episodes"
     assert await fake.client.describe_scope(42, 2) == scope.line
 
 
@@ -161,9 +161,9 @@ async def test_the_fix_button_on_a_season_with_no_file_confirms_a_search_that_de
     upd = make_update(callback_data=f"{TK_FIX_REDOWNLOAD}:42", user_id=ADMIN)
     await tk_fix_redownload(upd, ctx)
     edit = upd.callback_query.edits[-1]
-    assert "This will search 3 episodes with no file. Nothing is deleted." in edit["text"]
+    assert "This will search 3 missing episodes. Nothing is deleted." in edit["text"]
     assert _flat(edit["reply_markup"])[0] == (
-        "✅ Search 3 episodes with no file", f"{TK_FIX_CONFIRM}:42:d:0")
+        "✅ Search 3 missing episodes", f"{TK_FIX_CONFIRM}:42:d:0")
     ctx.bot_data["sonarr"].auto_fix_scope.assert_not_called()
 
 
@@ -285,8 +285,9 @@ async def test_the_try_again_line_of_a_whole_season_says_what_it_searches():
     await tk_fix_confirm(upd, ctx)
     final = ctx.bot.edit_message_text.call_args.kwargs["text"]
     assert final.endswith(
-        "The search must be started again: tap Try again to search every "
-        "episode with no file (any file still left is deleted first).")
+        "The search must be started again: tap Try again to run Redownload "
+        "again: it deletes any file still left and, once one is deleted or "
+        "when none is left, searches those episodes and every missing one.")
 
 
 async def test_a_partial_fix_that_searched_gets_no_try_again():

@@ -1186,7 +1186,8 @@ async def enqueue_fix_completion(
         kwargs["radarr_movie_id"] = poll_info.get("movie_id")
     else:
         # poll_info carries series_id/episode_id plus episode_ids (every
-        # episode the deleted file held), stored in expected_episode_ids.
+        # episode the deleted file held, or every episode a whole-scope Fix
+        # searched), stored in expected_episode_ids.
         kwargs["sonarr_series_id"] = poll_info.get("series_id")
         kwargs["sonarr_episode_id"] = poll_info.get("episode_id")
         kwargs["expected_episode_ids"] = poll_info.get("episode_ids")
@@ -1343,8 +1344,9 @@ async def _confirm_whole_fix(q, ctx: ContextTypes.DEFAULT_TYPE,
     episode files it would delete and shows the count with a confirm button
     (which carries that count) and Cancel (the Ticket card, as the Fix menu's
     Back goes). Nothing is deleted or searched here. A scope the download
-    system can't read, or one with no file in it, ends with the reason and a
-    Ticket back button. `confirmed_files` is the count the Admin's tapped
+    system can't read, or one with no file to delete and no missing episode
+    (monitored, aired, no file), ends with the reason and a Ticket back
+    button. `confirmed_files` is the count the Admin's tapped
     confirm button named: when the scope still holds that many files this
     shows nothing and returns True (go ahead); otherwise it shows the screen
     again with the count as it is now and returns False."""
@@ -1545,9 +1547,10 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
         if result.search_failed:
             # Redownload, where a one-file Mark Failed would blocklist the
             # same release again.
-            how = ("tap Try again to search every episode with no file (any "
-                   "file still left is deleted first)" if fix.whole
-                   else "tap Try again")
+            how = ("tap Try again to run Redownload again: it deletes any "
+                   "file still left and, once one is deleted or when none is "
+                   "left, searches those episodes and every missing one"
+                   if fix.whole else "tap Try again")
             tail = f"\n\n{search_again_text(how)}"
             markup = InlineKeyboardMarkup([[try_again_button(
                 f"{TK_FIX_REDOWNLOAD}:{ticket_id}")]])

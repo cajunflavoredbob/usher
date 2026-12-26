@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Callable, Optional
 
 import httpx
 
@@ -45,6 +45,14 @@ class SonarrEpisode:
     title: str
     has_file: bool
     episode_file_id: Optional[int]
+    monitored: bool = True
+    air_date: Optional[datetime] = None     # airDateUtc, None when unknown
+
+    def is_missing(self, now: datetime) -> bool:
+        """Missing as Sonarr calls it: monitored, aired by `now` (airDateUtc
+        at or before it), and with no file."""
+        return (not self.has_file and self.monitored
+                and self.air_date is not None and self.air_date <= now)
 
 
 def _plural(n: int, noun: str) -> str:
@@ -60,9 +68,12 @@ class _GrabFailed(Exception):
 class FixScope:
     """A whole season (`season` set, 0 for the Specials) or a whole show
     (`season` None), for the Admin's whole-scope Fix: `episodes` holds the
-    episodes with a file to delete, `missing` the episodes with no file.
-    An episode listed with a file but no file id is in neither. The Fix
-    searches both lists; with `episodes` empty it only searches."""
+    episodes with a file to delete, `missing` the missing episodes
+    (monitored, already aired, no file). An episode listed with a file but
+    no file id, and one with no file that is unaired, undated or unmonitored,
+    is in neither. The Fix searches `missing` and the episodes of `episodes`
+    whose file it deleted, once at least one file is deleted; with
+    `episodes` empty it only searches `missing`."""
     series: SonarrSeries
     season: Optional[int]
     episodes: list[SonarrEpisode]
@@ -87,9 +98,9 @@ class FixScope:
     @property
     def count_text(self) -> str:
         """"10 episode files across 1 season", as the confirm step says it,
-        or "3 episodes with no file" for a search-only scope."""
+        or "3 missing episodes" for a search-only scope."""
         if self.search_only:
-            return f"{_plural(len(self.missing), 'episode')} with no file"
+            return f"{_plural(len(self.missing), 'missing episode')}"
         return (f"{_plural(self.files, 'episode file')} across "
                 f"{_plural(self.seasons, 'season')}")
 
@@ -140,9 +151,9 @@ def _searched_text(ids: list[int], missing: list[SonarrEpisode]) -> str:
     return text
 
 
-def _parse_date_added(value) -> Optional[datetime]:
-    """An ISO 8601 dateAdded as an aware UTC time (one without an offset is
-    read as UTC), or None."""
+def _parse_utc(value) -> Optional[datetime]:
+    """An ISO 8601 time (dateAdded, airDateUtc) as an aware UTC time (one
+    without an offset is read as UTC), or None."""
     if not isinstance(value, str):
         return None
     try:
@@ -171,8 +182,11 @@ def _sibling_note(siblings: "list[SonarrEpisode]") -> str:
 
 
 class SonarrClient:
-    def __init__(self, base_url: str, api_key: str, timeout: float = 10.0):
+    def __init__(self, base_url: str, api_key: str, timeout: float = 10.0,
+                 clock: Optional[Callable[[], datetime]] = None):
         self.base_url = base_url.rstrip("/")
+        # "Now" for which episodes have aired.
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._client = httpx.AsyncClient(
             base_url=f"{self.base_url}/api/v3",
             headers={"X-Api-Key": api_key, "Accept": "application/json"},
@@ -223,6 +237,8 @@ class SonarrClient:
                 title=e.get("title", "?"),
                 has_file=bool(e.get("hasFile")),
                 episode_file_id=e.get("episodeFileId") if e.get("hasFile") else None,
+                monitored=bool(e.get("monitored")),
+                air_date=_parse_utc(e.get("airDateUtc")),
             ))
         return out
 
@@ -246,6 +262,8 @@ class SonarrClient:
                 title=e.get("title", "?"),
                 has_file=has_file,
                 episode_file_id=e.get("episodeFileId") if has_file else None,
+                monitored=bool(e.get("monitored")),
+                air_date=_parse_utc(e.get("airDateUtc")),
             ))
         return out
 
@@ -264,7 +282,7 @@ class SonarrClient:
                 continue
             if f.get("seriesId") not in (None, series_id):
                 continue
-            out.append(_parse_date_added(f.get("dateAdded")))
+            out.append(_parse_utc(f.get("dateAdded")))
         return out
 
     async def delete_episode_file(self, episode_file_id: int,
@@ -523,9 +541,9 @@ class SonarrClient:
     # NOTE: the old whole-season workflow (auto_fix_season / SeasonSearch /
     # season_files_present) was removed in 0.12.0 as dead code. The Admin's
     # whole-scope workflow is below (read_scope, _run_scope_workflow): it
-    # writes one poll_info naming every touched episode, and the pending row
-    # keeps the run's season (0 for a whole show or the Specials) in
-    # sonarr_season.
+    # writes one poll_info naming every episode it asks to search, and the
+    # pending row keeps the run's season (0 for a whole show or the
+    # Specials) in sonarr_season.
 
     async def mark_failed_episode(
         self, tvdb_id: int, season: int, episode: int
@@ -547,11 +565,12 @@ class SonarrClient:
     ) -> tuple[Optional[FixScope], Optional[FixResult]]:
         """The episodes of one season (season >= 1), of the Specials
         (season 0) or of every season from 1 up (season None): those with a
-        file and a file id in `episodes`, those with no file in `missing`.
-        Specials of a whole show are left out. Returns (scope, None), or
-        (None, a failed FixResult saying why): the show or its episodes
-        can't be read, or both lists are empty (no episode in scope, or
-        each one listed with a file but no file id)."""
+        file and a file id in `episodes`, the missing ones (monitored, aired,
+        no file) in `missing`. Specials of a whole show are left out.
+        Returns (scope, None), or (None, a failed FixResult saying why): the
+        show or its episodes can't be read, or both lists are empty (no
+        episode in scope, each one listed with a file but no file id, or no
+        file to delete and no missing episode)."""
         try:
             series = await self.get_series_by_tvdb(tvdb_id)
         except APIError as exc:
@@ -574,10 +593,16 @@ class SonarrClient:
                   else e.season >= 1)),
             key=lambda e: (e.season, e.episode or 0))
         episodes = [e for e in in_scope if e.has_file and e.episode_file_id]
-        missing = [e for e in in_scope if not e.has_file]
+        now = self._clock()
+        missing = [e for e in in_scope if e.is_missing(now)]
         if not episodes and not missing:
             where = ("the Specials" if season == 0
                      else _scope_name(season, "the show"))
+            if any(not e.has_file for e in in_scope):
+                return None, FixResult.failed(
+                    f"No episode in {where} has a file to delete, and none "
+                    "with no file has aired and is wanted yet, so there is "
+                    "nothing to fix.")
             if in_scope:
                 return None, FixResult.failed(
                     f"The download system lists a file for each episode in "

@@ -224,21 +224,21 @@ def test_question_names_the_other_episodes_in_a_shared_file():
 
 def test_question_names_a_whole_season_and_its_episode_count():
     assert autofix_poll._reporter_question(_tv(24, season=2)).startswith(
-        "Replaced 24 episodes of Example Show (2026) - S02. ")
+        "Got a new file for 24 episodes of Example Show (2026) - S02. ")
 
 
 def test_question_names_a_single_episode_season_in_the_singular():
     assert autofix_poll._reporter_question(
         _tv(1, season=2, label="Example Show (2026) - S02")).startswith(
-        "Replaced 1 episode of Example Show (2026) - S02. ")
+        "Got a new file for 1 episode of Example Show (2026) - S02. ")
 
 
 def test_question_names_a_whole_show_and_its_episode_count():
     fix = _tv(120, season=0, label="Example Show (2026)")
     assert autofix_poll._reporter_question(fix).startswith(
-        "Replaced 120 episodes of Example Show (2026). ")
+        "Got a new file for 120 episodes of Example Show (2026). ")
     assert autofix_poll._reporter_question(_tv(1, season=1)).startswith(
-        "Replaced 1 episode of ")
+        "Got a new file for 1 episode of ")
 
 
 async def test_unknown_admin_account_adds_no_comment():
