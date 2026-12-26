@@ -8,11 +8,14 @@ from typing import Optional
 
 import httpx
 
+import http_util
 from fix_result import (FixResult, file_name_of, file_size_of, ReleaseFingerprint, build_fingerprint,
-                        find_grab_for_import, parse_queue_records)
+                        find_grab_for_import, grab_marked_failed,
+                        parse_queue_records, still_removing_text)
 from media_languages import FileLanguages, from_file_record
-from http_util import (APIError, NotFoundAPIError, execute, json_or_raise,
-                       user_friendly_message)
+from http_util import (AmbiguousWriteError, APIError, DeleteOutcome,
+                       NotFoundAPIError, TransientAPIError, delete_file,
+                       execute, json_or_raise, user_friendly_message)
 
 logger = logging.getLogger("usher." + __name__)
 
@@ -229,24 +232,37 @@ class SonarrClient:
             out.append(_parse_date_added(f.get("dateAdded")))
         return out
 
-    async def delete_episode_file(self, episode_file_id: int) -> None:
-        await execute(self._client, "DELETE", f"/episodefile/{episode_file_id}",
-                      service=_SERVICE)
+    async def delete_episode_file(self, episode_file_id: int,
+                                  episode_id: int) -> DeleteOutcome:
+        """Delete an episode's file, sent once and waited out (see
+        http_util.delete_file)."""
+        return await delete_file(
+            self._client, f"/episodefile/{episode_file_id}", service=_SERVICE,
+            has_file=lambda: self.episode_has_file(episode_id))
 
     async def trigger_episode_search(self, episode_ids: list[int]) -> None:
         await execute(self._client, "POST", "/command", service=_SERVICE,
                       json={"name": "EpisodeSearch", "episodeIds": episode_ids})
 
 
-    async def _file_is_gone(self, exc: APIError, has_file) -> bool:
-        """After a failed delete: True when a re-fetch shows the file is
-        already gone (usually the delete landed and only its reply was lost)."""
+    async def _mark_grab_failed(self, episode_id: int, grab: dict) -> None:
+        """POST /history/failed for the grab. When its answer is lost, the
+        episode's history is read again: raises the error unless it shows the
+        grab marked failed."""
         try:
-            return not await has_file()
-        except APIError as recheck_exc:
-            logger.warning("%s: delete failed (%s) and the re-check failed too (%s)",
-                           _SERVICE, exc.user_message, recheck_exc.user_message)
-            return False
+            await execute(self._client, "POST", f"/history/failed/{grab['id']}",
+                          service=_SERVICE)
+        except (AmbiguousWriteError, TransientAPIError) as exc:
+            try:
+                records, _ = await self._episode_history(episode_id)
+                landed = grab_marked_failed(records, grab)
+            except APIError as recheck_exc:
+                logger.warning("%s: blocklist answer lost (%s) and the re-check "
+                               "failed too (%s)", _SERVICE, exc.user_message,
+                               recheck_exc.user_message)
+                landed = False
+            if not landed:
+                raise
 
     async def _episode_history(self, episode_id: int) -> "tuple[list[dict], Optional[dict]]":
         """Newest-first history for one episode and the grab behind the
@@ -366,28 +382,33 @@ class SonarrClient:
                 if history_exc is not None:
                     raise history_exc
                 if grab is not None:
-                    await execute(self._client, "POST", f"/history/failed/{grab['id']}",
-                                  service=_SERVICE)
+                    await self._mark_grab_failed(match.id, grab)
                     steps.append("blocklist")
                     blocklisted = True
             except APIError as exc:
                 return FixResult.failed(f"Couldn't blocklist release {user_friendly_message(exc)}")
 
         if match.has_file and match.episode_file_id:
-            try:
-                await self.delete_episode_file(match.episode_file_id)
-                steps.append("delete")
-            except APIError as exc:
-                # DELETE is retried after a timeout; when the first attempt
-                # landed, the retry gets a 404. Re-check before giving up.
-                if await self._file_is_gone(exc, lambda: self.episode_has_file(match.id)):
-                    steps.append("delete")
-                else:
-                    prefix = "Blocklisted release but " if blocklisted else ""
-                    return FixResult.partial(
-                        f"{prefix}couldn't delete file {user_friendly_message(exc)}",
-                        steps_done=steps, poll_info=poll_info, before=before,
-                    )
+            outcome = await self.delete_episode_file(match.episode_file_id,
+                                                     match.id)
+            if outcome.status == "refused":
+                reason = user_friendly_message(outcome.error)
+                if not blocklisted:
+                    return FixResult.failed(
+                        f"Couldn't delete the file {reason}. Nothing was changed.")
+                return FixResult.partial(
+                    f"Blocklisted release but couldn't delete file {reason}",
+                    steps_done=steps, poll_info=poll_info, before=before,
+                )
+            if outcome.status == "still_deleting":
+                steps.append("deleting")
+                text = still_removing_text(http_util.DELETE_WAIT_S)
+                return FixResult.partial(
+                    f"Blocklisted release but {text}" if blocklisted
+                    else text[0].upper() + text[1:],
+                    steps_done=steps, poll_info=poll_info, before=before,
+                )
+            steps.append("delete")
 
         try:
             await self.trigger_episode_search(episode_ids)
@@ -404,18 +425,18 @@ class SonarrClient:
         also = (f" It also held {', '.join(episode_code(e) for e in siblings)},"
                 " searched again too." if siblings else "")
         title = f' "{match.title}"' if match.title and match.title != "?" else ""
+        which = f"'{series.title}' {episode_code(match)}{title}"
+        deleted = "delete" in steps
         if blocklist:
             prefix = ("Blocklisted current release, " if blocklisted
                       else "Couldn't identify the release, so it wasn't blocklisted; ")
-            message = (
-                f"{prefix}deleted '{series.title}' {episode_code(match)}{title} "
-                f"file, and triggered re-search.{also}"
-            )
+            did = (f"deleted {which} file" if deleted
+                   else f"found no file of {which} to delete")
+            message = f"{prefix}{did}, and triggered re-search.{also}"
+        elif deleted:
+            message = f"Deleted {which} file and triggered re-search.{also}"
         else:
-            message = (
-                f"Deleted '{series.title}' {episode_code(match)}{title} file "
-                f"(if any) and triggered re-search.{also}"
-            )
+            message = f"No file of {which} to delete; triggered re-search."
         return FixResult.success(message, steps_done=steps, poll_info=poll_info,
                                  before=before)
 
@@ -598,6 +619,7 @@ class SonarrClient:
         reasons: list[str] = []
         grabs: dict = {}        # grab key -> True when blocklisted, False when it failed
         blocklisted = 0
+        still_removing = 0
         for group in by_file.values():
             anchor = group[0]
             grab = None
@@ -607,9 +629,7 @@ class SonarrClient:
                     if grab is not None:
                         key = grab.get("downloadId") or grab["id"]
                         if key not in grabs:
-                            await execute(
-                                self._client, "POST",
-                                f"/history/failed/{grab['id']}", service=_SERVICE)
+                            await self._mark_grab_failed(anchor.id, grab)
                             grabs[key] = True
                             blocklisted += 1
                         elif not grabs[key]:
@@ -623,28 +643,36 @@ class SonarrClient:
                     failed.extend(group)
                     reasons.append(f"couldn't blocklist {user_friendly_message(exc)}")
                     continue
-            try:
-                await self.delete_episode_file(anchor.episode_file_id)
-            except APIError as exc:
-                if not await self._file_is_gone(
-                        exc, lambda a=anchor: self.episode_has_file(a.id)):
-                    failed.extend(group)
-                    reasons.append(f"couldn't delete a file {user_friendly_message(exc)}")
-                    continue
+            outcome = await self.delete_episode_file(anchor.episode_file_id,
+                                                     anchor.id)
+            if outcome.status == "refused":
+                failed.extend(group)
+                reasons.append(f"couldn't delete a file "
+                               f"{user_friendly_message(outcome.error)}")
+                continue
+            if outcome.status == "still_deleting":
+                still_removing += 1
+                failed.extend(group)
+                reasons.append(still_removing_text(http_util.DELETE_WAIT_S)
+                               .rstrip("."))
+                continue
             touched.extend(group)
         if blocklisted:
             steps.append("blocklist")
         if touched:
             steps.append("delete")
+        if still_removing:
+            steps.append("deleting")
         if not touched and not steps:
             return FixResult.failed(_scope_failure(failed, reasons))
         ids = [e.id for e in touched]
         poll_info = ({"series_id": series.id, "episode_id": ids[0],
                       "episode_ids": ids} if ids else None)
         if not touched:
-            return FixResult.partial(
-                "Blocklisted a release but couldn't delete any file. "
-                + _scope_failure(failed, reasons), steps_done=steps)
+            head = ("Blocklisted a release but couldn't delete any file. "
+                    if blocklisted else "")
+            return FixResult.partial(head + _scope_failure(failed, reasons),
+                                     steps_done=steps)
         try:
             await self.trigger_episode_search(ids)
             steps.append("search")

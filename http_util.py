@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import random
 import re
-from typing import Awaitable, Callable, Optional, TypeVar
+from dataclasses import dataclass
+from typing import Awaitable, Callable, Literal, Optional, TypeVar
 
 import httpx
 
@@ -237,6 +239,82 @@ async def execute(
     return await with_retry(_do, service=service, retries=retries,
                             idempotent=idempotent,
                             post_send_transient=post_send_transient)
+
+
+# A file delete in Radarr or Sonarr answers only after the file is in the
+# Recycle Bin, a full copy when the bin is on another mount. The DELETE is
+# sent once; after a timeout the file is checked every DELETE_POLL_S until it
+# is gone or DELETE_WAIT_S has passed (5 minutes: a 30 GB copy at 100 MB/s).
+DELETE_WAIT_S = 300.0
+DELETE_POLL_S = 5.0
+# Statuses a proxy in front of the app sends while the app may still act.
+_DELETE_UNSURE_STATUSES = {408, 502, 504}
+
+DeleteStatus = Literal["deleted", "refused", "still_deleting"]
+
+
+@dataclass
+class DeleteOutcome:
+    """How a file delete ended: `deleted` (the file is gone), `refused`
+    (the app turned it down or was never reached, and the file is still
+    there), or `still_deleting` (no answer, and the file was still there when
+    the wait limit passed). `error` is the delete's own error, None once
+    deleted."""
+    status: DeleteStatus
+    error: Optional[APIError] = None
+
+
+async def delete_file(
+    client: httpx.AsyncClient,
+    url: str,
+    *,
+    service: str,
+    has_file: Callable[[], Awaitable[bool]],
+    wait_s: Optional[float] = None,
+    poll_s: Optional[float] = None,
+) -> DeleteOutcome:
+    """Send one file DELETE, never resent once it may have reached the app.
+    A refusal is followed by one `has_file` check; a lost or proxy-timed-out
+    answer by a `has_file` check every `poll_s` (DELETE_POLL_S) until the
+    file is gone or `wait_s` (DELETE_WAIT_S) has passed. A failed check is
+    read as the file still being there."""
+    wait_s = DELETE_WAIT_S if wait_s is None else wait_s
+    poll_s = DELETE_POLL_S if poll_s is None else poll_s
+    try:
+        await execute(client, "DELETE", url, service=service,
+                      idempotent=False)
+        return DeleteOutcome("deleted")
+    except AmbiguousWriteError as exc:
+        error: APIError = exc
+    except TransientAPIError as exc:
+        if exc.status_code not in _DELETE_UNSURE_STATUSES:
+            return await _after_refusal(exc, has_file, service)
+        error = exc
+    except APIError as exc:
+        return await _after_refusal(exc, has_file, service)
+    polls = max(1, math.ceil(wait_s / poll_s))
+    for _ in range(polls):
+        await asyncio.sleep(poll_s)
+        if await _gone(has_file, service):
+            return DeleteOutcome("deleted")
+    logger.warning("%s: file still there %.0fs after a delete with no answer",
+                   service, wait_s)
+    return DeleteOutcome("still_deleting", error)
+
+
+async def _after_refusal(exc: APIError, has_file, service: str) -> DeleteOutcome:
+    if await _gone(has_file, service):
+        return DeleteOutcome("deleted")
+    return DeleteOutcome("refused", exc)
+
+
+async def _gone(has_file, service: str) -> bool:
+    try:
+        return not await has_file()
+    except APIError as exc:
+        logger.info("%s: couldn't check the file after a delete: %s",
+                    service, exc.user_message)
+        return False
 
 
 def json_or_raise(r: httpx.Response, *, service: str, what: str,

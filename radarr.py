@@ -7,10 +7,13 @@ from typing import Optional
 
 import httpx
 
+import http_util
 from fix_result import (FixResult, file_name_of, file_size_of, ReleaseFingerprint, build_fingerprint,
-                        find_grab_for_import, parse_queue_records)
+                        find_grab_for_import, grab_marked_failed,
+                        parse_queue_records, still_removing_text)
 from media_languages import FileLanguages, from_file_record
-from http_util import (APIError, execute, json_or_raise,
+from http_util import (AmbiguousWriteError, APIError, DeleteOutcome,
+                       TransientAPIError, delete_file, execute, json_or_raise,
                        user_friendly_message)
 
 logger = logging.getLogger("usher." + __name__)
@@ -80,9 +83,13 @@ class RadarrClient:
             file=mf or None,
         )
 
-    async def delete_movie_file(self, movie_file_id: int) -> None:
-        await execute(self._client, "DELETE", f"/moviefile/{movie_file_id}",
-                      service=_SERVICE)
+    async def delete_movie_file(self, movie_file_id: int,
+                                movie_id: int) -> DeleteOutcome:
+        """Delete the movie's file, sent once and waited out (see
+        http_util.delete_file)."""
+        return await delete_file(
+            self._client, f"/moviefile/{movie_file_id}", service=_SERVICE,
+            has_file=lambda: self.movie_has_file(movie_id))
 
     async def trigger_search(self, movie_id: int) -> None:
         await execute(self._client, "POST", "/command", service=_SERVICE,
@@ -178,15 +185,24 @@ class RadarrClient:
         return from_file_record(movie.get("movieFile"),
                                 movie.get("originalLanguage"))
 
-    async def _file_is_gone(self, exc: APIError, has_file) -> bool:
-        """After a failed delete: True when a re-fetch shows the file is
-        already gone (usually the delete landed and only its reply was lost)."""
+    async def _mark_grab_failed(self, movie_id: int, grab: dict) -> None:
+        """POST /history/failed for the grab. When its answer is lost, the
+        movie's history is read again: raises the error unless it shows the
+        grab marked failed."""
         try:
-            return not await has_file()
-        except APIError as recheck_exc:
-            logger.warning("%s: delete failed (%s) and the re-check failed too (%s)",
-                           _SERVICE, exc.user_message, recheck_exc.user_message)
-            return False
+            await execute(self._client, "POST", f"/history/failed/{grab['id']}",
+                          service=_SERVICE)
+        except (AmbiguousWriteError, TransientAPIError) as exc:
+            try:
+                landed = grab_marked_failed(
+                    await self._movie_history(movie_id), grab)
+            except APIError as recheck_exc:
+                logger.warning("%s: blocklist answer lost (%s) and the re-check "
+                               "failed too (%s)", _SERVICE, exc.user_message,
+                               recheck_exc.user_message)
+                landed = False
+            if not landed:
+                raise
 
     async def _movie_history(self, movie_id: int) -> list:
         # /history/movie is the per-movie endpoint (bare array, newest
@@ -251,28 +267,32 @@ class RadarrClient:
                     raise history_exc
                 grab = find_grab_for_import(records or [])
                 if grab is not None:
-                    await execute(self._client, "POST", f"/history/failed/{grab['id']}",
-                                  service=_SERVICE)
+                    await self._mark_grab_failed(movie.id, grab)
                     steps.append("blocklist")
                     blocklisted = True
             except APIError as exc:
                 return FixResult.failed(f"Couldn't blocklist release {user_friendly_message(exc)}")
 
         if movie.has_file and movie.movie_file_id:
-            try:
-                await self.delete_movie_file(movie.movie_file_id)
-                steps.append("delete")
-            except APIError as exc:
-                # DELETE is retried after a timeout; when the first attempt
-                # landed, the retry gets a 404. Re-check before giving up.
-                if await self._file_is_gone(exc, lambda: self.movie_has_file(movie.id)):
-                    steps.append("delete")
-                else:
-                    prefix = "Blocklisted release but " if blocklisted else ""
-                    return FixResult.partial(
-                        f"{prefix}couldn't delete file {user_friendly_message(exc)}",
-                        steps_done=steps, poll_info=poll_info, before=before,
-                    )
+            outcome = await self.delete_movie_file(movie.movie_file_id, movie.id)
+            if outcome.status == "refused":
+                reason = user_friendly_message(outcome.error)
+                if not blocklisted:
+                    return FixResult.failed(
+                        f"Couldn't delete the file {reason}. Nothing was changed.")
+                return FixResult.partial(
+                    f"Blocklisted release but couldn't delete file {reason}",
+                    steps_done=steps, poll_info=poll_info, before=before,
+                )
+            if outcome.status == "still_deleting":
+                steps.append("deleting")
+                text = still_removing_text(http_util.DELETE_WAIT_S)
+                return FixResult.partial(
+                    f"Blocklisted release but {text}" if blocklisted
+                    else text[0].upper() + text[1:],
+                    steps_done=steps, poll_info=poll_info, before=before,
+                )
+            steps.append("delete")
 
         try:
             await self.trigger_search(movie.id)
@@ -283,12 +303,17 @@ class RadarrClient:
                 steps_done=steps, poll_info=poll_info, before=before,
             )
 
+        deleted = "delete" in steps
         if blocklist:
             prefix = ("Blocklisted current release, " if blocklisted
                       else "Couldn't identify the release, so it wasn't blocklisted; ")
-            message = f"{prefix}deleted '{movie.title}' file, and triggered re-search."
+            did = (f"deleted '{movie.title}' file" if deleted
+                   else f"found no file of '{movie.title}' to delete")
+            message = f"{prefix}{did}, and triggered re-search."
+        elif deleted:
+            message = f"Deleted file and triggered re-search for '{movie.title}'."
         else:
-            message = f"Deleted file (if any) and triggered re-search for '{movie.title}'."
+            message = f"No file to delete; triggered re-search for '{movie.title}'."
         return FixResult.success(message, steps_done=steps, poll_info=poll_info,
                                  before=before)
 

@@ -165,8 +165,8 @@ async def test_mark_failed_skips_blocklist_when_the_import_has_no_download_id():
 
 
 def _stateful_client(*, delete_landed: bool):
-    """Mock Radarr whose first DELETE times out; the retry gets a 404 because
-    the first one landed (delete_landed) or is a plain 404 with the file kept."""
+    """Mock Radarr whose first DELETE times out, after removing the file
+    (delete_landed) or with the file kept; any later DELETE gets a 404."""
     state = {"has_file": True, "deletes": 0}
     requests = []
 
@@ -196,7 +196,7 @@ def _stateful_client(*, delete_landed: bool):
     return client, requests
 
 
-async def test_auto_fix_searches_when_retried_delete_404s_after_landing(monkeypatch):
+async def test_auto_fix_searches_when_a_timed_out_delete_landed(monkeypatch):
     async def _no_sleep(_):
         return None
     monkeypatch.setattr("http_util.asyncio.sleep", _no_sleep)
@@ -209,7 +209,7 @@ async def test_auto_fix_searches_when_retried_delete_404s_after_landing(monkeypa
     assert any(r.url.path == "/api/v3/command" for r in requests)
 
 
-async def test_auto_fix_stays_partial_when_file_still_there_after_failed_delete(monkeypatch):
+async def test_auto_fix_stays_partial_when_file_still_there_after_a_timed_out_delete(monkeypatch):
     async def _no_sleep(_):
         return None
     monkeypatch.setattr("http_util.asyncio.sleep", _no_sleep)
@@ -218,7 +218,8 @@ async def test_auto_fix_stays_partial_when_file_still_there_after_failed_delete(
     await client.close()
 
     assert result.status == "partial"
-    assert "couldn't delete file" in result.message
+    assert "still being removed" in result.message
+    assert sum(1 for r in requests if r.method == "DELETE") == 1
     assert not any(r.url.path == "/api/v3/command" for r in requests)
 
 

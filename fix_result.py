@@ -148,6 +148,24 @@ def find_grab_for_import(records: list[dict]) -> Optional[dict]:
     )
 
 
+def still_removing_text(wait_s: float) -> str:
+    """The result text for a delete still running when the wait passed."""
+    minutes = max(1, round(wait_s / 60))
+    unit = "minute" if minutes == 1 else "minutes"
+    return (f"the file was still being removed after {minutes} {unit}, so no "
+            "search was started yet.")
+
+
+def grab_marked_failed(records: list[dict], grab: dict) -> bool:
+    """True when newest-first history holds a "downloadFailed" record with
+    the grab's downloadId: the app's own record of a Mark Failed on it (used
+    when the blocklist call's answer was lost)."""
+    download_id = grab.get("downloadId")
+    return bool(download_id) and any(
+        rec.get("eventType") == "downloadFailed"
+        and rec.get("downloadId") == download_id for rec in records)
+
+
 @dataclass(frozen=True)
 class ReleaseFingerprint:
     """What is known about one release: release name (the file's scene name,

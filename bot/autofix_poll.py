@@ -328,8 +328,9 @@ def _is_subtitles_language_only(fix, repeat: Repeat) -> bool:
 class BlocklistRun:
     """What the bot's own Mark Failed did, read from its result: `searching`
     when a new download is tracked, `blocklisted` when a release was
-    blocklisted, `file_deleted` when the file was deleted. All False when
-    Mark Failed did not run."""
+    blocklisted, `file_deleted` when the file was deleted or was still being
+    removed when the delete's wait ran out. All False when Mark Failed did
+    not run."""
     searching: bool = False
     blocklisted: bool = False
     file_deleted: bool = False
@@ -395,7 +396,8 @@ async def _blocklist_on_repeat(ctx, store: UserStore, fix,
                 return NOT_RUN
             run = BlocklistRun(
                 blocklisted="blocklist" in result.steps_done,
-                file_deleted="delete" in result.steps_done)
+                file_deleted=("delete" in result.steps_done
+                              or "deleting" in result.steps_done))
             # Logged as the Admin's Fix (not counted against anyone's limit,
             # and the retry warning still sees it).
             event_id = await store.log_autofix(

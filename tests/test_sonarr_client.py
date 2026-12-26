@@ -254,7 +254,8 @@ async def test_queue_progress_idless_record_counts_beside_other_episodes():
 
 
 def _stateful_client(*, delete_landed: bool):
-    """Mock Sonarr whose first DELETE times out; the retry gets a 404."""
+    """Mock Sonarr whose first DELETE times out, after removing the file
+    (delete_landed) or with the file kept; any later DELETE gets a 404."""
     state = {"has_file": True, "deletes": 0}
     requests = []
 
@@ -288,7 +289,7 @@ def _stateful_client(*, delete_landed: bool):
     return client, requests
 
 
-async def test_auto_fix_episode_searches_when_retried_delete_404s_after_landing(monkeypatch):
+async def test_auto_fix_episode_searches_when_a_timed_out_delete_landed(monkeypatch):
     async def _no_sleep(_):
         return None
     monkeypatch.setattr("http_util.asyncio.sleep", _no_sleep)
@@ -310,7 +311,8 @@ async def test_auto_fix_episode_stays_partial_when_file_still_there(monkeypatch)
     await client.close()
 
     assert result.status == "partial"
-    assert "couldn't delete file" in result.message
+    assert "still being removed" in result.message
+    assert sum(1 for r in requests if r.method == "DELETE") == 1
     assert not any(r.url.path == "/api/v3/command" for r in requests)
 
 
