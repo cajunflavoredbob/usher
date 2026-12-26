@@ -8,8 +8,18 @@ Client-level mocks can't catch a wrong URL/param, so these tests drive the
 real RadarrClient over httpx.MockTransport and assert the requests it makes.
 """
 import httpx
+import pytest
 
+import http_util
 from radarr import RadarrClient
+
+
+@pytest.fixture(autouse=True)
+def _forget_deletes():
+    http_util._still_removing.clear()
+    yield
+    http_util._still_removing.clear()
+
 
 MOVIE = {"id": 5, "tmdbId": 42, "title": "The Death of Robin Hood",
          "hasFile": True, "movieFile": {"id": 9}}

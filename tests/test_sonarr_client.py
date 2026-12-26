@@ -3,8 +3,17 @@ the lookup feeds a delete workflow and Sonarr silently ignores unknown query
 params, so the client must scan for the requested tvdbId rather than trust
 items[0] of a possibly-unfiltered response."""
 import httpx
+import pytest
 
+import http_util
 from sonarr import SonarrClient
+
+
+@pytest.fixture(autouse=True)
+def _forget_deletes():
+    http_util._still_removing.clear()
+    yield
+    http_util._still_removing.clear()
 
 
 def _client(payload):

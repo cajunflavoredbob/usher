@@ -1,9 +1,10 @@
 """A Fix whose file delete answers slowly (the app copies the file to its
 Recycle Bin first) sends the DELETE, resent only after a connect failure or
 a 429, and checks the app for the file until it is gone or the wait limit
-passes; a lost answer to the blocklist
-step is checked against the app's history; a refused delete with nothing
-else done is a failed Fix; the result says "deleted" only when a file went.
+passes; a later delete of a file not seen gone sends no DELETE for a while
+and only checks for it; a lost answer to the blocklist step is checked
+against the app's history; a refused delete with nothing else done is a
+failed Fix; the result says "deleted" only when a file went.
 
 The fake apps keep a fake clock: the patched sleep moves it on, and a
 DELETE that times out moves it on by the client's 10 s read timeout, so a
@@ -11,7 +12,6 @@ DELETE that times out moves it on by the client's 10 s read timeout, so a
 from __future__ import annotations
 
 import asyncio
-from dataclasses import replace
 from types import SimpleNamespace
 
 import httpx
@@ -44,6 +44,13 @@ class _Clock:
     async def sleep(self, seconds):
         self.now += seconds
         await _real_sleep(0)
+
+
+@pytest.fixture(autouse=True)
+def _forget_deletes():
+    http_util._still_removing.clear()
+    yield
+    http_util._still_removing.clear()
 
 
 @pytest.fixture
@@ -119,7 +126,7 @@ class _FakeApp:
         return httpx.Response(200, json={})
 
 
-def _radarr(app: _FakeApp) -> RadarrClient:
+def _radarr(app: _FakeApp, *, base="http://radarr.test") -> RadarrClient:
     def handler(request: httpx.Request) -> httpx.Response:
         app.requests.append(request)
         path, method = request.url.path, request.method
@@ -143,9 +150,9 @@ def _radarr(app: _FakeApp) -> RadarrClient:
             return httpx.Response(201, json={})
         return httpx.Response(404, json={"message": f"unexpected {method} {path}"})
 
-    client = RadarrClient("http://radarr.test", "key")
+    client = RadarrClient(base, "key")
     client._client = httpx.AsyncClient(
-        base_url="http://radarr.test/api/v3",
+        base_url=f"{base}/api/v3",
         transport=httpx.MockTransport(handler))
     return client
 
@@ -265,7 +272,7 @@ async def test_a_delete_still_running_at_the_limit_starts_no_search_and_is_not_c
     assert not app.searched()
     assert clock.now >= http_util.DELETE_WAIT_S
     assert "couldn't see the file gone" in result.message
-    assert result.message.endswith("so no search was started.")
+    assert result.message.endswith("so no search was started for it.")
     assert "deleted" not in result.message.lower()
 
 
@@ -471,7 +478,7 @@ async def test_episode_mark_failed_with_no_file_does_not_say_deleted(clock):
 
 
 _STILL_REMOVING = ("Usher couldn't see the file gone after 5 minutes, so no "
-                   "search was started.")
+                   "search was started for it.")
 
 
 async def test_blocklist_on_repeat_with_a_delete_still_running_is_removing_not_deleted():
@@ -612,10 +619,10 @@ async def test_a_lost_episode_blocklist_answer_that_shows_up_later_carries_on(cl
     assert result.steps_done == ["blocklist", "delete", "search"]
 
 
-# --- a whole-season Auto-fix whose delete was refused changed nothing ---
+# --- a whole-season Redownload whose delete was refused changed nothing ---
 
 
-async def test_a_whole_season_auto_fix_whose_delete_was_refused_says_nothing_was_changed(
+async def test_a_whole_season_redownload_whose_delete_was_refused_says_nothing_was_changed(
         clock):
     app = _FakeApp(clock, delete_status=400)
     client = _sonarr(app)
@@ -626,55 +633,79 @@ async def test_a_whole_season_auto_fix_whose_delete_was_refused_says_nothing_was
     assert not app.searched()
 
 
-# --- a slow Blocklist on repeat does not hold up the other Fixes ---
+# --- a file whose delete may still be running gets no second DELETE ---
 
 
-async def test_a_slow_blocklist_on_repeat_does_not_hold_up_the_other_fixes(
-        monkeypatch):
-    from fix_kinds import OUTCOME_COMPLETE
-    from tests.test_autofix_blocklist_on_repeat import _fix as _pending
-    monkeypatch.setattr(autofix_poll, "FOLLOWUP_INLINE_S", 0.01, raising=False)
-    autofix_poll._inflight.clear()
-    repeat_fix = _pending()
-    other_fix = replace(_pending(), id=2, before_fingerprint=FP())
-    for f in (repeat_fix, other_fix):
-        f.is_complete = AsyncMock(return_value=(True, ""))
-    ctx = make_ctx(admin_id=999)
-    ctx.bot_data["settings_store"].settings.autofix_blocklist_on_repeat = True
-    ctx.bot_data["seerr"].get_issue.return_value = IssueListItem(
-        id=7, issue_type=1, status=1, created_at="2026-05-29T12:00:00Z",
-        tmdb_id=12345, media_type="movie", problem_season=None,
-        problem_episode=None, created_by="someone")
-    radarr = ctx.bot_data["radarr"]
-    radarr.read_fingerprint = AsyncMock(return_value=FP(
-        release_name="Movie.2020-GRP", group="GRP", quality="WEBDL-1080p"))
-    radarr.get_queue_progress = AsyncMock(return_value=None)
-    delete_done = asyncio.Event()
+async def test_a_second_mark_failed_on_a_file_not_seen_gone_sends_no_second_delete(
+        clock):
+    app = _FakeApp(clock, delete_takes=None)
+    client = _radarr(app)
+    first = await client.mark_failed(tmdb_id=42)
+    second = await client.mark_failed(tmdb_id=42)
+    await client.close()
+    assert first.status == second.status == "partial"
+    assert "deleting" in second.steps_done
+    assert app.deletes() == 1
+    assert not app.searched()
 
-    async def slow_mark_failed(*_a, **_k):
-        await delete_done.wait()
-        return FixResult.success("Blocklisted and searching.",
-                                 ["blocklist", "delete", "search"],
-                                 poll_info={"movie_id": 555})
 
-    radarr.mark_failed = AsyncMock(side_effect=slow_mark_failed)
-    store = ctx.bot_data["store"]
-    store.list_pending_autofixes = AsyncMock(
-        return_value=[repeat_fix, other_fix])
-    store.mark_autofix_status = AsyncMock()
-    store.log_autofix.return_value = 77
-    ctx.bot.send_message = AsyncMock(return_value=make_message(message_id=900))
-    ctx.bot.edit_message_text = AsyncMock()
+async def test_a_rerun_that_sees_the_file_gone_searches_without_a_second_delete(
+        clock):
+    app = _FakeApp(clock, delete_takes=None)
+    client = _radarr(app)
+    await client.auto_fix(tmdb_id=42)
+    app.gone_at = clock.now + 20.0
+    result = await client.auto_fix(tmdb_id=42)
+    await client.close()
+    assert result.status == "ok"
+    assert result.steps_done == ["delete", "search"]
+    assert app.deletes() == 1
 
-    await asyncio.wait_for(autofix_poll.poll_pending_autofixes(ctx), 5)
-    store.mark_autofix_status.assert_any_await(2, OUTCOME_COMPLETE)
-    reporter_dms = [c for c in ctx.bot.send_message.call_args_list
-                    if c.kwargs["chat_id"] == 100]
-    assert len(reporter_dms) == 1
 
-    delete_done.set()
-    await asyncio.wait_for(autofix_poll.wait_for_followups(), 5)
-    reporter_dms = [c for c in ctx.bot.send_message.call_args_list
-                    if c.kwargs["chat_id"] == 100]
-    assert len(reporter_dms) == 2
-    assert "trying a different release now" in reporter_dms[-1].kwargs["text"]
+async def test_a_file_seen_gone_is_forgotten_so_a_later_delete_is_sent(clock):
+    app = _FakeApp(clock, delete_takes=None)
+    client = _radarr(app)
+    await client.auto_fix(tmdb_id=42)
+    app.gone_at = clock.now + 20.0
+    await client.auto_fix(tmdb_id=42)
+    app.gone_at, app.delete_takes = None, 0.0
+    result = await client.auto_fix(tmdb_id=42)
+    await client.close()
+    assert result.status == "ok"
+    assert app.deletes() == 2
+
+
+async def test_a_delete_is_sent_again_once_the_remembered_time_has_passed(clock):
+    app = _FakeApp(clock, delete_takes=None)
+    client = _radarr(app)
+    await client.auto_fix(tmdb_id=42)
+    clock.now += http_util.STILL_REMOVING_KEEP_S
+    app.delete_takes = 0.0
+    result = await client.auto_fix(tmdb_id=42)
+    await client.close()
+    assert result.status == "ok"
+    assert app.deletes() == 2
+
+
+async def test_a_file_not_seen_gone_on_one_app_does_not_stop_a_delete_on_another(
+        clock):
+    slow = _FakeApp(clock, delete_takes=None)
+    slow_client = _radarr(slow)
+    await slow_client.auto_fix(tmdb_id=42)
+    other = _FakeApp(clock)
+    other_client = _radarr(other, base="http://radarr2.test")
+    result = await other_client.auto_fix(tmdb_id=42)
+    await slow_client.close()
+    await other_client.close()
+    assert result.status == "ok"
+    assert other.deletes() == 1
+
+
+async def test_an_episode_file_not_seen_gone_gets_no_second_delete(clock):
+    app = _FakeApp(clock, delete_takes=None)
+    client = _sonarr(app)
+    await client.auto_fix_episode(tvdb_id=42, season=1, episode=9)
+    result = await client.auto_fix_episode(tvdb_id=42, season=1, episode=9)
+    await client.close()
+    assert result.status == "partial"
+    assert app.deletes() == 1

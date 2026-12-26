@@ -159,7 +159,7 @@ def still_removing_text(wait_s: Optional[float] = None) -> str:
     minutes = max(1, round(wait_s / 60))
     unit = "minute" if minutes == 1 else "minutes"
     return (f"Usher couldn't see the file gone after {minutes} {unit}, so no "
-            "search was started.")
+            "search was started for it.")
 
 
 def record_delete(outcome: DeleteOutcome, steps: list[str], *,

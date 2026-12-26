@@ -8,8 +8,6 @@ global button gate rejects its taps (see bot.shared.record_btn).
 """
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import html
 import json
 import logging
@@ -23,7 +21,6 @@ from telegram.ext import ContextTypes
 from fix_kinds import (KIND_MARK_FAILED, OUTCOME_COMPLETE, OUTCOME_FAILED,
                        OUTCOME_TIMEOUT)
 from fix_result import ReleaseFingerprint, compare_fingerprints
-import http_util
 from http_util import NotFoundAPIError, TransientAPIError
 from radarr import RadarrClient
 from seerr import ISSUE_STATUS_RESOLVED
@@ -58,63 +55,6 @@ logger = logging.getLogger("usher")
 # next tick sees the ID still in-flight and skips it -- otherwise we'd
 # double-notify on a fix that completes mid-tick.
 _inflight: set[int] = set()
-
-# A completed Fix's follow-up (Blocklist on repeat, then the completion DM)
-# runs in its own task, since Mark Failed can wait minutes on a slow delete.
-# The tick waits for it up to FOLLOWUP_INLINE_S, then moves on to the other
-# Fixes and leaves it running.
-FOLLOWUP_INLINE_S = 2.0
-_followups: set[asyncio.Task] = set()
-
-
-# How long a stop of the bot waits for running follow-ups: one delete's wait
-# plus one lost blocklist answer's.
-FOLLOWUP_STOP_WAIT_S = http_util.DELETE_WAIT_S + http_util.BLOCKLIST_WAIT_S
-# One title's follow-ups run its Mark Failed in turn: media_action_key ->
-# [lock, follow-ups holding or waiting for it].
-_title_turns: dict[str, list] = {}
-
-
-async def wait_for_followups() -> None:
-    """Return once every follow-up started so far has ended."""
-    while _followups:
-        await asyncio.wait(set(_followups))
-
-
-async def finish_followups(limit_s: Optional[float] = None) -> None:
-    """Wait up to `limit_s` (FOLLOWUP_STOP_WAIT_S) for running follow-ups,
-    then cancel the ones still running."""
-    limit_s = FOLLOWUP_STOP_WAIT_S if limit_s is None else limit_s
-    try:
-        await asyncio.wait_for(wait_for_followups(), limit_s)
-    except asyncio.TimeoutError:
-        left = set(_followups)
-        logger.warning("stop: %d Fix follow-up(s) still running after %.0fs; "
-                       "cancelling them", len(left), limit_s)
-        for task in left:
-            task.cancel()
-        await asyncio.gather(*left, return_exceptions=True)
-
-
-@contextlib.asynccontextmanager
-async def _title_turn(key: str):
-    """Hold `key`'s turn: one title's follow-ups pass here one at a time."""
-    entry = _title_turns.setdefault(key, [asyncio.Lock(), 0])
-    entry[1] += 1
-    try:
-        async with entry[0]:
-            yield
-    finally:
-        entry[1] -= 1
-        if not entry[1]:
-            del _title_turns[key]
-
-
-def _end_followup(task: asyncio.Task) -> None:
-    _followups.discard(task)
-    if not task.cancelled() and task.exception() is not None:
-        logger.error("a Fix's completion follow-up failed",
-                     exc_info=task.exception())
 
 
 async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -219,11 +159,19 @@ async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                     else:
                         await _paint_progress(ctx, store, fix,
                                               final="🎉 Replacement downloaded.")
-                    task = asyncio.create_task(_finish_complete(
-                        ctx, store, fix, extra, repeat, refunded))
-                    _followups.add(task)
-                    task.add_done_callback(_end_followup)
-                    await asyncio.wait({task}, timeout=FOLLOWUP_INLINE_S)
+                    run = (await _blocklist_on_repeat(ctx, store, fix, repeat)
+                           if repeat is not None else NOT_RUN)
+                    reporter = await _read_reporter(ctx, fix)
+                    await _notify_complete(
+                        ctx, fix, extra, repeat=repeat,
+                        refunded=refunded and _limit_enforced(ctx),
+                        retrying=run.searching, reporter=reporter,
+                        blocklisted=run.blocklisted,
+                        deleted_not_followed=run.deleted_not_followed,
+                        removing_not_followed=run.removing_not_followed)
+                    if not (run.deleted_not_followed
+                            or run.removing_not_followed):
+                        await _ask_reporter_on_ticket(ctx, fix, reporter)
                 elif not waiting_on_plex:
                     await _paint_progress(ctx, store, fix)
             except NotFoundAPIError:
@@ -238,24 +186,6 @@ async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 logger.exception("poll failed for fix %d", fix.id, exc_info=exc)
         finally:
             _inflight.discard(fix.id)
-
-
-async def _finish_complete(ctx, store: UserStore, fix, extra: str,
-                           repeat: Optional[Repeat], refunded: bool) -> None:
-    """After a Fix completed: Blocklist on repeat when it applies, then the
-    completion DM and the Reporter comment."""
-    run = (await _blocklist_on_repeat(ctx, store, fix, repeat)
-           if repeat is not None else NOT_RUN)
-    reporter = await _read_reporter(ctx, fix)
-    await _notify_complete(
-        ctx, fix, extra, repeat=repeat,
-        refunded=refunded and _limit_enforced(ctx),
-        retrying=run.searching, reporter=reporter,
-        blocklisted=run.blocklisted,
-        deleted_not_followed=run.deleted_not_followed,
-        removing_not_followed=run.removing_not_followed)
-    if not (run.deleted_not_followed or run.removing_not_followed):
-        await _ask_reporter_on_ticket(ctx, fix, reporter)
 
 
 def _awaiting_plex(fix) -> bool:
@@ -448,53 +378,51 @@ async def _blocklist_on_repeat(ctx, store: UserStore, fix,
             return NOT_RUN
         assert fix_ctx is not None
         key = media_action_key(fix_ctx.media)
-        # Another follow-up on this title goes first, not instead.
-        async with _title_turn(key):
-            if not try_begin_action(ctx, key):
-                logger.info("blocklist on repeat skipped for #%d: another fix is running",
-                            fix.ticket_id)
-                await _notify_admin_skipped(ctx, fix, repeat,
-                                            "another fix is running for this title.")
+        if not try_begin_action(ctx, key):
+            logger.info("blocklist on repeat skipped for #%d: another fix is running",
+                        fix.ticket_id)
+            await _notify_admin_skipped(ctx, fix, repeat,
+                                        "another fix is running for this title.")
+            return NOT_RUN
+        try:
+            plex_target = await read_plex_target(
+                ctx.bot_data.get("plex_server"),
+                rating_key=fix_ctx.rating_key,
+                media_type=fix_ctx.media["type"], season=fix_ctx.season,
+                episode=fix_ctx.episode)
+            result = await run_arr_action(
+                fix_ctx.media, fix_ctx.season, fix_ctx.episode,
+                ctx.bot_data.get("radarr"), ctx.bot_data.get("sonarr"),
+                action="mark_failed")
+            if result.status == "failed":
+                logger.warning("blocklist on repeat failed for #%d: %s",
+                               fix.ticket_id, result.message)
+                await _notify_admin_skipped(
+                    ctx, fix, repeat, f"Mark Failed failed: {result.message}")
                 return NOT_RUN
-            try:
-                plex_target = await read_plex_target(
-                    ctx.bot_data.get("plex_server"),
-                    rating_key=fix_ctx.rating_key,
-                    media_type=fix_ctx.media["type"], season=fix_ctx.season,
-                    episode=fix_ctx.episode)
-                result = await run_arr_action(
-                    fix_ctx.media, fix_ctx.season, fix_ctx.episode,
-                    ctx.bot_data.get("radarr"), ctx.bot_data.get("sonarr"),
-                    action="mark_failed")
-                if result.status == "failed":
-                    logger.warning("blocklist on repeat failed for #%d: %s",
-                                   fix.ticket_id, result.message)
-                    await _notify_admin_skipped(
-                        ctx, fix, repeat, f"Mark Failed failed: {result.message}")
-                    return NOT_RUN
-                run = BlocklistRun(
-                    blocklisted="blocklist" in result.steps_done,
-                    file_deleted="delete" in result.steps_done,
-                    file_removing="deleting" in result.steps_done)
-                # Logged as the Admin's Fix (not counted against anyone's limit,
-                # and the retry warning still sees it).
-                event_id = await store.log_autofix(
-                    admin_id, fix_ctx.media["type"], fix_ctx.media["tmdb_id"],
-                    season=fix_ctx.season, episode=fix_ctx.episode,
-                    kind=KIND_MARK_FAILED)
-                if result.should_poll:
-                    try:
-                        await enqueue_fix_completion(
-                            store, fix=fix_ctx, result=result, chat_id=fix.chat_id,
-                            user_id=fix.user_id, ticket_url=fix.ticket_url,
-                            event_id=event_id, auto_blocklisted=True,
-                            plex=plex_target)
-                        run = replace(run, searching=True)
-                    except Exception:
-                        logger.exception("couldn't enqueue the blocklist-on-repeat "
-                                         "fix for #%d", fix.ticket_id)
-            finally:
-                end_action(ctx, key)
+            run = BlocklistRun(
+                blocklisted="blocklist" in result.steps_done,
+                file_deleted="delete" in result.steps_done,
+                file_removing="deleting" in result.steps_done)
+            # Logged as the Admin's Fix (not counted against anyone's limit,
+            # and the retry warning still sees it).
+            event_id = await store.log_autofix(
+                admin_id, fix_ctx.media["type"], fix_ctx.media["tmdb_id"],
+                season=fix_ctx.season, episode=fix_ctx.episode,
+                kind=KIND_MARK_FAILED)
+            if result.should_poll:
+                try:
+                    await enqueue_fix_completion(
+                        store, fix=fix_ctx, result=result, chat_id=fix.chat_id,
+                        user_id=fix.user_id, ticket_url=fix.ticket_url,
+                        event_id=event_id, auto_blocklisted=True,
+                        plex=plex_target)
+                    run = replace(run, searching=True)
+                except Exception:
+                    logger.exception("couldn't enqueue the blocklist-on-repeat "
+                                     "fix for #%d", fix.ticket_id)
+        finally:
+            end_action(ctx, key)
         await _notify_admin_blocklisted(ctx, fix, repeat, result.message, run)
         return run
     except Exception as exc:

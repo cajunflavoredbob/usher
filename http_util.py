@@ -5,7 +5,8 @@ Single exception hierarchy across all the API clients so the bot can
 handle them uniformly. Retry policy is idempotency-aware: idempotent requests
 (GET/HEAD/PUT/DELETE) retry on any transient failure (429/5xx + connection/
 timeout), except a file delete (delete_file), which is resent only after a
-connect failure or a 429; non-idempotent requests (POST/PATCH) retry ONLY
+connect failure or a 429, and not sent again for a while once a delete of
+the same file ended still_deleting; non-idempotent requests (POST/PATCH) retry ONLY
 when the request provably never reached the server (pre-send connect
 errors) or was rejected before processing (429), so a flaky network can't
 produce duplicate side effects like a double-posted ticket or comment. Parses Seerr/Arr error body
@@ -258,6 +259,13 @@ _DELETE_UNSURE_STATUSES = {408, 502, 504}
 
 _now = time.monotonic
 
+# A file DELETE whose answer was lost or a 408, 502 or 504 may still be
+# running in the app: (app base URL, file URL) -> when it was sent. Until the
+# file is seen gone, for STILL_REMOVING_KEEP_S, a later delete_file of that
+# file sends no DELETE and only checks for it. Memory only.
+STILL_REMOVING_KEEP_S = 30 * 60.0
+_still_removing: dict[tuple[str, str], float] = {}
+
 DeleteStatus = Literal["deleted", "refused", "still_deleting"]
 
 
@@ -306,7 +314,9 @@ async def delete_file(
     poll_s: Optional[float] = None,
 ) -> DeleteOutcome:
     """Send a file DELETE. The DELETE is resent only after a connect
-    failure or a 429.
+    failure or a 429. Within STILL_REMOVING_KEEP_S of a delete of the same
+    file on the same app that ended still_deleting, no DELETE is sent: the
+    file is only checked for, as after a lost answer.
     A refusal is followed by one `has_file` check; a lost or proxy-timed-out
     answer by a `has_file` check every `poll_s` (DELETE_POLL_S) until the
     file is gone or `wait_s` (DELETE_WAIT_S) has passed (see poll_until).
@@ -314,28 +324,39 @@ async def delete_file(
     being there."""
     wait_s = DELETE_WAIT_S if wait_s is None else wait_s
     poll_s = DELETE_POLL_S if poll_s is None else poll_s
-    try:
-        await execute(client, "DELETE", url, service=service,
-                      idempotent=False)
-        return DeleteOutcome("deleted")
-    except AmbiguousWriteError as exc:
-        error: APIError = exc
-    except TransientAPIError as exc:
-        if exc.status_code not in _DELETE_UNSURE_STATUSES:
+    key = (str(client.base_url), url)
+    for old, sent in list(_still_removing.items()):
+        if _now() - sent >= STILL_REMOVING_KEEP_S:
+            del _still_removing[old]
+    error: Optional[APIError] = None
+    if key in _still_removing:
+        logger.info("%s: an earlier delete of %s may still be running; "
+                    "checking for the file instead of sending another",
+                    service, url)
+    else:
+        try:
+            await execute(client, "DELETE", url, service=service,
+                          idempotent=False)
+            return DeleteOutcome("deleted")
+        except AmbiguousWriteError as exc:
+            error = exc
+        except TransientAPIError as exc:
+            if exc.status_code not in _DELETE_UNSURE_STATUSES:
+                return await _after_refusal(exc, has_file, service)
+            error = exc
+        except APIError as exc:
             return await _after_refusal(exc, has_file, service)
-        error = exc
-    except APIError as exc:
-        return await _after_refusal(exc, has_file, service)
+        _still_removing[key] = _now()
 
     async def gone() -> bool:
         return not await has_file()
 
     if await poll_until(gone, wait_s=wait_s, poll_s=poll_s, service=service,
                         what="the file after a delete"):
+        _still_removing.pop(key, None)
         return DeleteOutcome("deleted")
-    logger.warning("%s: file still there %.0fs after a delete whose answer was "
-                   "lost or a 408, 502 or 504",
-                   service, wait_s)
+    logger.warning("%s: file not seen gone %.0fs after a delete whose answer "
+                   "was lost or a 408, 502 or 504", service, wait_s)
     return DeleteOutcome("still_deleting", error)
 
 
