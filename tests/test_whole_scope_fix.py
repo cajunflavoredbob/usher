@@ -280,13 +280,14 @@ async def test_the_count_is_files_not_episodes_when_a_file_holds_two():
 
 def _ctx(*, season=1, episode=None, status=1, scope_files=10, scope_seasons=1,
          specials=False):
-    """A season 0 Ticket here is a whole show made after Usher began
-    recording Specials Tickets, or with `specials` one it filed on them."""
+    """A season 0 Ticket here is a whole show (its report read with no
+    Specials mark, made after Usher began recording Specials Tickets), or
+    with `specials` one the store records as filed on them."""
     ctx = make_ctx(admin_id=ADMIN)
     ctx.bot_data["seerr"].get_issue.return_value = IssueListItem(
         id=42, issue_type=1, status=status, created_at="2026-05-29T12:00:00Z",
         tmdb_id=7, media_type="tv", problem_season=season,
-        problem_episode=episode, created_by="someone")
+        problem_episode=episode, created_by="someone", specials_marked=False)
     store = ctx.bot_data["store"]
     store.is_specials_ticket = AsyncMock(return_value=specials)
     store.specials_known_since = AsyncMock(return_value="2026-01-01 00:00:00")

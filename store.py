@@ -971,9 +971,10 @@ class UserStore:
             )
             # Schema 11: one row per Ticket the report flow filed on the
             # Specials (season 0). Seerr reads season 0 as "all seasons", so
-            # this row is what tells a Specials Ticket from a whole show.
-            # The mark is when the table first existed: a season 0 Ticket
-            # made before it cannot be told apart.
+            # this row, or the Specials mark in the Ticket's Seerr message,
+            # tells a Specials Ticket from a whole show. The poller mark is
+            # when the table first existed: an unmarked season 0 Ticket made
+            # before it cannot be told apart.
             c.execute(
                 """
                 CREATE TABLE IF NOT EXISTS specials_tickets (

@@ -32,7 +32,8 @@ from telegram.ext import (
 from fix_result import FixResult
 from http_util import user_friendly_message
 from radarr import RadarrClient
-from seerr import CreatedIssue, PlexTokenInvalidError, SeerrClient
+from seerr import (CreatedIssue, PlexTokenInvalidError, SeerrClient,
+                   with_specials_mark)
 from settings import SettingsStore
 from sonarr import SonarrClient
 from fix_kinds import (KIND_AUTO_FIX, KIND_MARK_FAILED, KIND_REDOWNLOAD,
@@ -82,6 +83,7 @@ from bot.shared import (
     TITLE,
     RELINK_RESUME_EXECUTORS,
     format_media_label,
+    is_season_zero_scope,
     require_seerr,
     edit_or_send,
     end_action,
@@ -1551,7 +1553,12 @@ async def _submit_ticket_inner(
                         "/link then /issue to start over."))
         return ConversationHandler.END
 
-    full_message = description
+    whole_specials_report = is_season_zero_scope(media["type"], season, episode)
+    # Seerr reads season 0 as "all seasons": the mark in the Ticket's own
+    # record keeps a whole-Specials Ticket the Specials, whatever happens to
+    # the local writes below.
+    full_message = (with_specials_mark(description) if whole_specials_report
+                    else description)
 
     # 1. Create the Ticket in Seerr first
     try:
@@ -1579,9 +1586,8 @@ async def _submit_ticket_inner(
                        hub, TICKETS_REPORT, edit=False)
         return ConversationHandler.END
 
-    # Seerr reads season 0 as "all seasons": this record is what keeps a
-    # Specials Ticket the Specials for the Admin's Fix. The Ticket exists,
-    # so a failed write is only logged.
+    # The store's own record of a Specials Ticket, one Specials episode
+    # included. The Ticket exists, so a failed write is only logged.
     if media["type"] == "tv" and season == 0:
         try:
             await store.add_specials_ticket(created.id)
@@ -1592,13 +1598,11 @@ async def _submit_ticket_inner(
     label = format_media_label(
         media["title"], media.get("year") or "",
         season=season if media["type"] == "tv" else None,
-        episode=episode,
+        episode=episode, specials=whole_specials_report,
     )
-    # The whole-season "(whole season)" and "Specials" hints are unique to
-    # this surface, so tack them on after the canonical label.
-    if media["type"] == "tv" and season == 0 and not episode:
-        label += " - Specials"
-    elif media["type"] == "tv" and season and not episode:
+    # The whole-season "(whole season)" hint is unique to this surface, so
+    # tack it on after the canonical label.
+    if media["type"] == "tv" and season and not episode:
         label += " (whole season)"
 
     # What the Auto-fix did, for the note added to the Seerr Ticket once known.

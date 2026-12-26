@@ -71,14 +71,14 @@ _Avoid_: issue (for the report itself)
 The kind of problem a Ticket describes: Video, Audio, Subtitles, or Other.
 
 **Scope**:
-The part of a show a Ticket covers: one episode, one season, or all seasons. The bot itself offers one episode or a whole season (Specials go to Seerr as season 0, which Seerr treats as all seasons) and has no all-seasons button; a whole-show Ticket is made in Seerr's own UI.
+The part of a show a Ticket covers: one episode, one season, the Specials, or all seasons. The bot itself offers one episode or a whole season, the Specials included, and has no all-seasons button; a whole-show Ticket is made in Seerr's own UI. Seerr stores the Specials and all seasons alike as season 0, so the bot ends a whole-Specials report with the line "[Usher: Specials only]" and keeps its own record of it, and reads either to tell the two apart.
 
 **Reminder**:
 The message Usher sends about an open Ticket with no Auto-fix, once at the Follow-up delay and once at the Auto-close age, to whoever owes the next reply. A Ticket already past both gets only one. When the Reporter, anyone else or no one has commented last, or Usher can't tell, that is the Admin, by DM. When the Admin commented last, that is the Reporter: a comment on the Ticket made as the Admin, and a DM too when the Reporter is linked, both with the Reminder text the Admin sets on the panel's Tickets page. The text can hold `{title}`, and an empty text means the default, which names the Ticket's title. The Reporter's DM has Reply, Close and History buttons. The Admin's own Tickets get none. A Ticket with an Auto-fix asks the Reporter whether it works now instead, in the Reporter's private chat even when the Ticket was filed in a group.
 _Avoid_: nudge
 
 **Fix**:
-Replacing a bad file named in a Ticket. The Admin can also Fix a whole season or a whole show: Redownload or Mark failed first shows a confirm with the count of episode files, then replaces only the episodes that have a file, with one Progress card for the run. Specials are left out of a whole show.
+Replacing a bad file named in a Ticket. The Admin can also Fix a whole season, the whole Specials or a whole show: Redownload or Mark failed first shows a confirm with the count of episode files, then replaces only the episodes that have a file, with one Progress card for the run. Specials are left out of a whole show. A season 0 Ticket the bot cannot tell apart as the Specials or a whole show, such as one made before it marked Specials reports, gets no whole Fix, only a line saying to fix it by hand.
 
 **Redownload**:
 A Fix that deletes the file and searches for it again.

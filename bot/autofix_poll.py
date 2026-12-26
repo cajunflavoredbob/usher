@@ -287,9 +287,9 @@ async def _detect_language_gap(ctx, store: UserStore, fix) -> str:
     or that cannot be told. For a Subtitles Ticket the wanted languages are the
     Reporter's Subtitle languages as they are now. Never raises, and no
     longer than file_languages.GAP_TIMEOUT_S plus the one database read.
-    A whole-season or whole-show Fix (its row has a season, 0 for the whole
-    show) is never checked: the check reads one episode, which cannot speak
-    for the whole run."""
+    A whole-scope Fix of a season, the Specials or a whole show (its row has
+    a season, 0 for the Specials or a whole show) is never checked: the
+    check reads one episode, which cannot speak for the whole run."""
     if fix.sonarr_season is not None:
         return ""
     wanted: list[str] = []

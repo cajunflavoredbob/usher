@@ -263,6 +263,26 @@ class IssueComment:
 
 ISSUE_STATUS_RESOLVED = 2
 
+# The last line of a whole-Specials report's message as Usher files it.
+# Seerr stores season 0 as "all seasons", so this line in the Ticket's own
+# record marks it as the Specials; it can only narrow a Fix, never widen one.
+SPECIALS_MARK = "[Usher: Specials only]"
+
+
+def with_specials_mark(message: str) -> str:
+    """`message` with SPECIALS_MARK as its own last line."""
+    return f"{message.rstrip()}\n\n{SPECIALS_MARK}"
+
+
+def split_specials_mark(message: Optional[str]) -> tuple[str, bool]:
+    """(the text without the mark, True when its last line is SPECIALS_MARK).
+    The mark anywhere else is the Reporter's own text."""
+    text = (message or "").strip()
+    head, _sep, last = text.rpartition("\n")
+    if last.strip() == SPECIALS_MARK:
+        return head.strip(), True
+    return text, False
+
 
 @dataclass
 class IssueListItem:
@@ -296,6 +316,10 @@ class IssueListItem:
     created_by_email: Optional[str] = None   # Reporter's Seerr email; get_issue only.
     created_by_plex_username: Optional[str] = None   # Reporter's Plex username;
                                # get_issue only.
+    specials_marked: Optional[bool] = None   # the original report ends with
+                               # SPECIALS_MARK (left out of `description`);
+                               # None when the report was not read (list_issues,
+                               # or Seerr sent no comments).
 
 
 class SeerrClient:
@@ -715,6 +739,7 @@ class SeerrClient:
         # Seerr posts the original report as comments[0] at creation; everything
         # after it is the reply thread.
         description = ""
+        specials_marked: Optional[bool] = None
         thread: list = []
         last_comment_user_id = None
         writers: list = []
@@ -725,7 +750,7 @@ class SeerrClient:
             msg = (c.get("message") or "").strip()
             writers.append((cuid if isinstance(cuid, int) else None, msg))
             if idx == 0:
-                description = msg
+                description, specials_marked = split_specials_mark(msg)
                 continue
             if not msg:
                 continue
@@ -755,6 +780,7 @@ class SeerrClient:
                         if media.get("ratingKey") not in (None, "") else None),
             created_by_email=created_by.get("email") or None,
             created_by_plex_username=created_by.get("plexUsername") or None,
+            specials_marked=specials_marked,
         )
 
     async def get_media_title(self, media_type: str, tmdb_id: int) -> tuple[str, str]:

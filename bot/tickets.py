@@ -103,6 +103,7 @@ from bot.shared import (
     format_age,
     zone_of,
     format_media_label,
+    is_season_zero_scope,
     record_btn,
     require_seerr,
     ticket_detail_kb,
@@ -238,6 +239,7 @@ async def tickets_hub_list(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
                 title, year,
                 season=ticket.problem_season if ticket.media_type == "tv" else None,
                 episode=ticket.problem_episode,
+                specials=await _recorded_specials(store, ticket),
             )
         age = format_age(ticket.created_at, zone_of(ctx.bot_data))
         line = f"#{ticket.id} {emoji} {media_label} - {age}"
@@ -260,6 +262,20 @@ async def tickets_hub_list(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
         button_rows.append(current)
     button_rows.append([back_button(TICKETS_HUB)])
     await show(text, InlineKeyboardMarkup(button_rows))
+
+
+async def _recorded_specials(store: UserStore, ticket) -> bool:
+    """True for a season 0 Ticket with no episode that the store records as
+    the Specials. The list has no report to read the mark from."""
+    if not is_season_zero_scope(ticket.media_type, ticket.problem_season,
+                                ticket.problem_episode):
+        return False
+    try:
+        return await store.is_specials_ticket(ticket.id)
+    except Exception:
+        logger.warning("couldn't read #%d's Specials record", ticket.id,
+                       exc_info=True)
+        return False
 
 
 def _opened_from_list(message) -> bool:
@@ -493,6 +509,8 @@ async def _build_ticket_detail(
                     title, year,
                     season=ticket.problem_season if ticket.media_type == "tv" else None,
                     episode=ticket.problem_episode,
+                    specials=await whole_specials(
+                        ctx.bot_data.get("store"), ticket) is True,
                 )
                 media_label = f"{m_emoji} {bare}"
             except Exception as exc:
@@ -1079,7 +1097,7 @@ async def resolve_fix_context(
         )
 
     specials = False
-    if media_type == "tv" and season == 0 and not episode:
+    if is_season_zero_scope(media_type, season, episode):
         known = (await whole_specials(store, ticket)
                  if store is not None else None)
         if known is None:
@@ -1112,10 +1130,8 @@ async def resolve_fix_context(
     label = format_media_label(
         label_title, label_year,
         season=season if media_type == "tv" else None,
-        episode=episode,
+        episode=episode, specials=specials,
     )
-    if specials:
-        label += " - Specials"
     return _FixContext(ticket_id=ticket_id, media=media, season=season,
                        episode=episode, label=label,
                        rating_key=getattr(ticket, "rating_key", None),

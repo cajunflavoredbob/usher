@@ -1,15 +1,17 @@
 """A Ticket on the Specials (season 0) stays the Specials up to the Admin's Fix
-(#216). Seerr reads season 0 as "all seasons", so the report flow records
-each Specials Ticket in the store, and the Fix, Ask the Admin and the
-playback line read that record. A season 0 Ticket Usher cannot tell apart
-gets no whole-scope Fix. The Fix runs on a real Sonarr client over a fake
-transport and a real temporary store.
+(#216). Seerr reads season 0 as "all seasons", so the report flow ends a
+whole-Specials report's message with a fixed mark line and records each
+Specials Ticket in the store. The Fix, Ask the Admin, the playback line, the
+Admin's DMs and the Ticket card and list read the mark or that record. A
+season 0 Ticket Usher cannot tell apart gets no whole-scope Fix. The Fix runs
+on a real Sonarr client over a fake transport and a real temporary store.
 
 The last part pins the ids and scope each Fix sends to Sonarr and Radarr, the
 title a report files and the action a subtitle picker runs (findings 09-6
 and 10-6 of the full audit)."""
 from __future__ import annotations
 
+import dataclasses
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -23,18 +25,26 @@ from bot.callback_prefixes import (TK_BACK, TK_FIX, TK_FIX_CONFIRM,
                                    TK_FIX_MARK_FAILED, TK_FIX_REDOWNLOAD,
                                    TK_FIX_SUB_LANG, TK_FIX_SUB_SYNC)
 from bot.playback import playback_lines
-from bot.shared import PICK_TYPE, whole_specials
+from bot.shared import PICK_TYPE, format_media_label, whole_specials
 from bot.ticket_flow import _show_search_results, ticket_pick_media
-from bot.tickets import (apply_fix, tk_fix, tk_fix_confirm, tk_fix_mark_failed,
+from bot.tickets import (_build_ticket_detail, apply_fix, tickets_hub_list,
+                         tk_fix, tk_fix_confirm, tk_fix_mark_failed,
                          tk_fix_redownload, tk_fix_subtitle_language,
                          tk_fix_subtitles)
+from bot.webhook_handlers import (handle_seerr_comment, handle_seerr_reported,
+                                  handle_seerr_resolved)
 from fix_result import FixResult
 from fix_result import ReleaseFingerprint as FP
-from seerr import CreatedIssue, IssueListItem, MediaResult
+from seerr import SPECIALS_MARK, CreatedIssue, IssueListItem, MediaResult
 from tests._handler_harness import make_ctx, make_link, make_update
 from tests.test_admin_subtitle_fix import _ctx as _subtitle_ctx
 from tests.test_autofix_blocklist_on_repeat import _fix as _repeat_row
+from tests.test_seerr_get_issue import _client as _seerr_client
+from tests.test_seerr_get_issue import _payload as _seerr_payload
 from tests.test_subtitle_fix import hist, sub
+from tests.test_webhook_handlers_comment import _payload as _comment_payload
+from tests.test_webhook_handlers_reported import _app as _reported_app
+from tests.test_webhook_handlers_reported import _payload as _reported_payload
 from tests.test_whole_scope_fix import FakeSonarr, _ep
 
 ADMIN = 999
@@ -57,12 +67,15 @@ def _when(hours: float) -> str:
         "%Y-%m-%dT%H:%M:%S.000Z")
 
 
-def _ticket(*, season=0, episode=None, created_at=None, **kw) -> IssueListItem:
+def _ticket(*, season=0, episode=None, created_at=None, specials_marked=False,
+            **kw) -> IssueListItem:
+    """A Ticket as get_issue reads it: its report read, with no Specials mark
+    unless `specials_marked`."""
     return IssueListItem(
         id=42, issue_type=1, status=1,
         created_at=created_at or _when(2), tmdb_id=7, media_type="tv",
         problem_season=season, problem_episode=episode, created_by="someone",
-        **kw)
+        specials_marked=specials_marked, **kw)
 
 
 def _ctx(store, ticket, fake):
@@ -275,6 +288,8 @@ async def test_a_specials_report_is_recorded_as_a_specials_ticket(fresh_store, e
     kwargs = ctx.bot_data["seerr"].create_issue.call_args.kwargs
     assert (kwargs["problem_season"], kwargs["problem_episode"]) == (0, episode)
     assert await fresh_store.is_specials_ticket(88)
+    assert kwargs["message"] == (f"no sound\n\n{SPECIALS_MARK}" if episode is None
+                                 else "no sound")
 
 
 async def test_the_receipt_of_a_whole_specials_report_names_the_specials(fresh_store):
@@ -293,6 +308,7 @@ async def test_a_season_report_files_its_season_and_episode_and_is_not_recorded_
     kwargs = ctx.bot_data["seerr"].create_issue.call_args.kwargs
     assert (kwargs["problem_season"], kwargs["problem_episode"]) == (3, episode)
     assert not await fresh_store.is_specials_ticket(88)
+    assert kwargs["message"] == "no sound"
 
 
 # --- the store record ----------------------------------------------------------------
@@ -334,6 +350,180 @@ async def test_whole_specials_is_none_when_the_store_cannot_be_read():
     store = AsyncMock()
     store.is_specials_ticket.side_effect = RuntimeError("locked")
     assert await whole_specials(store, _ticket()) is None
+
+
+# --- the Specials mark in the Ticket's own Seerr record ---------------------------
+
+
+@pytest.mark.parametrize("message,text,marked", [
+    (f"no sound\n\n{SPECIALS_MARK}", "no sound", True),
+    (f"no sound\n{SPECIALS_MARK}  ", "no sound", True),
+    ("no sound", "no sound", False),
+    (f"{SPECIALS_MARK} no sound", f"{SPECIALS_MARK} no sound", False),
+    (f"{SPECIALS_MARK}\nno sound", f"{SPECIALS_MARK}\nno sound", False)])
+async def test_get_issue_reads_the_specials_mark_on_the_reports_last_line_only(
+        monkeypatch, message, text, marked):
+    issue = await _seerr_client(monkeypatch, _seerr_payload(
+        [{"message": message, "user": {"id": 3}}])).get_issue(42)
+    assert (issue.description, issue.specials_marked) == (text, marked)
+    assert issue.comment_writers == [(3, message.strip())]
+
+
+async def test_get_issue_with_no_report_cannot_tell_the_mark(monkeypatch):
+    issue = await _seerr_client(monkeypatch, _seerr_payload([])).get_issue(42)
+    assert issue.specials_marked is None
+
+
+@pytest.mark.parametrize("created_at", [None, "2026-05-29T12:00:00Z", "margin"])
+@pytest.mark.parametrize("letter,blocklisted", [("d", []), ("m", [601, 602])])
+async def test_a_marked_specials_ticket_with_no_store_record_fixes_only_the_specials(
+        fresh_store, created_at, letter, blocklisted):
+    """No local record (a lost answer, failed writes or a restore), at any
+    age: the mark alone keeps the Fix on the Specials."""
+    fake = FakeSonarr(SHOW, grabs=GRABS)
+    ctx = _ctx(fresh_store, _ticket(
+        specials_marked=True,
+        created_at=_when(0.5) if created_at == "margin" else created_at), fake)
+    await _tap(tk_fix_confirm, ctx, f"{TK_FIX_CONFIRM}:42:{letter}:2")
+    assert sorted(fake.deleted) == [1, 2]
+    assert fake.searched == [[6, 7]]
+    assert sorted(fake.blocklisted) == blocklisted
+
+
+async def test_a_season_zero_ticket_whose_report_was_not_read_is_refused(fresh_store):
+    fake = FakeSonarr(SHOW)
+    ctx = _ctx(fresh_store, _ticket(specials_marked=None), fake)
+    upd = await _tap(tk_fix_confirm, ctx, f"{TK_FIX_CONFIRM}:42:d:3")
+    assert REFUSAL in upd.callback_query.edits[-1]["text"]
+    _untouched(fake)
+
+
+async def test_a_marked_ticket_is_the_specials_without_the_store():
+    store = AsyncMock()
+    store.is_specials_ticket.side_effect = RuntimeError("locked")
+    assert await whole_specials(store, _ticket(specials_marked=True)) is True
+    assert await whole_specials(None, _ticket(specials_marked=True)) is True
+    assert await whole_specials(None, _ticket()) is None
+
+
+async def test_the_mark_never_changes_a_season_or_an_episode_ticket(fresh_store):
+    assert await whole_specials(
+        fresh_store, _ticket(season=1, specials_marked=True)) is False
+    assert await whole_specials(
+        fresh_store, _ticket(episode=2, specials_marked=True)) is False
+
+
+@pytest.mark.parametrize("season,episode,specials,label", [
+    (0, None, True, "Show (2020) - Specials"),
+    (0, None, False, "Show (2020)"),
+    (0, 2, True, "Show (2020) - S00E02"),
+    (1, None, True, "Show (2020) - S01")])
+def test_the_media_label_names_the_whole_specials_only(season, episode,
+                                                       specials, label):
+    assert format_media_label("Show", "2020", season=season, episode=episode,
+                              specials=specials) == label
+
+
+# --- the Admin's DMs, Ticket card and list ------------------------------------------
+
+
+def _admin_dm(app) -> str:
+    return "\n".join(c.kwargs["text"]
+                     for c in app.bot.send_message.call_args_list
+                     if c.kwargs["chat_id"] == ADMIN)
+
+
+@pytest.mark.parametrize("extra", [[], [{"name": "Affected Season", "value": "0"}]])
+async def test_the_new_ticket_dm_of_a_marked_report_says_specials_before_any_local_write(
+        extra):
+    app = _reported_app(admin_id=ADMIN)
+    app.bot_data["store"].is_specials_ticket = AsyncMock(return_value=False)
+    app.bot_data["seerr"].get_issue.side_effect = RuntimeError("down")
+    payload = _reported_payload(extra=extra)
+    payload["message"] = f"no sound\n\n{SPECIALS_MARK}"
+    await handle_seerr_reported(app, payload)
+    text = _admin_dm(app)
+    assert "\nSpecials\n" in text
+    assert "no sound" in text
+    assert SPECIALS_MARK not in text
+
+
+async def test_the_new_ticket_dm_of_one_specials_episode_reads_its_season_from_seerr():
+    app = _reported_app(admin_id=ADMIN)
+    app.bot_data["seerr"].get_issue.return_value = _ticket(episode=2)
+    await handle_seerr_reported(app, _reported_payload(
+        extra=[{"name": "Affected Episode", "value": "2"}]))
+    text = _admin_dm(app)
+    assert "Specials, Episode 2" in text
+    assert "All seasons" not in text
+
+
+@pytest.mark.parametrize("ticket,line", [
+    ("whole show", "\nAll seasons\n"),
+    ("not read", "\nSpecials or all seasons\n"),
+    ("down", "\nSpecials or all seasons\n")])
+async def test_the_new_ticket_dm_of_an_unmarked_season_zero_ticket(
+        fresh_store, ticket, line):
+    app = _reported_app(admin_id=ADMIN)
+    app.bot_data["store"] = fresh_store
+    seerr = app.bot_data["seerr"]
+    if ticket == "down":
+        seerr.get_issue.side_effect = RuntimeError("down")
+    else:
+        seerr.get_issue.return_value = _ticket(
+            specials_marked=False if ticket == "whole show" else None)
+    await handle_seerr_reported(app, _reported_payload(extra=[]))
+    assert line in _admin_dm(app)
+
+
+def _followup_payload(kind):
+    media = {"media_type": "tv", "tmdbId": 7}
+    if kind == "comment":
+        p = _comment_payload(commenter="someoneelse")
+        p["media"] = media
+        return p
+    return {"notification_type": "ISSUE_RESOLVED",
+            "issue": {"issue_id": 42, "reportedBy_username": "user2"},
+            "media": media}
+
+
+@pytest.mark.parametrize("how", ["mark", "record"])
+@pytest.mark.parametrize("kind,handler", [("comment", handle_seerr_comment),
+                                          ("resolved", handle_seerr_resolved)])
+async def test_the_comment_and_resolved_dms_of_a_whole_specials_ticket_say_specials(
+        fresh_store, how, kind, handler):
+    if how == "record":
+        await fresh_store.add_specials_ticket(42)
+    app = make_ctx(admin_id=ADMIN).application
+    app.bot_data["store"] = fresh_store
+    app.bot_data["seerr"].get_issue.return_value = _ticket(
+        specials_marked=how == "mark")
+    await handler(app, _followup_payload(kind))
+    text = _admin_dm(app)
+    assert "\nSpecials\n" in text
+    assert "all seasons" not in text.lower()
+
+
+async def test_the_ticket_card_of_a_whole_specials_ticket_names_the_specials(
+        fresh_store):
+    ctx = _ctx(fresh_store, _ticket(specials_marked=True), FakeSonarr(SHOW))
+    text, _kb = await _build_ticket_detail(ctx, 42, True, None)
+    assert "Show (2020) - Specials" in text
+
+
+async def test_the_ticket_list_names_a_recorded_specials_ticket(fresh_store):
+    await fresh_store.add_specials_ticket(42)
+    ctx = make_ctx(admin_id=ADMIN)
+    ctx.bot_data["store"] = fresh_store
+    ctx.bot_data["seerr"].get_media_title.return_value = ("Show", "2020")
+    listed = [_ticket(specials_marked=None),
+              dataclasses.replace(_ticket(specials_marked=None), id=43)]
+    ctx.bot_data["seerr"].list_issues.return_value = (listed, 2)
+    upd = make_update(callback_data="tkhl", user_id=ADMIN)
+    await tickets_hub_list(upd, ctx)
+    lines = upd.callback_query.edits[-1]["text"].splitlines()
+    assert "Show (2020) - Specials" in next(x for x in lines if x.startswith("#42"))
+    assert "Specials" not in next(x for x in lines if x.startswith("#43"))
 
 
 # --- the Admin's messages -----------------------------------------------------------

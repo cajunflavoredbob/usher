@@ -522,15 +522,15 @@ def _whole_fix_ctx(plex, season):
     """The context for confirming an Admin's whole-scope Fix of one episode
     (id 101) of a show Plex knows as "100": `season` is the issue's
     problem_season (None or 0 gives a scope with no season; a season 0
-    Ticket here is Seerr's whole show, made after Usher began recording
-    Specials Tickets)."""
+    Ticket here is Seerr's whole show: its report read with no Specials
+    mark, made after Usher began recording Specials Tickets)."""
     from seerr import IssueListItem
     from sonarr import FixScope, SonarrEpisode, SonarrSeries
     ctx = make_ctx(admin_id=ADMIN)
     ctx.bot_data["seerr"].get_issue.return_value = IssueListItem(
         id=42, issue_type=1, status=1, created_at="2026-05-29T12:00:00Z",
         tmdb_id=7, media_type="tv", problem_season=season,
-        problem_episode=None, created_by="someone")
+        problem_episode=None, created_by="someone", specials_marked=False)
     ctx.bot_data["seerr"].get_issue.return_value.rating_key = "100"
     ctx.bot_data["seerr"].get_tv_seasons.return_value = ([], 42)
     ctx.bot_data["seerr"].get_media_title.return_value = ("Show", "2020")

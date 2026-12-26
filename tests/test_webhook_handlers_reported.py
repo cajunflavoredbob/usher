@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 
 from bot.webhook_handlers import handle_seerr_reported
 from bot.callback_prefixes import TK_CLOSE, TK_FIX, TK_OPEN, TK_REPLY
+from seerr import IssueListItem
 from tests._handler_harness import make_ctx, make_link
 
 
@@ -48,8 +49,18 @@ async def test_new_ticket_shows_episode_scope():
     assert "Season 1, Episode 5" in text
 
 
-async def test_new_ticket_shows_all_seasons_when_no_season():
+async def test_new_ticket_with_no_season_shows_all_seasons_for_a_seerr_whole_show():
+    """The payload leaves the season out, so the scope is read from Seerr: a
+    season 0 Ticket with no Specials mark, made after Usher began recording
+    Specials Tickets."""
     app = _app(admin_link=make_link(telegram_id=999, plex_username="user1plex"))
+    app.bot_data["seerr"].get_issue.return_value = IssueListItem(
+        id=38, issue_type=2, status=1, created_at="2026-05-29T12:00:00Z",
+        tmdb_id=555, media_type="tv", problem_season=0, problem_episode=None,
+        created_by="user2", specials_marked=False)
+    store = app.bot_data["store"]
+    store.is_specials_ticket = AsyncMock(return_value=False)
+    store.specials_known_since = AsyncMock(return_value="2026-01-01 00:00:00")
     await handle_seerr_reported(app, _payload(extra=[]))
     text = app.bot.send_message.call_args.kwargs["text"]
     assert "All seasons" in text

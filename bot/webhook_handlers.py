@@ -10,7 +10,7 @@ from typing import Optional
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application
 
-from seerr import SeerrClient
+from seerr import SeerrClient, split_specials_mark
 from store import AUTO_CLOSE_NOTE_PREFIX, UserStore
 
 from bot import for_someone, reminder_marks
@@ -24,13 +24,11 @@ from bot.request_admin import admin_request_kb, seerr_link
 from bot.shared import (
     ISSUE_TYPE_LABELS,
     coerce_tmdb_id,
-    extract_affected_se,
-    followup_scope_label,
     format_media_title_line,
-    format_scope_label,
     new_ticket_dm_kb,
     record_btn,
     reporter_close_button,
+    ticket_scope_label,
     truncate_message,
     watch_now_button,
 )
@@ -215,8 +213,8 @@ async def handle_seerr_comment(app: Application, payload: dict) -> None:
     title_line = await format_media_title_line(seerr, media)
     # Comment payloads carry no affected season/episode; look it up rather
     # than letting absence render as "All seasons" on a per-episode ticket.
-    scope_label = await followup_scope_label(
-        seerr, payload, ticket_id, media.get("media_type"),
+    scope_label = await ticket_scope_label(
+        seerr, store, payload, ticket_id, media.get("media_type"),
     )
 
     safe_comment = html.escape(comment_text)
@@ -343,8 +341,8 @@ async def handle_seerr_resolved(app: Application, payload: dict) -> None:
     seerr: Optional[SeerrClient] = app.bot_data.get("seerr")
     title_line = await format_media_title_line(seerr, media)
     # Same as the comment path: resolved payloads don't carry the scope.
-    scope_label = await followup_scope_label(
-        seerr, payload, ticket_id, media.get("media_type"),
+    scope_label = await ticket_scope_label(
+        seerr, store, payload, ticket_id, media.get("media_type"),
     )
 
     safe_title = html.escape(title_line) if title_line else ""
@@ -416,7 +414,7 @@ async def handle_seerr_reported(app: Application, payload: dict) -> None:
         return
     ticket = payload.get("issue") or {}
     media = payload.get("media") or {}
-    description = (payload.get("message") or "").strip()
+    description = split_specials_mark(payload.get("message"))[0]
 
     try:
         ticket_id = int(ticket.get("issue_id"))
@@ -449,8 +447,8 @@ async def handle_seerr_reported(app: Application, payload: dict) -> None:
 
     seerr: Optional[SeerrClient] = app.bot_data.get("seerr")
     title_line = await format_media_title_line(seerr, media)
-    season, episode = extract_affected_se(payload)
-    scope_label = format_scope_label(media.get("media_type"), season, episode)
+    scope_label = await ticket_scope_label(
+        seerr, store, payload, ticket_id, media.get("media_type"), created=True)
 
     issue_type_str = (ticket.get("issue_type") or "OTHER").upper()
     type_emoji, type_label = ISSUE_TYPE_LABELS.get(issue_type_str, ("❓", "Other"))
