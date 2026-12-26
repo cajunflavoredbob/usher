@@ -311,4 +311,4 @@ async def test_a_new_content_table_from_before_the_import_time_keeps_its_rows(
     assert len(await store.list_new_content_between(
         "2026-11-14 00:00:00", "2026-11-15 00:00:00")) == 2
     with sqlite3.connect(tmp_db_path) as c:
-        assert c.execute("PRAGMA user_version").fetchone()[0] == 10
+        assert c.execute("PRAGMA user_version").fetchone()[0] == UserStore.SCHEMA_VERSION
