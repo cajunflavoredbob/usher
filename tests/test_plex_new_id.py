@@ -12,7 +12,9 @@ import pytest
 from bot import autofix_poll, plex_wait
 from bot.autofix_poll import poll_pending_autofixes
 from bot.plex_wait import plex_lists_new_files, read_plex_target
-from http_util import PermanentAPIError
+from bot.tickets import _FixContext, enqueue_fix_completion
+from fix_result import FixResult
+from http_util import NotFoundAPIError, PermanentAPIError
 from plex_server import PlexItem, PlexServerClient
 from tests._handler_harness import make_ctx, make_message
 
@@ -28,11 +30,11 @@ TMDB = 700
 def _clear_state():
     autofix_poll._inflight.clear()
     plex_wait._found.clear()
-    plex_wait._missed_at.clear()
+    plex_wait._searched_at.clear()
     yield
     autofix_poll._inflight.clear()
     plex_wait._found.clear()
-    plex_wait._missed_at.clear()
+    plex_wait._searched_at.clear()
 
 
 def _movie(rk, *, name=NEW[0], size=NEW[1], guid=PLEX_GUID, guids=(),
@@ -72,7 +74,8 @@ def _ctx(store, plex):
 
 
 async def _enqueue(store, *, rating_key="500", section="3", folder=MOVIE_DIR,
-                   guids=(PLEX_GUID, f"tmdb://{TMDB}"), tmdb_id=None):
+                   guids=(PLEX_GUID, f"tmdb://{TMDB}"), tmdb_id=None,
+                   timeout_hours=6):
     event_id = (await store.log_autofix(USER, "movie", tmdb_id)
                 if tmdb_id else None)
     return await store.add_pending_autofix(
@@ -80,7 +83,8 @@ async def _enqueue(store, *, rating_key="500", section="3", folder=MOVIE_DIR,
         ticket_id=7, ticket_url="http://seerr.example/issues/7",
         radarr_movie_id=555, message_id=300, plex_wait=True,
         plex_rating_key=rating_key, plex_section=section, plex_folder=folder,
-        plex_guids=list(guids), event_id=event_id)
+        plex_guids=list(guids), event_id=event_id,
+        timeout_hours=timeout_hours)
 
 
 async def _done(store, pid):
@@ -111,7 +115,7 @@ async def test_a_movie_whose_id_500_is_gone_completes_when_plex_lists_the_new_fi
     plex.section_items.assert_awaited_once_with("3", "movie", guid=PLEX_GUID)
 
 
-async def test_a_movie_found_again_under_900_keeps_reading_900_not_searching_again(
+async def test_a_movie_found_again_under_900_keeps_reading_900_not_searching_again_within_a_minute(
         fresh_store):
     await _enqueue(fresh_store)
     new_item = _movie("900", name="Old.mkv", size=1000)   # new file not yet
@@ -214,24 +218,66 @@ async def test_an_id_dead_at_the_start_asks_for_a_scan_and_is_found_by_seerrs_tm
     assert "900" in _keys_read(plex) and "899" not in _keys_read(plex)
 
 
-async def test_an_id_dead_at_the_start_with_two_movie_libraries_searches_both(
-        fresh_store):
-    libraries = [{"key": "3", "type": "movie"}, {"key": "5", "type": "movie"}]
-    plex = _plex({}, [], libraries)
+async def _enqueue_dead_at_the_start(store, plex, *, media_type="movie",
+                                     **extra):
     target = await read_plex_target(plex, rating_key="500",
-                                    media_type="movie", season=None,
+                                    media_type=media_type, season=None,
                                     episode=None)
-    assert target.section == ""
-    pid = await _enqueue(fresh_store, section="", folder="", guids=[],
-                         tmdb_id=TMDB)
+    event_id = await store.log_autofix(USER, media_type, TMDB)
+    pid = await store.add_pending_autofix(
+        chat_id=1, user_id=USER, media_type=media_type, label="Example Movie",
+        ticket_id=7, ticket_url="http://seerr.example/issues/7",
+        radarr_movie_id=555, message_id=300, event_id=event_id,
+        **target.as_kwargs(), **extra)
+    return target, pid
+
+
+async def test_an_id_dead_at_the_start_with_two_movie_libraries_scans_and_searches_both(
+        fresh_store):
+    libraries = [{"key": "3", "type": "movie"}, {"key": "4", "type": "show"},
+                 {"key": "5", "type": "movie"}]
+    plex = _plex({}, [], libraries)
+    target, pid = await _enqueue_dead_at_the_start(fresh_store, plex)
+    assert target.section == "3,5"
     new_item = _movie("900", section="5", guids=[f"tmdb://{TMDB}"])
     plex.get_item.side_effect = lambda k: {"900": new_item}.get(str(k))
     plex.section_items.side_effect = (
         lambda section, kind, guid=None: [new_item] if section == "5" else [])
     await poll_pending_autofixes(_ctx(fresh_store, plex))
-    plex.scan.assert_not_awaited()
+    assert [c.args for c in plex.scan.await_args_list] == [
+        ("3", None), ("5", None)]
     assert [c.args[0] for c in plex.section_items.await_args_list] == [
         "3", "5"]
+    assert await _done(fresh_store, pid)
+
+
+async def test_a_scan_of_one_of_two_libraries_that_fails_is_asked_again_next_check(
+        fresh_store):
+    libraries = [{"key": "3", "type": "movie"}, {"key": "5", "type": "movie"}]
+    plex = _plex({}, [], libraries)
+    await _enqueue_dead_at_the_start(fresh_store, plex)
+    plex.scan.side_effect = [None, RuntimeError("down"), None, None]
+    ctx = _ctx(fresh_store, plex)
+    await poll_pending_autofixes(ctx)
+    await poll_pending_autofixes(ctx)
+    await poll_pending_autofixes(ctx)
+    assert [c.args[0] for c in plex.scan.await_args_list] == [
+        "3", "5", "3", "5"]
+
+
+async def test_a_raise_in_one_library_keeps_what_the_other_found(fresh_store):
+    libraries = [{"key": "3", "type": "movie"}, {"key": "5", "type": "movie"}]
+    plex = _plex({}, [], libraries)
+    _target, pid = await _enqueue_dead_at_the_start(fresh_store, plex)
+    new_item = _movie("900", section="5", guids=[f"tmdb://{TMDB}"])
+    plex.get_item.side_effect = lambda k: {"900": new_item}.get(str(k))
+
+    async def section_items(section, kind, guid=None):
+        if section == "3":
+            raise RuntimeError("timed out")
+        return [new_item]
+    plex.section_items.side_effect = section_items
+    await poll_pending_autofixes(_ctx(fresh_store, plex))
     assert await _done(fresh_store, pid)
 
 
@@ -362,3 +408,144 @@ async def test_an_item_read_asks_for_its_guids():
     assert seen["params"] == {"includeGuids": "1"}
     assert item.guid == PLEX_GUID
     await c.close()
+
+
+# --- a search hit that lists nothing new, or a search that fails ------------
+
+
+async def test_a_found_item_that_lists_no_new_file_is_searched_past_after_a_minute(
+        fresh_store):
+    pid = await _enqueue(fresh_store)
+    edition = _movie("899", name="Example.Movie.2020.Extended.mkv", size=3000)
+    new_item = _movie("900")
+    plex = _plex({"899": edition, "900": new_item}, [edition])
+    ctx = _ctx(fresh_store, plex)
+    with patch("bot.plex_wait.time.monotonic", return_value=1000.0):
+        await poll_pending_autofixes(ctx)
+    assert not await _done(fresh_store, pid)
+    plex.section_items.side_effect = None
+    plex.section_items.return_value = [edition, new_item]
+    with patch("bot.plex_wait.time.monotonic", return_value=1059.0):
+        await poll_pending_autofixes(ctx)
+    assert not await _done(fresh_store, pid)
+    with patch("bot.plex_wait.time.monotonic", return_value=1060.0):
+        await poll_pending_autofixes(ctx)
+    assert await _done(fresh_store, pid)
+    assert pid not in plex_wait._found and pid not in plex_wait._searched_at
+
+
+async def test_a_search_that_raises_runs_again_only_after_a_minute(
+        fresh_store):
+    pid = await _enqueue(fresh_store)
+    plex = _plex({}, [])
+    plex.section_items.side_effect = RuntimeError("timed out")
+    ctx = _ctx(fresh_store, plex)
+    with patch("bot.plex_wait.time.monotonic", return_value=1000.0):
+        await poll_pending_autofixes(ctx)
+    assert plex.section_items.await_count == 1
+    with patch("bot.plex_wait.time.monotonic", return_value=1059.0):
+        await poll_pending_autofixes(ctx)
+    assert plex.section_items.await_count == 1
+    new_item = _movie("900")
+    plex.get_item.side_effect = lambda k: {"900": new_item}.get(str(k))
+    plex.section_items.side_effect = None
+    plex.section_items.return_value = [new_item]
+    with patch("bot.plex_wait.time.monotonic", return_value=1060.0):
+        await poll_pending_autofixes(ctx)
+    assert await _done(fresh_store, pid)
+
+
+async def test_a_found_key_that_reads_nothing_is_searched_again_only_after_a_minute(
+        fresh_store):
+    await _enqueue(fresh_store)
+    plex = _plex({}, [_movie("900")])          # listed, but reads as gone
+    ctx = _ctx(fresh_store, plex)
+    with patch("bot.plex_wait.time.monotonic", return_value=1000.0):
+        await poll_pending_autofixes(ctx)
+    searched = plex.section_items.await_count
+    with patch("bot.plex_wait.time.monotonic", return_value=1059.0):
+        await poll_pending_autofixes(ctx)
+    assert plex.section_items.await_count == searched
+    with patch("bot.plex_wait.time.monotonic", return_value=1060.0):
+        await poll_pending_autofixes(ctx)
+    assert plex.section_items.await_count == searched + 1
+
+
+# --- a show by Seerr's TVDb id, a legacy-agent guid ------------------------
+
+
+async def test_a_show_dead_at_the_start_is_found_by_seerrs_tvdb_id(
+        fresh_store):
+    await fresh_store.add_pending_autofix(
+        chat_id=1, user_id=USER, media_type="tv", label="Example Show",
+        ticket_id=7, ticket_url="http://seerr.example/issues/7",
+        sonarr_series_id=8, sonarr_episode_id=101, expected_episode_ids=[101],
+        plex_wait=True, plex_rating_key="100", plex_section="2",
+        seerr_tvdb_id=900)
+    (fix,) = await fresh_store.list_pending_autofixes()
+    assert fix.seerr_tvdb_id == 900
+    new_show = PlexItem("300", "Example Show", "show", "2", [],
+                        guid="plex://show/x", guids=["tvdb://900"])
+    other = PlexItem("310", "Example Show", "show", "2", [],
+                     guid="plex://show/y", guids=["tvdb://9000"])
+    season = PlexItem("301", "Season 1", "season", "2", [], index=1)
+
+    async def children(key):
+        return {"300": [season], "310": [season],
+                "301": [_ep("302", 1, "new.mkv", 20)]}.get(key, [])
+    plex = SimpleNamespace(
+        get_children=AsyncMock(side_effect=children),
+        section_items=AsyncMock(return_value=[other, new_show]))
+    sonarr = SimpleNamespace(
+        episode_new_file=AsyncMock(return_value=(1, ("new.mkv", 20))))
+    assert await plex_lists_new_files(plex, fix, None, sonarr)
+    keys = [c.args[0] for c in plex.get_children.await_args_list]
+    assert "300" in keys and "310" not in keys
+
+
+async def test_a_tv_fix_stores_seerrs_tvdb_id():
+    store = SimpleNamespace(add_pending_autofix=AsyncMock(return_value=3))
+    fix = _FixContext(ticket_id=7, media={"type": "tv", "tmdb_id": 7,
+                                          "tvdb_id": 900},
+                      season=1, episode=1, label="Show S01E01")
+    result = FixResult.success("ok", steps_done=["delete", "search"],
+                               poll_info={"series_id": 8, "episode_id": 501,
+                                          "episode_ids": [501]})
+    await enqueue_fix_completion(store, fix=fix, result=result, chat_id=1,
+                                 user_id=2, ticket_url="http://x/issues/7")
+    assert store.add_pending_autofix.call_args.kwargs["seerr_tvdb_id"] == 900
+
+
+async def test_a_legacy_agent_guid_matches_the_items_own_guid(fresh_store):
+    legacy = "com.plexapp.agents.imdb://tt0000001?lang=en"
+    pid = await _enqueue(fresh_store, guids=[legacy])
+    other = _movie("901", guid="com.plexapp.agents.imdb://tt0000002?lang=en")
+    new_item = _movie("900", guid=legacy)
+    plex = _plex({"900": new_item, "901": other}, [other, new_item])
+    await poll_pending_autofixes(_ctx(fresh_store, plex))
+    assert await _done(fresh_store, pid)
+    assert "901" not in _keys_read(plex)
+
+
+# --- what the wait keeps in memory -----------------------------------------
+
+
+async def test_a_timed_out_fix_forgets_its_search(fresh_store):
+    pid = await _enqueue(fresh_store, timeout_hours=0)
+    plex_wait._found[pid] = ["900"]
+    plex_wait._searched_at[pid] = 1000.0
+    await poll_pending_autofixes(_ctx(fresh_store, _plex({}, [])))
+    assert await _done(fresh_store, pid)
+    assert pid not in plex_wait._found and pid not in plex_wait._searched_at
+
+
+async def test_a_fix_whose_movie_is_gone_forgets_its_search(fresh_store):
+    pid = await _enqueue(fresh_store)
+    plex_wait._found[pid] = ["900"]
+    plex_wait._searched_at[pid] = 1000.0
+    ctx = _ctx(fresh_store, _plex({}, []))
+    ctx.bot_data["radarr"].movie_has_file = AsyncMock(
+        side_effect=NotFoundAPIError("gone", status_code=404))
+    await poll_pending_autofixes(ctx)
+    assert await _done(fresh_store, pid)
+    assert pid not in plex_wait._found and pid not in plex_wait._searched_at

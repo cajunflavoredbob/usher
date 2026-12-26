@@ -1148,6 +1148,7 @@ async def enqueue_fix_completion(
         kwargs["sonarr_series_id"] = poll_info.get("series_id")
         kwargs["sonarr_episode_id"] = poll_info.get("episode_id")
         kwargs["expected_episode_ids"] = poll_info.get("episode_ids")
+        kwargs["seerr_tvdb_id"] = fix.media.get("tvdb_id")
         if fix.whole:
             # The run's season (0 for a whole show): a whole-scope row never
             # gets the language check, which reads only one episode.

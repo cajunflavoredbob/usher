@@ -9,8 +9,9 @@ poller can keep waiting and let the timeout speak.
 
 Plex can drop a title when the Fix deletes its file and list the new file as
 a new item under a new rating key. When the stored key stops answering, the
-title is found again by its guid, exact match only (its Plex guid, else an
-outside id it listed or the TMDb id from Seerr's media record), never by name.
+title is found again by its guid, exact match only (its Plex guid, else
+another guid it listed or the TMDb or TVDb id from Seerr's media record),
+never by name.
 """
 from __future__ import annotations
 
@@ -44,7 +45,13 @@ class PlexTarget:
 _PLEX_KIND = {"movie": "movie", "tv": "show"}
 _REFIND_EVERY_S = 60.0
 _found: dict[int, list[str]] = {}   # fix id -> rating keys found by guid
-_missed_at: dict[int, float] = {}   # fix id -> when a re-find found nothing
+_searched_at: dict[int, float] = {}   # fix id -> when its last guid search ran
+
+
+async def _library_keys(plex, kind: str) -> list[str]:
+    """The section key of every Library of `kind` ("movie" or "show")."""
+    return [str(lib.get("key")) for lib in await plex.get_libraries()
+            if lib.get("type") == kind and lib.get("key") not in (None, "")]
 
 
 def _folder_of(files: list[str]) -> str:
@@ -63,8 +70,8 @@ async def read_plex_target(plex, *, rating_key: Optional[str], media_type: str,
     names it, never a guess from a file's folder (a show with no season
     folders would give the Library root). "" means scan the whole Library.
     The title's guids are kept to find it again under a new rating key. When
-    Plex has no item under the rating key, the section is the one Library of
-    the title's kind, or "" when there are none or several.
+    Plex has no item under the rating key, the section is every Library of
+    the title's kind, comma-joined ("" when there is none).
     With no Plex connection, or no rating key to look the title up by, the
     target does not wait.
     Never raises."""
@@ -78,11 +85,8 @@ async def read_plex_target(plex, *, rating_key: Optional[str], media_type: str,
     try:
         item = await plex.get_item(rating_key)
         if item is None:
-            kind = _PLEX_KIND.get(media_type, "")
-            keys = [str(lib.get("key")) for lib in await plex.get_libraries()
-                    if lib.get("type") == kind
-                    and lib.get("key") not in (None, "")]
-            target.section = keys[0] if len(keys) == 1 else ""
+            target.section = ",".join(await _library_keys(
+                plex, _PLEX_KIND.get(media_type, "")))
             return target
         target.section = item.section_id or ""
         target.guids = [g for g in [item.guid, *item.guids] if g]
@@ -132,67 +136,90 @@ def _listed(parts) -> set[tuple[str, int]]:
 
 
 def _wanted_guids(fix) -> tuple[str, set[str]]:
-    """The Fix's Plex guid ("" = unknown) and its outside ids."""
+    """The Fix's Plex guid ("" = unknown) and its other guids: a legacy
+    agent's guid or an outside id Plex listed, and Seerr's TMDb and TVDb ids."""
     plex_guid = next((g for g in fix.plex_guids if g.startswith("plex://")),
                      "")
     outside = {g for g in fix.plex_guids if not g.startswith("plex://")}
     if fix.seerr_tmdb_id:
         outside.add(f"tmdb://{fix.seerr_tmdb_id}")
+    if fix.seerr_tvdb_id:
+        outside.add(f"tvdb://{fix.seerr_tvdb_id}")
     return plex_guid, outside
+
+
+async def _search_section(plex, section: str, kind: str, plex_guid: str,
+                          outside: set[str]) -> list[str]:
+    """The rating keys one Library lists the title under: by the Plex guid,
+    else by an other guid matching the item's own guid or one of its outside
+    ids. An exact guid match only."""
+    found = []
+    if plex_guid:
+        found = [i for i in await plex.section_items(
+                     section, kind, guid=plex_guid)
+                 if i.type == kind and i.guid == plex_guid]
+    if not found and outside:
+        found = [i for i in await plex.section_items(section, kind)
+                 if i.type == kind and outside & {i.guid, *i.guids}]
+    return [i.rating_key for i in found]
 
 
 async def _refind(plex, fix, kind: str) -> list[str]:
     """The rating keys Plex lists the Fix's title under now, found by guid in
-    the Fix's section (every Library of its kind when none is stored): the
-    Plex guid first, then the outside ids. An exact guid match only. A search
-    that found nothing is not run again for _REFIND_EVERY_S."""
+    the Fix's sections (every Library of its kind when none is stored). One
+    search per _REFIND_EVERY_S at most, whatever it found or raised: []
+    in between. A Library that raises is skipped; when none found the title,
+    the first error is raised."""
     now = time.monotonic()
-    missed = _missed_at.get(fix.id)
-    if missed is not None and now - missed < _REFIND_EVERY_S:
+    last = _searched_at.get(fix.id)
+    if last is not None and now - last < _REFIND_EVERY_S:
         return []
+    _searched_at[fix.id] = now
     plex_guid, outside = _wanted_guids(fix)
+    if not (plex_guid or outside):
+        return []
+    sections = (fix.plex_section.split(",") if fix.plex_section
+                else await _library_keys(plex, kind))
     keys: list[str] = []
-    if plex_guid or outside:
-        sections = ([fix.plex_section] if fix.plex_section else
-                    [str(lib.get("key")) for lib in await plex.get_libraries()
-                     if lib.get("type") == kind
-                     and lib.get("key") not in (None, "")])
-        for section in sections:
-            found = []
-            if plex_guid:
-                found = [i for i in await plex.section_items(
-                             section, kind, guid=plex_guid)
-                         if i.type == kind and i.guid == plex_guid]
-            if not found and outside:
-                found = [i for i in await plex.section_items(section, kind)
-                         if i.type == kind and outside & set(i.guids)]
-            keys += [i.rating_key for i in found]
-    if keys:
-        logger.info("Plex lists fix %d's title under %s now", fix.id,
-                    ", ".join(keys))
-        _found[fix.id] = keys
-        _missed_at.pop(fix.id, None)
-    else:
-        _missed_at[fix.id] = now
+    errors: list[Exception] = []
+    for section in sections:
+        try:
+            keys += await _search_section(plex, section, kind, plex_guid,
+                                          outside)
+        except Exception as exc:
+            errors.append(exc)
+    if not keys:
+        if errors:
+            raise errors[0]
+        return []
+    if errors:
+        logger.warning("couldn't search %d Plex Libraries for fix %d: %s",
+                       len(errors), fix.id, errors[0])
+    logger.info("Plex lists fix %d's title under %s now", fix.id,
+                ", ".join(keys))
+    _found[fix.id] = keys
     return keys
 
 
-async def _current(plex, fix, read, kind: str) -> tuple[list, bool]:
-    """What `read` gives for the stored rating key, else for the keys a guid
-    search found (kept from an earlier check, or searched now), and whether
-    it came from a guid search."""
+async def _lists_now(plex, fix, kind: str, read, lists) -> bool:
+    """Whether `lists` holds for what `read` gives under the stored rating
+    key. When that key reads nothing: under the keys a guid search found
+    (kept from an earlier check), then, while those list nothing new, under
+    the keys a new search finds."""
     got = await read(plex, [fix.plex_rating_key])
     if got:
-        return got, False
-    got = await read(plex, _found.get(fix.id, []))
-    if not got:
-        got = await read(plex, await _refind(plex, fix, kind))
-    return got, True
+        return await lists(got)
+    cached = _found.get(fix.id, [])
+    if cached and await lists(await read(plex, cached)):
+        return True
+    fresh = [k for k in await _refind(plex, fix, kind) if k not in cached]
+    return bool(fresh) and await lists(await read(plex, fresh))
 
 
-def _forget(fix) -> None:
-    _found.pop(fix.id, None)
-    _missed_at.pop(fix.id, None)
+def forget(fix_id: int) -> None:
+    """Drop what the wait keeps in memory for a Fix that left the wait."""
+    _found.pop(fix_id, None)
+    _searched_at.pop(fix_id, None)
 
 
 async def _movie_items(plex, keys: list[str]) -> list:
@@ -232,11 +259,10 @@ async def plex_lists_new_files(plex, fix, radarr, sonarr) -> bool:
         new = await radarr.movie_new_file(fix.radarr_movie_id)
         if not new:
             return False
-        items, refound = await _current(plex, fix, _movie_items, "movie")
-        done = any(new in _listed(i.parts) for i in items)
-        if done and refound:
-            _forget(fix)
-        return done
+
+        async def movie_lists(items) -> bool:
+            return any(new in _listed(i.parts) for i in items)
+        return await _lists_now(plex, fix, "movie", _movie_items, movie_lists)
     if sonarr is None:
         return False
     wanted: dict[Optional[int], set[tuple[str, Optional[int]]]] = {}
@@ -255,13 +281,13 @@ async def plex_lists_new_files(plex, fix, radarr, sonarr) -> bool:
         wanted.setdefault(season, set()).add(new)
     if not wanted:
         return False
-    shows, refound = await _current(plex, fix, _show_seasons, "show")
-    for show_key, seasons in shows:
-        if await _show_lists(plex, show_key, seasons, wanted):
-            if refound:
-                _forget(fix)
-            return True
-    return False
+
+    async def show_lists(shows) -> bool:
+        for show_key, seasons in shows:
+            if await _show_lists(plex, show_key, seasons, wanted):
+                return True
+        return False
+    return await _lists_now(plex, fix, "show", _show_seasons, show_lists)
 
 
 async def _show_lists(plex, show_key, seasons, wanted) -> bool:

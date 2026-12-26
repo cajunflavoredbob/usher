@@ -338,7 +338,10 @@ class PendingAutofix:
                                         # waits for Plex to list the new file
                                         # (0 = old row / no connection)
     plex_rating_key: str = ""           # the title's Plex rating key ("" = unknown)
-    plex_section: str = ""              # its Library section id ("" = unknown)
+    plex_section: str = ""              # its Library section id ("" = unknown);
+                                        # with no item under the rating key at
+                                        # enqueue, every Library of its kind,
+                                        # comma-joined
     plex_folder: str = ""               # its folder as Plex listed it when the
                                         # Fix was enqueued ("" = unknown)
     plex_scan_asked: int = 0            # 1 = Plex was asked to scan once
@@ -351,6 +354,8 @@ class PendingAutofix:
                                         # a new rating key
     seerr_tmdb_id: Optional[int] = None  # the TMDb id the Fix logged (Seerr's
                                         # media record; None = no logged Fix)
+    seerr_tvdb_id: Optional[int] = None  # a show's TVDb id from Seerr's media
+                                        # record (None = a movie or unknown)
     issue_type: int = 0                 # the Ticket's Issue type (Seerr's
                                         # number; 0 = unknown, no language check)
     reporter_telegram_id: Optional[int] = None  # the Ticket's Reporter when they
@@ -530,6 +535,7 @@ class UserStore:
                     plex_scan_asked INTEGER NOT NULL DEFAULT 0,
                     plex_file_since TEXT NOT NULL DEFAULT '',
                     plex_guids TEXT NOT NULL DEFAULT '[]',
+                    seerr_tvdb_id INTEGER,
                     issue_type INTEGER NOT NULL DEFAULT 0,
                     reporter_telegram_id INTEGER
                 )
@@ -1059,9 +1065,11 @@ class UserStore:
             # check).
             ("issue_type",           "ALTER TABLE pending_autofixes ADD COLUMN issue_type INTEGER NOT NULL DEFAULT 0"),
             ("reporter_telegram_id", "ALTER TABLE pending_autofixes ADD COLUMN reporter_telegram_id INTEGER"),
-            # Schema 11: the title's Plex guids, to find it again under a new
-            # rating key. Old rows read as [] (found by TMDb id only).
+            # Schema 11: the title's Plex guids and a show's TVDb id, to find
+            # it again under a new rating key. Old rows read as [] / NULL
+            # (found by TMDb id only).
             ("plex_guids",           "ALTER TABLE pending_autofixes ADD COLUMN plex_guids TEXT NOT NULL DEFAULT '[]'"),
+            ("seerr_tvdb_id",        "ALTER TABLE pending_autofixes ADD COLUMN seerr_tvdb_id INTEGER"),
         ],
         "failed_retries": [
             # 1 once the webhook handled the final failure (its messages go
@@ -2802,6 +2810,7 @@ class UserStore:
         plex_section: str = "",
         plex_folder: str = "",
         plex_guids: Optional[list[str]] = None,
+        seerr_tvdb_id: Optional[int] = None,
         issue_type: int = 0,
         reporter_telegram_id: Optional[int] = None,
     ) -> int:
@@ -2823,9 +2832,9 @@ class UserStore:
                         expected_episode_ids, label, issue_id, issue_url,
                         message_id, action_name, before_fingerprint, auto_blocklisted,
                         plex_wait, plex_rating_key, plex_section, plex_folder,
-                        plex_guids, issue_type, reporter_telegram_id,
-                        timeout_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', ?))
+                        plex_guids, seerr_tvdb_id, issue_type,
+                        reporter_telegram_id, timeout_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now', ?))
                     """,
                     (
                         chat_id, user_id, media_type,
@@ -2835,7 +2844,7 @@ class UserStore:
                         1 if auto_blocklisted else 0,
                         1 if plex_wait else 0, plex_rating_key or "",
                         plex_section or "", plex_folder or "",
-                        json.dumps(plex_guids or []),
+                        json.dumps(plex_guids or []), seerr_tvdb_id or None,
                         issue_type, reporter_telegram_id,
                         f"+{timeout_hours} hours",
                     ),
@@ -2857,7 +2866,7 @@ class UserStore:
                            auto_blocklisted, plex_wait, plex_rating_key,
                            plex_section, plex_folder, plex_scan_asked,
                            plex_file_since, issue_type, reporter_telegram_id,
-                           plex_guids,
+                           plex_guids, seerr_tvdb_id,
                            (SELECT e.tmdb_id FROM autofix_events e
                             WHERE e.pending_id = pending_autofixes.id
                             ORDER BY e.id LIMIT 1)"""
@@ -2888,7 +2897,7 @@ class UserStore:
             plex_scan_asked=r[25] or 0, plex_file_since=r[26] or "",
             issue_type=r[27] or 0, reporter_telegram_id=r[28],
             plex_guids=[g for g in guids if isinstance(g, str) and g],
-            seerr_tmdb_id=r[30],
+            seerr_tvdb_id=r[30], seerr_tmdb_id=r[31],
         )
 
     async def list_pending_autofixes(self) -> list[PendingAutofix]:

@@ -32,6 +32,7 @@ from bot.ask_admin import (DEFAULT_ASK_LABEL, SUBTITLE_ASK_LABEL,
                            mark_failed_button, release_description)
 from bot.callback_prefixes import RESOLVE
 from bot.file_languages import language_gap
+from bot.plex_wait import forget as forget_plex_search
 from bot.plex_wait import plex_lists_new_files, read_plex_target
 from bot.progress_card import (PLEX_WAIT_LINE, maybe_bump_priority,
                                prune_set_floor,
@@ -103,6 +104,7 @@ async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 except Exception:
                     logger.exception("couldn't mark fix %d timed out; retrying next tick", fix.id)
                     continue
+                forget_plex_search(fix.id)
                 missing = ("" if _awaiting_plex(fix)
                            else await _missing_episodes(fix, sonarr))
                 await _paint_progress(
@@ -136,6 +138,7 @@ async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                     waiting_on_plex = not done
                 if done:
                     await store.mark_autofix_status(fix.id, OUTCOME_COMPLETE)
+                    forget_plex_search(fix.id)
                     repeat = _combine(
                         await _detect_repeat(fix, radarr, sonarr),
                         await _detect_language_gap(ctx, store, fix))
@@ -174,6 +177,7 @@ async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 # Media was deleted from Sonarr/Radarr between enqueue and poll.
                 logger.info("poll: media removed for fix %d; marking failed", fix.id)
                 await store.mark_autofix_status(fix.id, OUTCOME_FAILED)
+                forget_plex_search(fix.id)
                 await _notify_media_gone(ctx, fix)
             except TransientAPIError as exc:
                 logger.debug("poll: transient error for fix %d; will retry next tick: %s", fix.id, exc)
@@ -191,7 +195,8 @@ def _awaiting_plex(fix) -> bool:
 async def _wait_for_plex(ctx, store: UserStore, fix, plex, radarr,
                          sonarr) -> bool:
     """The Plex phase of a Fix whose download landed: record when it landed,
-    ask Plex for one scan, then report whether Plex lists the new file. A
+    ask Plex for one scan (of each Library the stored section names), then
+    report whether Plex lists the new file. A
     Plex that cannot be reached counts as "not yet" (the timeout speaks).
     The scan is marked after it was asked: a failed ask is tried again next
     tick, and a scan asked twice only does the work twice."""
@@ -199,7 +204,8 @@ async def _wait_for_plex(ctx, store: UserStore, fix, plex, radarr,
         fix.plex_file_since = await store.mark_autofix_file_landed(fix.id)
     if not fix.plex_scan_asked and fix.plex_section:
         try:
-            await plex.scan(fix.plex_section, fix.plex_folder or None)
+            for section in fix.plex_section.split(","):
+                await plex.scan(section, fix.plex_folder or None)
             await store.mark_autofix_plex_scanned(fix.id)
             fix.plex_scan_asked = 1
         except Exception as exc:
