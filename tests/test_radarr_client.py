@@ -213,6 +213,7 @@ async def test_auto_fix_stays_partial_when_file_still_there_after_a_timed_out_de
     async def _no_sleep(_):
         return None
     monkeypatch.setattr("http_util.asyncio.sleep", _no_sleep)
+    monkeypatch.setattr("http_util.DELETE_WAIT_S", 0.0)  # one check
     client, requests = _stateful_client(delete_landed=False)
     result = await client.auto_fix(tmdb_id=42)
     await client.close()
@@ -227,6 +228,7 @@ async def test_auto_fix_stays_partial_when_recheck_also_fails(monkeypatch):
     async def _no_sleep(_):
         return None
     monkeypatch.setattr("http_util.asyncio.sleep", _no_sleep)
+    monkeypatch.setattr("http_util.DELETE_WAIT_S", 0.0)  # one check
     client, requests = _stateful_client(delete_landed=True)
     inner = client._client._transport
 

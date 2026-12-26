@@ -78,7 +78,8 @@ RESTORE_MEMBER_MAX_BYTES: Final = 512 * 1024 * 1024  # 512 MB
 # Grace before an evicted/retired httpx client is actually closed, so an
 # in-flight request on a captured reference isn't killed. Must outlive a full
 # retry chain (with_retry: ~4 x 15s + backoff). Shared by the Seerr user-client
-# cache and bot/app.py's hot-reload close.
+# cache and bot/app.py's hot-reload close, which also waits for a Fix still
+# using the old client (http_util.in_use).
 CLIENT_CLOSE_GRACE_S: Final = 90.0
 
 # Account credentials

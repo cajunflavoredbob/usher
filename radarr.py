@@ -7,13 +7,12 @@ from typing import Optional
 
 import httpx
 
-import http_util
 from fix_result import (FixResult, file_name_of, file_size_of, ReleaseFingerprint, build_fingerprint,
                         find_grab_for_import, grab_marked_failed,
-                        parse_queue_records, still_removing_text)
+                        parse_queue_records, record_delete)
 from media_languages import FileLanguages, from_file_record
-from http_util import (AmbiguousWriteError, APIError, DeleteOutcome,
-                       TransientAPIError, delete_file, execute, json_or_raise,
+from http_util import (APIError, DeleteOutcome, delete_file, execute,
+                       json_or_raise, keeps_client_open, mark_grab_failed,
                        user_friendly_message)
 
 logger = logging.getLogger("usher." + __name__)
@@ -186,23 +185,12 @@ class RadarrClient:
                                 movie.get("originalLanguage"))
 
     async def _mark_grab_failed(self, movie_id: int, grab: dict) -> None:
-        """POST /history/failed for the grab. When its answer is lost, the
-        movie's history is read again: raises the error unless it shows the
-        grab marked failed."""
-        try:
-            await execute(self._client, "POST", f"/history/failed/{grab['id']}",
-                          service=_SERVICE)
-        except (AmbiguousWriteError, TransientAPIError) as exc:
-            try:
-                landed = grab_marked_failed(
-                    await self._movie_history(movie_id), grab)
-            except APIError as recheck_exc:
-                logger.warning("%s: blocklist answer lost (%s) and the re-check "
-                               "failed too (%s)", _SERVICE, exc.user_message,
-                               recheck_exc.user_message)
-                landed = False
-            if not landed:
-                raise
+        """Mark the grab failed (see http_util.mark_grab_failed), checked
+        against the movie's history when the answer is lost."""
+        async def landed() -> bool:
+            return grab_marked_failed(await self._movie_history(movie_id), grab)
+        await mark_grab_failed(self._client, grab["id"], service=_SERVICE,
+                               landed=landed)
 
     async def _movie_history(self, movie_id: int) -> list:
         # /history/movie is the per-movie endpoint (bare array, newest
@@ -228,6 +216,7 @@ class RadarrClient:
             return ReleaseFingerprint()
         return build_fingerprint(mf, await self._movie_history(movie_id))
 
+    @keeps_client_open
     async def _run_movie_workflow(
         self, *, movie: RadarrMovie, blocklist: bool,
     ) -> FixResult:
@@ -274,25 +263,12 @@ class RadarrClient:
                 return FixResult.failed(f"Couldn't blocklist release {user_friendly_message(exc)}")
 
         if movie.has_file and movie.movie_file_id:
-            outcome = await self.delete_movie_file(movie.movie_file_id, movie.id)
-            if outcome.status == "refused":
-                reason = user_friendly_message(outcome.error)
-                if not blocklisted:
-                    return FixResult.failed(
-                        f"Couldn't delete the file {reason}. Nothing was changed.")
-                return FixResult.partial(
-                    f"Blocklisted release but couldn't delete file {reason}",
-                    steps_done=steps, poll_info=poll_info, before=before,
-                )
-            if outcome.status == "still_deleting":
-                steps.append("deleting")
-                text = still_removing_text(http_util.DELETE_WAIT_S)
-                return FixResult.partial(
-                    f"Blocklisted release but {text}" if blocklisted
-                    else text[0].upper() + text[1:],
-                    steps_done=steps, poll_info=poll_info, before=before,
-                )
-            steps.append("delete")
+            ended = record_delete(
+                await self.delete_movie_file(movie.movie_file_id, movie.id),
+                steps, blocklisted=blocklisted, poll_info=poll_info,
+                before=before)
+            if ended is not None:
+                return ended
 
         try:
             await self.trigger_search(movie.id)

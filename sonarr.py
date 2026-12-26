@@ -8,14 +8,14 @@ from typing import Optional
 
 import httpx
 
-import http_util
 from fix_result import (FixResult, file_name_of, file_size_of, ReleaseFingerprint, build_fingerprint,
                         find_grab_for_import, grab_marked_failed,
-                        parse_queue_records, still_removing_text)
+                        parse_queue_records, record_delete,
+                        still_removing_text)
 from media_languages import FileLanguages, from_file_record
-from http_util import (AmbiguousWriteError, APIError, DeleteOutcome,
-                       NotFoundAPIError, TransientAPIError, delete_file,
-                       execute, json_or_raise, user_friendly_message)
+from http_util import (APIError, DeleteOutcome, NotFoundAPIError, delete_file,
+                       execute, json_or_raise, keeps_client_open,
+                       mark_grab_failed, user_friendly_message)
 
 logger = logging.getLogger("usher." + __name__)
 
@@ -246,23 +246,13 @@ class SonarrClient:
 
 
     async def _mark_grab_failed(self, episode_id: int, grab: dict) -> None:
-        """POST /history/failed for the grab. When its answer is lost, the
-        episode's history is read again: raises the error unless it shows the
-        grab marked failed."""
-        try:
-            await execute(self._client, "POST", f"/history/failed/{grab['id']}",
-                          service=_SERVICE)
-        except (AmbiguousWriteError, TransientAPIError) as exc:
-            try:
-                records, _ = await self._episode_history(episode_id)
-                landed = grab_marked_failed(records, grab)
-            except APIError as recheck_exc:
-                logger.warning("%s: blocklist answer lost (%s) and the re-check "
-                               "failed too (%s)", _SERVICE, exc.user_message,
-                               recheck_exc.user_message)
-                landed = False
-            if not landed:
-                raise
+        """Mark the grab failed (see http_util.mark_grab_failed), checked
+        against the episode's history when the answer is lost."""
+        async def landed() -> bool:
+            records, _ = await self._episode_history(episode_id)
+            return grab_marked_failed(records, grab)
+        await mark_grab_failed(self._client, grab["id"], service=_SERVICE,
+                               landed=landed)
 
     async def _episode_history(self, episode_id: int) -> "tuple[list[dict], Optional[dict]]":
         """Newest-first history for one episode and the grab behind the
@@ -334,6 +324,7 @@ class SonarrClient:
         records, _ = await self._episode_history(episode_id)
         return build_fingerprint(await self._episode_file(file_id), records)
 
+    @keeps_client_open
     async def _run_episode_workflow(
         self, *, series: SonarrSeries, match: SonarrEpisode, blocklist: bool,
         siblings: "Optional[list[SonarrEpisode]]" = None,
@@ -389,26 +380,12 @@ class SonarrClient:
                 return FixResult.failed(f"Couldn't blocklist release {user_friendly_message(exc)}")
 
         if match.has_file and match.episode_file_id:
-            outcome = await self.delete_episode_file(match.episode_file_id,
-                                                     match.id)
-            if outcome.status == "refused":
-                reason = user_friendly_message(outcome.error)
-                if not blocklisted:
-                    return FixResult.failed(
-                        f"Couldn't delete the file {reason}. Nothing was changed.")
-                return FixResult.partial(
-                    f"Blocklisted release but couldn't delete file {reason}",
-                    steps_done=steps, poll_info=poll_info, before=before,
-                )
-            if outcome.status == "still_deleting":
-                steps.append("deleting")
-                text = still_removing_text(http_util.DELETE_WAIT_S)
-                return FixResult.partial(
-                    f"Blocklisted release but {text}" if blocklisted
-                    else text[0].upper() + text[1:],
-                    steps_done=steps, poll_info=poll_info, before=before,
-                )
-            steps.append("delete")
+            ended = record_delete(
+                await self.delete_episode_file(match.episode_file_id, match.id),
+                steps, blocklisted=blocklisted, poll_info=poll_info,
+                before=before)
+            if ended is not None:
+                return ended
 
         try:
             await self.trigger_episode_search(episode_ids)
@@ -599,6 +576,7 @@ class SonarrClient:
             return err
         return await self._run_scope_workflow(scope=scope, blocklist=True)
 
+    @keeps_client_open
     async def _run_scope_workflow(self, *, scope: FixScope,
                                   blocklist: bool) -> FixResult:
         """The episode workflow over many files: per distinct file, an
@@ -653,8 +631,7 @@ class SonarrClient:
             if outcome.status == "still_deleting":
                 still_removing += 1
                 failed.extend(group)
-                reasons.append(still_removing_text(http_util.DELETE_WAIT_S)
-                               .rstrip("."))
+                reasons.append(still_removing_text().rstrip("."))
                 continue
             touched.extend(group)
         if blocklisted:
@@ -664,7 +641,8 @@ class SonarrClient:
         if still_removing:
             steps.append("deleting")
         if not touched and not steps:
-            return FixResult.failed(_scope_failure(failed, reasons))
+            return FixResult.failed(
+                f"{_scope_failure(failed, reasons)} Nothing was changed.")
         ids = [e.id for e in touched]
         poll_info = ({"series_id": series.id, "episode_id": ids[0],
                       "episode_ids": ids} if ids else None)

@@ -9,6 +9,10 @@ DELETE that times out moves it on by the client's 10 s read timeout, so a
 60 s delete costs no real time."""
 from __future__ import annotations
 
+import asyncio
+from dataclasses import replace
+from types import SimpleNamespace
+
 import httpx
 import pytest
 
@@ -23,6 +27,7 @@ from tests._handler_harness import make_ctx, make_message
 from unittest.mock import AsyncMock
 
 READ_TIMEOUT_S = 10.0
+_real_sleep = asyncio.sleep
 
 MOVIE = {"id": 5, "tmdbId": 42, "title": "Film", "hasFile": True,
          "movieFile": {"id": 9}}
@@ -37,12 +42,14 @@ class _Clock:
 
     async def sleep(self, seconds):
         self.now += seconds
+        await _real_sleep(0)
 
 
 @pytest.fixture
 def clock(monkeypatch):
     c = _Clock()
     monkeypatch.setattr("http_util.asyncio.sleep", c.sleep)
+    monkeypatch.setattr("http_util._now", lambda: c.now, raising=False)
     return c
 
 
@@ -51,10 +58,13 @@ class _FakeApp:
     runs (None: the file never goes); a delete longer than the read timeout
     times out on the client while the app carries on. `delete_status` makes
     the app refuse the DELETE with that status. `blocklist_lost` times out
-    the blocklist POST; `blocklist_landed` says whether it took effect."""
+    the blocklist POST; `blocklist_landed` says whether it took effect, and
+    `blocklist_shows_after` how long after the POST history shows it.
+    `check_takes` is how long each check of the movie's file takes."""
 
     def __init__(self, clock, *, delete_takes=0.0, delete_status=None,
-                 has_file=True, blocklist_lost=False, blocklist_landed=True):
+                 has_file=True, blocklist_lost=False, blocklist_landed=True,
+                 blocklist_shows_after=0.0, check_takes=0.0):
         self.clock = clock
         self.delete_takes = delete_takes
         self.delete_status = delete_status
@@ -62,6 +72,9 @@ class _FakeApp:
         self.blocklist_lost = blocklist_lost
         self.blocklist_landed = blocklist_landed
         self.blocklisted = False
+        self.blocklist_shows_after = blocklist_shows_after
+        self.blocklisted_at = 0.0
+        self.check_takes = check_takes
         self.gone_at = None
         self.requests: list[httpx.Request] = []
 
@@ -77,11 +90,14 @@ class _FakeApp:
         return any(r.url.path == "/api/v3/command" for r in self.requests)
 
     def history(self) -> list:
-        return ([FAILED] if self.blocklisted else []) + [IMPORT, GRAB]
+        shown = (self.blocklisted and self.clock.now
+                 >= self.blocklisted_at + self.blocklist_shows_after)
+        return ([FAILED] if shown else []) + [IMPORT, GRAB]
 
     def blocklist(self) -> httpx.Response:
         if self.blocklist_landed:
             self.blocklisted = True
+            self.blocklisted_at = self.clock.now
         if self.blocklist_lost:
             self.clock.now += READ_TIMEOUT_S
             raise httpx.ReadTimeout("slow")
@@ -114,6 +130,7 @@ def _radarr(app: _FakeApp) -> RadarrClient:
                                               "movieFile": MOVIE["movieFile"]
                                               if app.has_file else None}])
         if path == "/api/v3/movie/5" and method == "GET":
+            app.clock.now += app.check_takes
             return httpx.Response(200, json=movie)
         if path == "/api/v3/history/movie" and method == "GET":
             return httpx.Response(200, json=app.history())
@@ -247,6 +264,7 @@ async def test_a_delete_still_running_at_the_limit_starts_no_search_and_is_not_c
     assert not app.searched()
     assert clock.now >= http_util.DELETE_WAIT_S
     assert "still being removed" in result.message
+    assert result.message.endswith("so no search was started.")
     assert "deleted" not in result.message.lower()
 
 
@@ -451,7 +469,11 @@ async def test_episode_mark_failed_with_no_file_does_not_say_deleted(clock):
 # --- Blocklist on repeat: a file still being removed is not "downloaded" ---
 
 
-async def test_blocklist_on_repeat_with_a_delete_still_running_is_deleted_not_followed():
+_STILL_REMOVING = ("the file was still being removed after 5 minutes, so no "
+                   "search was started.")
+
+
+async def test_blocklist_on_repeat_with_a_delete_still_running_is_removing_not_deleted():
     ctx = make_ctx(admin_id=999)
     ctx.bot_data["settings_store"].settings.autofix_blocklist_on_repeat = True
     ctx.bot_data["seerr"].get_issue.return_value = IssueListItem(
@@ -459,8 +481,7 @@ async def test_blocklist_on_repeat_with_a_delete_still_running_is_deleted_not_fo
         tmdb_id=12345, media_type="movie", problem_season=None,
         problem_episode=None, created_by="someone")
     ctx.bot_data["radarr"].mark_failed.return_value = FixResult.partial(
-        "Blocklisted release but the file was still being removed after 5 "
-        "minutes, so no search was started yet.", ["blocklist", "deleting"],
+        "Blocklisted release but " + _STILL_REMOVING, ["blocklist", "deleting"],
         poll_info={"movie_id": 555})
     ctx.bot_data["store"].log_autofix.return_value = 77
     ctx.bot.send_message = AsyncMock(return_value=make_message(message_id=900))
@@ -468,5 +489,191 @@ async def test_blocklist_on_repeat_with_a_delete_still_running_is_deleted_not_fo
     from tests.test_autofix_rare_paths import _fix
     run = await _blocklist_on_repeat(
         ctx, ctx.bot_data["store"], _fix(), Repeat(release=FP(release_name="x")))
-    assert run.file_deleted
-    assert run.deleted_not_followed
+    assert not run.file_deleted
+    assert run.file_removing
+    assert not run.deleted_not_followed
+    assert run.removing_not_followed
+
+
+def _texts_to(ctx, chat_id):
+    return [c.kwargs for c in ctx.bot.send_message.call_args_list
+            if c.kwargs["chat_id"] == chat_id]
+
+
+async def test_a_reporter_whose_repeat_file_is_still_being_removed_is_told_so():
+    from tests.test_autofix_blocklist_on_repeat import ADMIN, _tick
+    autofix_poll._inflight.clear()
+    ctx = await _tick(mark_failed=FixResult.partial(
+        "Blocklisted release but " + _STILL_REMOVING, ["blocklist", "deleting"],
+        poll_info={"movie_id": 555}))
+    reporter = _texts_to(ctx, 100)[-1]
+    assert ("the copy of <b>Test Movie</b> that came back was the same one, "
+            "so it is being removed.") in reporter["text"]
+    assert "so it was removed" not in reporter["text"]
+    assert "downloaded" not in reporter["text"]
+    buttons = [b.callback_data for row in reporter["reply_markup"].inline_keyboard
+               for b in row]
+    assert buttons == ["askadm:7"]
+    (admin,) = _texts_to(ctx, ADMIN)
+    assert "still being removed" in admin["text"]
+
+
+async def test_the_admin_is_not_told_a_file_still_being_removed_was_deleted():
+    from tests.test_autofix_blocklist_on_repeat import ADMIN, _tick
+    autofix_poll._inflight.clear()
+    ctx = await _tick(mark_failed=FixResult.partial(
+        _STILL_REMOVING[0].upper() + _STILL_REMOVING[1:], ["deleting"],
+        poll_info={"movie_id": 555}))
+    (admin,) = _texts_to(ctx, ADMIN)
+    assert admin["text"].startswith(
+        "⚠️ Auto-fix started removing a file on its own, without blocklisting")
+    assert "deleted a file" not in admin["text"]
+
+
+# --- a settings save during the wait leaves the old client open ---
+
+
+async def test_a_settings_save_during_a_delete_wait_keeps_the_client_open_until_the_fix_ends(
+        clock, monkeypatch):
+    from bot import app as app_mod
+    from settings import Settings
+    monkeypatch.setattr(app_mod, "CLIENT_CLOSE_GRACE_S", 0.0)
+    app = _FakeApp(clock, delete_takes=60.0)
+    client = _radarr(app)
+    data = {k: None for k in ("seerr", "radarr", "sonarr", "bazarr", "sabnzbd",
+                              "tautulli", "plex_server")}
+    holder = SimpleNamespace(bot_data=data)
+    holder.bot_data.update(admin_id=1, radarr=client,
+                           settings_store=SimpleNamespace(settings=Settings()))
+    fix = asyncio.create_task(client.auto_fix(tmdb_id=42))
+    while app.deletes() == 0:
+        await _real_sleep(0)
+    app_mod._build_clients_from_settings(holder)
+    result = await asyncio.wait_for(fix, 5)
+    assert result.status == "ok"
+    assert app.searched()
+    await asyncio.wait_for(
+        asyncio.gather(*holder.bot_data["_pending_closes"]), 5)
+    assert client._client.is_closed
+
+
+# --- the wait limit is time, not a count of checks ---
+
+
+async def test_a_wait_whose_checks_are_slow_still_ends_at_the_stated_limit(clock):
+    app = _FakeApp(clock, delete_takes=None, check_takes=44.0)
+    client = _radarr(app)
+    result = await client.auto_fix(tmdb_id=42)
+    await client.close()
+    assert result.status == "partial"
+    assert app.deletes() == 1
+    # The DELETE's own timeout, the limit, and one check begun before it.
+    assert clock.now <= READ_TIMEOUT_S + http_util.DELETE_WAIT_S + 44.0
+
+
+async def test_a_check_that_never_answers_is_cut_off_at_the_limit():
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("slow")
+
+    async def never_answers() -> bool:
+        await asyncio.Event().wait()
+        return True
+
+    client = httpx.AsyncClient(base_url="http://radarr.test/api/v3",
+                               transport=httpx.MockTransport(handler))
+    try:
+        outcome = await asyncio.wait_for(http_util.delete_file(
+            client, "/moviefile/9", service="Radarr",
+            has_file=never_answers, wait_s=0.3, poll_s=0.05), 5)
+    finally:
+        await client.aclose()
+    assert outcome.status == "still_deleting"
+
+
+# --- a lost blocklist answer is checked again for a while ---
+
+
+async def test_a_lost_movie_blocklist_answer_that_shows_up_later_carries_on(clock):
+    app = _FakeApp(clock, blocklist_lost=True, blocklist_shows_after=30.0)
+    client = _radarr(app)
+    result = await client.mark_failed(tmdb_id=42)
+    await client.close()
+    assert result.status == "ok"
+    assert result.steps_done == ["blocklist", "delete", "search"]
+
+
+async def test_a_lost_episode_blocklist_answer_that_shows_up_later_carries_on(clock):
+    app = _FakeApp(clock, blocklist_lost=True, blocklist_shows_after=30.0)
+    client = _sonarr(app)
+    result = await client.mark_failed_episode(tvdb_id=42, season=1, episode=9)
+    await client.close()
+    assert result.status == "ok"
+    assert result.steps_done == ["blocklist", "delete", "search"]
+
+
+# --- a whole season whose deletes were all refused changed nothing ---
+
+
+async def test_a_whole_season_whose_deletes_were_all_refused_says_nothing_was_changed(
+        clock):
+    app = _FakeApp(clock, delete_status=400)
+    client = _sonarr(app)
+    result = await client.auto_fix_scope(tvdb_id=42, season=1)
+    await client.close()
+    assert result.status == "failed"
+    assert result.message.endswith("Nothing was changed.")
+    assert not app.searched()
+
+
+# --- a slow Blocklist on repeat does not hold up the other Fixes ---
+
+
+async def test_a_slow_blocklist_on_repeat_does_not_hold_up_the_other_fixes(
+        monkeypatch):
+    from fix_kinds import OUTCOME_COMPLETE
+    from tests.test_autofix_blocklist_on_repeat import _fix as _pending
+    monkeypatch.setattr(autofix_poll, "FOLLOWUP_INLINE_S", 0.01, raising=False)
+    autofix_poll._inflight.clear()
+    repeat_fix = _pending()
+    other_fix = replace(_pending(), id=2, before_fingerprint=FP())
+    for f in (repeat_fix, other_fix):
+        f.is_complete = AsyncMock(return_value=(True, ""))
+    ctx = make_ctx(admin_id=999)
+    ctx.bot_data["settings_store"].settings.autofix_blocklist_on_repeat = True
+    ctx.bot_data["seerr"].get_issue.return_value = IssueListItem(
+        id=7, issue_type=1, status=1, created_at="2026-05-29T12:00:00Z",
+        tmdb_id=12345, media_type="movie", problem_season=None,
+        problem_episode=None, created_by="someone")
+    radarr = ctx.bot_data["radarr"]
+    radarr.read_fingerprint = AsyncMock(return_value=FP(
+        release_name="Movie.2020-GRP", group="GRP", quality="WEBDL-1080p"))
+    radarr.get_queue_progress = AsyncMock(return_value=None)
+    delete_done = asyncio.Event()
+
+    async def slow_mark_failed(*_a, **_k):
+        await delete_done.wait()
+        return FixResult.success("Blocklisted and searching.",
+                                 ["blocklist", "delete", "search"],
+                                 poll_info={"movie_id": 555})
+
+    radarr.mark_failed = AsyncMock(side_effect=slow_mark_failed)
+    store = ctx.bot_data["store"]
+    store.list_pending_autofixes = AsyncMock(
+        return_value=[repeat_fix, other_fix])
+    store.mark_autofix_status = AsyncMock()
+    store.log_autofix.return_value = 77
+    ctx.bot.send_message = AsyncMock(return_value=make_message(message_id=900))
+    ctx.bot.edit_message_text = AsyncMock()
+
+    await asyncio.wait_for(autofix_poll.poll_pending_autofixes(ctx), 5)
+    store.mark_autofix_status.assert_any_await(2, OUTCOME_COMPLETE)
+    reporter_dms = [c for c in ctx.bot.send_message.call_args_list
+                    if c.kwargs["chat_id"] == 100]
+    assert len(reporter_dms) == 1
+
+    delete_done.set()
+    await asyncio.wait_for(autofix_poll.wait_for_followups(), 5)
+    reporter_dms = [c for c in ctx.bot.send_message.call_args_list
+                    if c.kwargs["chat_id"] == 100]
+    assert len(reporter_dms) == 2
+    assert "trying a different release now" in reporter_dms[-1].kwargs["text"]

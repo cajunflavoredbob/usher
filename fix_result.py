@@ -14,6 +14,9 @@ import json
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
+import http_util
+from http_util import DeleteOutcome, user_friendly_message
+
 Status = Literal["ok", "partial", "failed"]
 
 
@@ -148,12 +151,42 @@ def find_grab_for_import(records: list[dict]) -> Optional[dict]:
     )
 
 
-def still_removing_text(wait_s: float) -> str:
-    """The result text for a delete still running when the wait passed."""
+def still_removing_text(wait_s: Optional[float] = None) -> str:
+    """The result text for a delete still running when the wait passed
+    (`wait_s`, by default http_util.DELETE_WAIT_S)."""
+    if wait_s is None:
+        wait_s = http_util.DELETE_WAIT_S
     minutes = max(1, round(wait_s / 60))
     unit = "minute" if minutes == 1 else "minutes"
     return (f"the file was still being removed after {minutes} {unit}, so no "
-            "search was started yet.")
+            "search was started.")
+
+
+def record_delete(outcome: DeleteOutcome, steps: list[str], *,
+                  blocklisted: bool, poll_info: Optional[dict],
+                  before: "ReleaseFingerprint") -> Optional[FixResult]:
+    """Add a one-file delete's step to `steps` ("delete" when the file went,
+    "deleting" when it was still being removed at the wait limit). Returns
+    the result that ends the Fix when the file did not go: failed when the
+    delete was refused and nothing was blocklisted, else partial. None when
+    the file went."""
+    if outcome.status == "refused":
+        reason = user_friendly_message(outcome.error)
+        if not blocklisted:
+            return FixResult.failed(
+                f"Couldn't delete the file {reason}. Nothing was changed.")
+        return FixResult.partial(
+            f"Blocklisted release but couldn't delete file {reason}",
+            steps_done=steps, poll_info=poll_info, before=before)
+    if outcome.status == "still_deleting":
+        steps.append("deleting")
+        text = still_removing_text()
+        return FixResult.partial(
+            f"Blocklisted release but {text}" if blocklisted
+            else text[0].upper() + text[1:],
+            steps_done=steps, poll_info=poll_info, before=before)
+    steps.append("delete")
+    return None
 
 
 def grab_marked_failed(records: list[dict], grab: dict) -> bool:

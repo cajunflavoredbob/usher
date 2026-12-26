@@ -306,6 +306,7 @@ async def test_auto_fix_episode_stays_partial_when_file_still_there(monkeypatch)
     async def _no_sleep(_):
         return None
     monkeypatch.setattr("http_util.asyncio.sleep", _no_sleep)
+    monkeypatch.setattr("http_util.DELETE_WAIT_S", 0.0)  # one check
     client, requests = _stateful_client(delete_landed=False)
     result = await client.auto_fix_episode(tvdb_id=42, season=1, episode=9)
     await client.close()

@@ -8,6 +8,7 @@ global button gate rejects its taps (see bot.shared.record_btn).
 """
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import logging
@@ -55,6 +56,26 @@ logger = logging.getLogger("usher")
 # next tick sees the ID still in-flight and skips it -- otherwise we'd
 # double-notify on a fix that completes mid-tick.
 _inflight: set[int] = set()
+
+# A completed Fix's follow-up (Blocklist on repeat, then the completion DM)
+# runs in its own task, since Mark Failed can wait minutes on a slow delete.
+# The tick waits for it up to FOLLOWUP_INLINE_S, then moves on to the other
+# Fixes and leaves it running.
+FOLLOWUP_INLINE_S = 2.0
+_followups: set[asyncio.Task] = set()
+
+
+async def wait_for_followups() -> None:
+    """Return once every follow-up started so far has ended."""
+    while _followups:
+        await asyncio.wait(set(_followups))
+
+
+def _end_followup(task: asyncio.Task) -> None:
+    _followups.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        logger.error("a Fix's completion follow-up failed",
+                     exc_info=task.exception())
 
 
 async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -159,18 +180,11 @@ async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                     else:
                         await _paint_progress(ctx, store, fix,
                                               final="🎉 Replacement downloaded.")
-                    run = (await _blocklist_on_repeat(ctx, store, fix, repeat)
-                           if repeat is not None else NOT_RUN)
-                    retrying = run.searching
-                    reporter = await _read_reporter(ctx, fix)
-                    await _notify_complete(
-                        ctx, fix, extra, repeat=repeat,
-                        refunded=refunded and _limit_enforced(ctx),
-                        retrying=retrying, reporter=reporter,
-                        blocklisted=run.blocklisted,
-                        deleted_not_followed=run.deleted_not_followed)
-                    if not run.deleted_not_followed:
-                        await _ask_reporter_on_ticket(ctx, fix, reporter)
+                    task = asyncio.create_task(_finish_complete(
+                        ctx, store, fix, extra, repeat, refunded))
+                    _followups.add(task)
+                    task.add_done_callback(_end_followup)
+                    await asyncio.wait({task}, timeout=FOLLOWUP_INLINE_S)
                 elif not waiting_on_plex:
                     await _paint_progress(ctx, store, fix)
             except NotFoundAPIError:
@@ -185,6 +199,24 @@ async def poll_pending_autofixes(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 logger.exception("poll failed for fix %d", fix.id, exc_info=exc)
         finally:
             _inflight.discard(fix.id)
+
+
+async def _finish_complete(ctx, store: UserStore, fix, extra: str,
+                           repeat: Optional[Repeat], refunded: bool) -> None:
+    """After a Fix completed: Blocklist on repeat when it applies, then the
+    completion DM and the Reporter comment."""
+    run = (await _blocklist_on_repeat(ctx, store, fix, repeat)
+           if repeat is not None else NOT_RUN)
+    reporter = await _read_reporter(ctx, fix)
+    await _notify_complete(
+        ctx, fix, extra, repeat=repeat,
+        refunded=refunded and _limit_enforced(ctx),
+        retrying=run.searching, reporter=reporter,
+        blocklisted=run.blocklisted,
+        deleted_not_followed=run.deleted_not_followed,
+        removing_not_followed=run.removing_not_followed)
+    if not (run.deleted_not_followed or run.removing_not_followed):
+        await _ask_reporter_on_ticket(ctx, fix, reporter)
 
 
 def _awaiting_plex(fix) -> bool:
@@ -328,16 +360,21 @@ def _is_subtitles_language_only(fix, repeat: Repeat) -> bool:
 class BlocklistRun:
     """What the bot's own Mark Failed did, read from its result: `searching`
     when a new download is tracked, `blocklisted` when a release was
-    blocklisted, `file_deleted` when the file was deleted or was still being
-    removed when the delete's wait ran out. All False when Mark Failed did
-    not run."""
+    blocklisted, `file_deleted` when the file was deleted, `file_removing`
+    when it was still being removed when the delete's wait ran out. All
+    False when Mark Failed did not run."""
     searching: bool = False
     blocklisted: bool = False
     file_deleted: bool = False
+    file_removing: bool = False
 
     @property
     def deleted_not_followed(self) -> bool:
         return self.file_deleted and not self.searching
+
+    @property
+    def removing_not_followed(self) -> bool:
+        return self.file_removing and not self.searching
 
 
 NOT_RUN = BlocklistRun()
@@ -396,8 +433,8 @@ async def _blocklist_on_repeat(ctx, store: UserStore, fix,
                 return NOT_RUN
             run = BlocklistRun(
                 blocklisted="blocklist" in result.steps_done,
-                file_deleted=("delete" in result.steps_done
-                              or "deleting" in result.steps_done))
+                file_deleted="delete" in result.steps_done,
+                file_removing="deleting" in result.steps_done)
             # Logged as the Admin's Fix (not counted against anyone's limit,
             # and the retry warning still sees it).
             event_id = await store.log_autofix(
@@ -456,6 +493,9 @@ async def _notify_admin_blocklisted(ctx, fix, repeat: Repeat, message: str,
         head = "🚫 Auto-fix blocklisted a release on its own"
     elif run.file_deleted:
         head = "⚠️ Auto-fix deleted a file on its own, without blocklisting"
+    elif run.file_removing:
+        head = ("⚠️ Auto-fix started removing a file on its own, without "
+                "blocklisting")
     else:
         head = "⚠️ Auto-fix ran Mark Failed on its own, without blocklisting"
     lines = [
@@ -652,18 +692,25 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
                            retrying: bool = False,
                            reporter: Optional[TicketReporter] = None,
                            blocklisted: bool = True,
-                           deleted_not_followed: bool = False) -> None:
+                           deleted_not_followed: bool = False,
+                           removing_not_followed: bool = False) -> None:
     """The completion DM. When the Admin's Fix is on a Ticket the Admin did
     not file, or when whose Ticket it is can't be told, the Admin is asked as
     the fixer: close it, or add a note for the Reporter. `reporter` is None
-    unless the Admin started the Fix from the Fix menu (`_is_admin_fix`)."""
+    unless the Admin started the Fix from the Fix menu (`_is_admin_fix`).
+    `deleted_not_followed` / `removing_not_followed`: the bot's own Mark
+    Failed deleted the file, or left it still being removed, and tracks no
+    new download."""
     words = completion_words(reporter)
+    no_file_followed = deleted_not_followed or removing_not_followed
 
     def build_head(by_dm: bool) -> list[str]:
-        if deleted_not_followed:
+        if no_file_followed:
+            gone = ("it is being removed" if removing_not_followed
+                    and not deleted_not_followed else "it was removed")
             head = [f"⚠️ {_fix_name(fix)}: the copy of "
                     f"<b>{html.escape(fix.label)}</b> that came back was the "
-                    "same one, so it was removed.",
+                    f"same one, so {gone}.",
                     "I can't track a new download for it. Ask the Admin for "
                     "a new copy."]
             if refunded:
@@ -684,7 +731,7 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
         return head
 
     tail = [*_ticket_line(fix)]
-    if not deleted_not_followed:
+    if not no_file_followed:
         tail += ["", words.question]
     extra_lines: list[str] = []
     row = [InlineKeyboardButton(words.no_label,
@@ -695,8 +742,8 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
         row.insert(0, InlineKeyboardButton(words.yes_label,
                                            callback_data=f"{RESOLVE}:{fix.ticket_id}:yes"))
     keyboard = [row]
-    if deleted_not_followed:
-        # No Yes/No: the file is gone. Only the ask-the-Admin button.
+    if no_file_followed:
+        # No Yes/No: the file is gone or going. Only the ask-the-Admin button.
         keyboard = [[ask_admin_button(
             fix.ticket_id,
             SUBTITLE_ASK_LABEL if await is_subtitle_ticket(

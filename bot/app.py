@@ -23,7 +23,7 @@ from telegram.ext import (
 )
 
 from auth_util import parse_trusted_proxies
-from http_util import user_friendly_message
+from http_util import user_friendly_message, wait_until_free
 from plex import PlexClient
 from bazarr import BazarrClient
 from radarr import RadarrClient
@@ -392,6 +392,9 @@ def _build_clients_from_settings(app: Application) -> None:
             # these clients directly, so shutdown never blocks the full grace.
             try:
                 await asyncio.sleep(CLIENT_CLOSE_GRACE_S)
+                # A Fix still on an old client (a slow delete) keeps it open.
+                for _key, client in old_clients:
+                    await wait_until_free(client)
             except asyncio.CancelledError:
                 return  # shutdown path closes old_clients itself
             for key, client in old_clients:

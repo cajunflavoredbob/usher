@@ -14,10 +14,12 @@ so user-facing messages carry the real reason instead of "Client error
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
-import math
 import random
 import re
+import time
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Literal, Optional, TypeVar
 
@@ -244,11 +246,16 @@ async def execute(
 # A file delete in Radarr or Sonarr answers only after the file is in the
 # Recycle Bin, a full copy when the bin is on another mount. The DELETE is
 # sent once; after a timeout the file is checked every DELETE_POLL_S until it
-# is gone or DELETE_WAIT_S has passed (5 minutes: a 30 GB copy at 100 MB/s).
+# is gone or DELETE_WAIT_S has passed on the clock (5 minutes: a 30 GB copy
+# at 100 MB/s).
 DELETE_WAIT_S = 300.0
 DELETE_POLL_S = 5.0
+# How long a Mark Failed whose answer was lost is looked for in history.
+BLOCKLIST_WAIT_S = 60.0
 # Statuses a proxy in front of the app sends while the app may still act.
 _DELETE_UNSURE_STATUSES = {408, 502, 504}
+
+_now = time.monotonic
 
 DeleteStatus = Literal["deleted", "refused", "still_deleting"]
 
@@ -264,6 +271,29 @@ class DeleteOutcome:
     error: Optional[APIError] = None
 
 
+async def poll_until(check: Callable[[], Awaitable[bool]], *, wait_s: float,
+                     poll_s: float, service: str, what: str) -> bool:
+    """Run `check` every `poll_s`, at least once, until it returns True or
+    `wait_s` has passed on the monotonic clock. A check still running at the
+    limit is cut off there (it gets at least `poll_s`); a check that fails
+    or is cut off counts as False."""
+    deadline = _now() + wait_s
+    while True:
+        await asyncio.sleep(max(0.0, min(poll_s, deadline - _now())))
+        try:
+            if await asyncio.wait_for(check(),
+                                      max(poll_s, deadline - _now())):
+                return True
+        except APIError as exc:
+            logger.info("%s: couldn't check %s: %s", service, what,
+                        exc.user_message)
+        except asyncio.TimeoutError:
+            logger.info("%s: couldn't check %s: no answer in time", service,
+                        what)
+        if _now() >= deadline:
+            return False
+
+
 async def delete_file(
     client: httpx.AsyncClient,
     url: str,
@@ -276,8 +306,8 @@ async def delete_file(
     """Send one file DELETE, never resent once it may have reached the app.
     A refusal is followed by one `has_file` check; a lost or proxy-timed-out
     answer by a `has_file` check every `poll_s` (DELETE_POLL_S) until the
-    file is gone or `wait_s` (DELETE_WAIT_S) has passed. A failed check is
-    read as the file still being there."""
+    file is gone or `wait_s` (DELETE_WAIT_S) has passed (see poll_until).
+    A failed check is read as the file still being there."""
     wait_s = DELETE_WAIT_S if wait_s is None else wait_s
     poll_s = DELETE_POLL_S if poll_s is None else poll_s
     try:
@@ -292,29 +322,84 @@ async def delete_file(
         error = exc
     except APIError as exc:
         return await _after_refusal(exc, has_file, service)
-    polls = max(1, math.ceil(wait_s / poll_s))
-    for _ in range(polls):
-        await asyncio.sleep(poll_s)
-        if await _gone(has_file, service):
-            return DeleteOutcome("deleted")
+
+    async def gone() -> bool:
+        return not await has_file()
+
+    if await poll_until(gone, wait_s=wait_s, poll_s=poll_s, service=service,
+                        what="the file after a delete"):
+        return DeleteOutcome("deleted")
     logger.warning("%s: file still there %.0fs after a delete with no answer",
                    service, wait_s)
     return DeleteOutcome("still_deleting", error)
 
 
 async def _after_refusal(exc: APIError, has_file, service: str) -> DeleteOutcome:
-    if await _gone(has_file, service):
-        return DeleteOutcome("deleted")
-    return DeleteOutcome("refused", exc)
-
-
-async def _gone(has_file, service: str) -> bool:
     try:
-        return not await has_file()
-    except APIError as exc:
+        gone = not await has_file()
+    except APIError as check_exc:
         logger.info("%s: couldn't check the file after a delete: %s",
-                    service, exc.user_message)
-        return False
+                    service, check_exc.user_message)
+        gone = False
+    return DeleteOutcome("deleted") if gone else DeleteOutcome("refused", exc)
+
+
+async def mark_grab_failed(client: httpx.AsyncClient, grab_id: int, *,
+                           service: str,
+                           landed: Callable[[], Awaitable[bool]]) -> None:
+    """POST /history/failed for one grab. When its answer is lost, `landed`
+    (whether history shows the grab marked failed) is checked every
+    DELETE_POLL_S for up to BLOCKLIST_WAIT_S; the POST's error is raised
+    unless it shows."""
+    try:
+        await execute(client, "POST", f"/history/failed/{grab_id}",
+                      service=service)
+    except (AmbiguousWriteError, TransientAPIError) as exc:
+        if not await poll_until(landed, wait_s=BLOCKLIST_WAIT_S,
+                                poll_s=DELETE_POLL_S, service=service,
+                                what="history after a lost blocklist answer"):
+            logger.warning("%s: blocklist answer lost (%s) and history does "
+                           "not show it", service, exc.user_message)
+            raise
+
+
+# Service clients a Fix is using, so a settings save closes them only after
+# the Fix ends (a delete wait can outlast CLIENT_CLOSE_GRACE_S).
+_in_use: dict[int, tuple[int, asyncio.Event]] = {}
+
+
+@asynccontextmanager
+async def in_use(owner: object):
+    """Mark `owner` in use for the block; see wait_until_free."""
+    key = id(owner)
+    count, free = _in_use.get(key, (0, asyncio.Event()))
+    free.clear()
+    _in_use[key] = (count + 1, free)
+    try:
+        yield
+    finally:
+        count, free = _in_use[key]
+        if count == 1:
+            del _in_use[key]
+            free.set()
+        else:
+            _in_use[key] = (count - 1, free)
+
+
+async def wait_until_free(owner: object) -> None:
+    """Return once no `in_use` block holds `owner`."""
+    entry = _in_use.get(id(owner))
+    if entry is not None:
+        await entry[1].wait()
+
+
+def keeps_client_open(method):
+    """Decorator for a client method: the client stays in use while it runs."""
+    @functools.wraps(method)
+    async def wrapper(self, *args, **kwargs):
+        async with in_use(self):
+            return await method(self, *args, **kwargs)
+    return wrapper
 
 
 def json_or_raise(r: httpx.Response, *, service: str, what: str,
