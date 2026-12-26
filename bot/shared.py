@@ -398,13 +398,15 @@ async def ticket_scope_label(seerr, store, payload: dict, ticket_id, media_type,
     the ISSUE_CREATED webhook only, and may leave the season out for season
     0. Follow-up payloads carry neither, so absence there means "unknown",
     NOT the whole series. When the payload has no season, or has season 0
-    with no episode and no Specials mark, the REST API gives the Ticket's
-    real scope. A new Ticket with no season even then reads as season 0.
-    Season 0 with no episode is the Specials when the new Ticket's message
-    (payload `message`) ends with seerr.SPECIALS_MARK, the store holds the
-    Specials record, or whole_specials says so; that answer goes to
-    format_scope_label. Any other scope it still can't tell renders nothing:
-    a missing line beats a wrong one."""
+    with no episode and no Specials mark, the Ticket is fetched from the
+    REST API: its season and episode fill a missing season. A new Ticket
+    with no season even then reads as season 0. For season 0 with no
+    episode, `specials` for format_scope_label is True when the new Ticket's
+    message (payload `message`) ends with seerr.SPECIALS_MARK; else
+    whole_specials' answer when the fetched Ticket is on season 0 with no
+    episode; else True when the store holds the Specials record, None when
+    not. Any other scope it can't tell renders nothing: a missing line beats
+    a wrong one."""
     if (media_type or "").lower() != "tv":
         return ""
     season, episode = extract_affected_se(payload)
