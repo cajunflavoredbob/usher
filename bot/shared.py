@@ -591,8 +591,8 @@ def four_k_line(bot_data: dict, media_type: Optional[str],
     """Interim, until each server is known: the Admin's line before a Fix on
     a title with a 4K copy (`has_4k` True), naming the server the Fix acts on
     (the panel's Radarr for a movie, Sonarr for a show) by its address's
-    host, or with `show_host` False (a group chat) as the server set up on
-    the panel. FOUR_K_UNCHECKED_LINE when `has_4k` is None (not read).
+    host, or as the server set up on the panel when there is no host or
+    `show_host` is False (a group chat). FOUR_K_UNCHECKED_LINE when `has_4k` is None (not read).
     Empty for a title with no 4K copy, or when that server is not
     connected. Plain text: escape it for HTML."""
     if has_4k is None:

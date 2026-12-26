@@ -121,7 +121,7 @@ COVERED_STATUSES = (MEDIA_STATUS_PENDING, MEDIA_STATUS_PROCESSING,
 
 
 def has_4k_copy(status_4k) -> bool:
-    """Whether Seerr's status4k says the title has a 4K copy: any known
+    """Whether Seerr's status4k says the title has a 4K copy: any integer
     status other than unknown (requested, on its way, here, or marked
     deleted or blocklisted). None (not sent) counts as no 4K copy."""
     return (isinstance(status_4k, int) and not isinstance(status_4k, bool)

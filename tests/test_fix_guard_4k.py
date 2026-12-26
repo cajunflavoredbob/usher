@@ -2,8 +2,8 @@
 and not unknown), until Usher knows each server: a Reporter is not offered
 Auto-fix, the Ticket is filed for the Admin and the Reporter is told the
 admin will look at it; the Admin's Fix menu and whole-scope confirm add a
-line naming the server the Fix acts on. A title with no 4K copy sees no
-change."""
+line naming the server the Fix acts on. A title read as having no 4K copy
+sees no change."""
 from __future__ import annotations
 
 import re

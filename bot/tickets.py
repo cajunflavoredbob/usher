@@ -1364,7 +1364,8 @@ async def _confirm_whole_fix(q, ctx: ContextTypes.DEFAULT_TYPE,
     confirm button named: when the scope still holds that many files this
     shows nothing and returns True (go ahead); otherwise it shows the screen
     again with the count as it is now and returns False. A title with a 4K
-    copy adds four_k_line, with the server's host unless `show_host` is
+    copy adds four_k_line, naming the server by its address's host, or as
+    the server set up on the panel when there is no host or `show_host` is
     False (a group chat)."""
     sonarr: Optional[SonarrClient] = ctx.bot_data.get("sonarr")
     ticket_id = fix.ticket_id
