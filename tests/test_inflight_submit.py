@@ -379,7 +379,7 @@ async def _approve(inv, ask_id: int) -> int:
     """The Admin taps Approve on the ask DM (message 5001). Returns the new
     invite's version."""
     record_btn(inv.app, USER_ID, SimpleNamespace(message_id=5001, chat_id=CHAT_ID))
-    # The ask's email has no Share yet: a pending one opens no invite (#329).
+    # The ask's email has no Share yet: a pending one opens no invite.
     listed = inv.plex.list_shares.return_value
     inv.plex.list_shares.return_value = listed[:1]
     await inv.tap(f"{ACCESS_APPROVE}:{ask_id}", 5001)

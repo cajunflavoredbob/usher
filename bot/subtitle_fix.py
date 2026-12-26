@@ -505,7 +505,7 @@ def download_count(history: list[HistoryEntry], language: str,
 def _download_rows(history: list[HistoryEntry], language: str,
                    hi: bool) -> int:
     """How many download rows the history lists for `language` and the flag
-    `hi`, each row counted, as a replace counted them before #227."""
+    `hi`, each row counted, as a replace started by an older version counts them."""
     low = language.lower()
     return sum(1 for h in history
                if h.provider and h.subs_id

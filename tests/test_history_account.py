@@ -1,4 +1,4 @@
-"""Watch history is matched by the Linked User's Plex account id (#215), with a
+"""Watch history is matched by the Linked User's Plex account id, with a
 safe name match only for a Link with no saved id, while plex.tv is failing
 transiently."""
 from __future__ import annotations

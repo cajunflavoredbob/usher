@@ -1,4 +1,4 @@
-"""#329: a person whose Invite is not accepted yet is told to accept it, and
+"""A person whose Invite is not accepted yet is told to accept it, and
 the Admin's Access ask for them can be finished. Seerr and plex.tv are fakes:
 nothing here shows how the real ones answer a pending Invite."""
 from __future__ import annotations

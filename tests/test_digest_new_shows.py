@@ -1,7 +1,7 @@
 """A new show imported up to 71 minutes before Usher's poll records it
 reaches the Digest, on the Sonarr path and the Tautulli path, and a new title
 imported up to 3 hours before the poll and upgraded before Usher first reads
-it still counts as new (#230)."""
+it still counts as new."""
 from __future__ import annotations
 
 import sqlite3

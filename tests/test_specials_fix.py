@@ -1,5 +1,5 @@
-"""A Ticket on the Specials (season 0) stays the Specials up to the Admin's Fix
-(#216). A season 0 Ticket with no episode is the Specials or a whole show, so the report flow ends a
+"""A Ticket on the Specials (season 0) stays the Specials up to the Admin's Fix.
+A season 0 Ticket with no episode is the Specials or a whole show, so the report flow ends a
 whole-Specials report's message with a fixed mark line and tries to record each
 Specials Ticket it files in the store. The Fix, Ask the Admin, the playback line, the
 Admin's DMs and the Ticket card and list read the mark or that record. A

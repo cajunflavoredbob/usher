@@ -1,6 +1,6 @@
 """A Subtitle fix's replace is done only when a subtitle file in the language
-is listed and either a file is new or the history shows a new download
-(#227): a new file in the language counts whatever its hearing-impaired mark,
+is listed and either a file is new or the history shows a new download:
+a new file in the language counts whatever its hearing-impaired mark,
 each download is counted once, a replace is not done while no separate
 subtitle in the language is listed, and the newest history row for the file,
 other than a sync, decides whether it can be blacklisted. The history rows
@@ -220,7 +220,7 @@ def test_a_hand_upload_row_is_never_the_download_to_blacklist():
 
 async def test_an_older_replace_row_counts_a_download_listed_twice_at_the_start_twice(
         fresh_store):
-    # Started before #227: its baseline counted each listed row, so a pack
+    # Started by an older version: its baseline counted each listed row, so a pack
     # listed twice was 2, and a new download at the same path makes 3 rows.
     bz = FakeBazarr()
     bare = sub("en", path=EN_PATH)
