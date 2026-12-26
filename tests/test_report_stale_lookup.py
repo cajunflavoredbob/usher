@@ -1,5 +1,5 @@
 """#219: a Seerr lookup in the report flow that finishes after the report
-moved on (another show tapped, a newer search, a /cancel) changes nothing
+moved on (another title tapped, a newer search, a /cancel) changes nothing
 and ends quietly, so the filed Ticket and its Auto-fix act on the title the
 report names. The Auto-fix confirm names the show, season and episode."""
 from __future__ import annotations
@@ -16,7 +16,9 @@ from bot.ticket_flow import (ticket_confirm_autofix, ticket_description,
                              ticket_offer_autofix, ticket_pick_episode,
                              ticket_pick_media, ticket_pick_season,
                              ticket_pick_type, ticket_research_parent,
-                             ticket_title)
+                             ticket_cancel, ticket_title)
+from telegram.ext import ConversationHandler
+
 from fix_result import FixResult
 from seerr import CreatedIssue, MediaResult, TvSeason
 from tests._handler_harness import make_ctx, make_link, make_update
@@ -26,6 +28,7 @@ ADMIN = 999
 VIDEO = 1
 SHOW_A = MediaResult("tv", 101, "Show A", "2001", 11)
 SHOW_B = MediaResult("tv", 202, "Show B", "2002", 22)
+MOVIE_C = MediaResult("movie", 303, "Movie C", "2003", None)
 TVDB = {101: 1001, 202: 2002}
 SEASONS = {101: [TvSeason(season_number=1, episode_count=9),
                  TvSeason(season_number=2, episode_count=9)],
@@ -138,11 +141,35 @@ async def test_a_lookup_that_finishes_after_a_cancel_changes_nothing():
     tap_a = _tap(f"{TICKET_MEDIA}:3:tv:{SHOW_A.tmdb_id}")
     a_task = asyncio.ensure_future(ticket_pick_media(tap_a, ctx))
     await asyncio.sleep(0)
-    ctx.user_data.pop("media")
+    cancel = make_update(text="/cancel", user_id=USER)
+    assert await ticket_cancel(cancel, ctx) == ConversationHandler.END
+    assert cancel.effective_message.reply_calls[-1]["text"].startswith(
+        "Cancelled.")
     release_a.set()
     assert await a_task is None
     assert tap_a.callback_query.edits == []
     assert "media" not in ctx.user_data
+    assert "seasons" not in ctx.user_data
+
+
+async def test_a_lookup_that_finishes_after_a_title_not_in_the_library_was_tapped_changes_nothing():
+    ctx = _ctx()
+    ctx.user_data["search_results"]["by_key"][("movie", MOVIE_C.tmdb_id)] = MOVIE_C
+    release_a = _slow_lookups(ctx)
+    tap_a = _tap(f"{TICKET_MEDIA}:3:tv:{SHOW_A.tmdb_id}")
+    a_task = asyncio.ensure_future(ticket_pick_media(tap_a, ctx))
+    await asyncio.sleep(0)
+    tap_c = _tap(f"{TICKET_MEDIA}:3:movie:{MOVIE_C.tmdb_id}")
+    assert await ticket_pick_media(tap_c, ctx) == ConversationHandler.END
+    release_a.set()
+    # A's late lookup edits nothing and brings back no season picker.
+    assert await a_task is None
+    assert tap_a.callback_query.edits == []
+    (c_answer,) = tap_c.callback_query.edits
+    assert "isn't in the library" in c_answer["text"]
+    buttons = [b.text for row in c_answer["reply_markup"].inline_keyboard
+               for b in row]
+    assert "📥 Request it instead" in buttons
     assert "seasons" not in ctx.user_data
 
 

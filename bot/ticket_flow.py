@@ -573,6 +573,9 @@ async def ticket_pick_media(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> i
         return None
     selected = (current.get("by_key") or {}).get((media_type, tmdb_id))
     if selected is None or selected.seerr_media_id is None:
+        # The draft no longer names an earlier tapped show, so that show's
+        # late season lookup is stale.
+        ctx.user_data.pop("media", None)
         parent = ctx.user_data.get("research_parent")
         text = "That title isn't in the library yet (no Plex match / no prior request)."
         rows: list[list[InlineKeyboardButton]] = []
@@ -640,8 +643,9 @@ async def ticket_pick_media(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> i
 
 def _lookup_is_stale(ctx, media: dict, version: int) -> bool:
     """True when the report moved on while a Seerr lookup for `media` ran:
-    another title was picked (a new media dict), the report ended, or a newer
-    search or report started (a new version)."""
+    another title was tapped on the list (the draft's media replaced, or
+    dropped for a title not in the library), the draft was cleared (a /cancel
+    or a timeout), or a newer search or report started (a new version)."""
     return (ctx.user_data.get("media") is not media
             or _current_version(ctx) != version)
 
@@ -989,6 +993,9 @@ async def ticket_description(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
         # Another chat's /issue took the draft while the tip was looked up.
         return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,
                                            ISSUE_OWNER_KEY)
+    if _current_version(ctx) != version:
+        # A new /issue in this chat replaced the report meanwhile.
+        return None
     if subtitle_offer:
         return await _offer_subtitle_fix(update, ctx, recent, remaining_msg,
                                          tip, version)

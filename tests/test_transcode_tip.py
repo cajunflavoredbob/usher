@@ -358,15 +358,28 @@ async def test_a_draft_replaced_during_the_lookup_gets_no_offer(
                for c in update.effective_message.reply_calls)
 
 
-async def test_the_offer_carries_the_version_that_started_the_lookup():
-    ctx = _ctx()
+@pytest.mark.parametrize("issue_type, bazarr", [(VIDEO, None),
+                                                (SUBTITLES, object())])
+async def test_a_report_replaced_in_the_same_chat_during_the_lookup_ends_quietly(
+        issue_type, bazarr):
+    ctx = _ctx(issue_type, bazarr=bazarr)
     ctx.user_data["search_version"] = 3
 
     async def bumps(*a, **k):
-        ctx.user_data["search_version"] = 4  # same chat, newer search
+        # A new /issue in this chat bumps the version (the only bump a
+        # report waiting for its description can meet).
+        ctx.user_data["search_version"] = 4
         return "100"
 
     ctx.bot_data["seerr"].get_media_rating_key = bumps
+    update = make_update(text="it stutters", user_id=USER)
+    assert await ticket_description(update, ctx) is None
+    assert update.effective_message.reply_calls == []
+
+
+async def test_the_offer_carries_the_version_of_its_report():
+    ctx = _ctx()
+    ctx.user_data["search_version"] = 3
     update = make_update(text="it stutters", user_id=USER)
     await ticket_description(update, ctx)
     markup = update.effective_message.reply_calls[-1]["reply_markup"]
