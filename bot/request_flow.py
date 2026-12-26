@@ -212,24 +212,30 @@ def _current_version(ctx: ContextTypes.DEFAULT_TYPE) -> int:
 
 
 # A title draft is one title taken toward a Request (rq_media). Its stamp
-# (rq_media["stamp"]) rides on its season picker's and confirm's buttons, so
-# a tap on an older title draft's message acts on nothing. The counter is not
-# one of RQ_KEYS, so a stamp is never reused. The search version stays, so
-# the search list keeps working.
+# (rq_media["stamp"]) rides on its season picker's buttons, and each confirm
+# gets a stamp of its own for its Request buttons, so a tap on an older
+# picker's or confirm's message acts on nothing. The counter is not one of
+# RQ_KEYS, so a stamp is never reused. The search version stays, so the
+# search list keeps working.
 _TITLE_SEQ_KEY = "rq_title_seq"
 _STALE_TITLE_TOAST = "That menu is out of date: use the newest one."
 _STILL_SENDING_TOAST = ("Still sending your other Request, so this one wasn't "
-                        "sent. Try again once that one is done.")
+                        "sent. Once it's sent, /request to search again.")
 
 
 def _new_title_draft(ctx: ContextTypes.DEFAULT_TYPE, media: dict) -> None:
     """Make `media` the title draft, under a new stamp, with no seasons
     picked."""
-    stamp = (ctx.user_data.get(_TITLE_SEQ_KEY) or 0) + 1
-    ctx.user_data[_TITLE_SEQ_KEY] = stamp
-    ctx.user_data["rq_media"] = {**media, "stamp": stamp}
+    ctx.user_data["rq_media"] = {**media, "stamp": _next_stamp(ctx)}
     ctx.user_data.pop("rq_seasons", None)
     ctx.user_data.pop("rq_selected", None)
+
+
+def _next_stamp(ctx: ContextTypes.DEFAULT_TYPE) -> int:
+    """A stamp no title draft or confirm of this user has had."""
+    stamp = (ctx.user_data.get(_TITLE_SEQ_KEY) or 0) + 1
+    ctx.user_data[_TITLE_SEQ_KEY] = stamp
+    return stamp
 
 
 def _title_stamp(ctx: ContextTypes.DEFAULT_TYPE) -> Optional[int]:
@@ -1228,7 +1234,7 @@ async def request_page_go(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if not isinstance(confirm, dict) or confirm.get("version") != version:
         confirm = None
     is4k = prefix == TITLE_GO_4K
-    item = (media_type, tmdb_id, is4k)
+    item = (media_type, tmdb_id, is4k, ())
     marker = begin_submit(ctx, "rq_submitting", RQ_OWNER_KEY, item)
     if marker is None:
         await _answer_busy_submit(q, ctx, item)
@@ -1351,6 +1357,11 @@ async def _show_season_picker(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         logger.exception("get_tv_season_availability failed")
         seasons, error = [], exc
     if _title_stamp(ctx) != stamp or _current_version(ctx) != version:
+        if _title_stamp(ctx) is None and not ctx.user_data.get(
+                "rq_search_results"):
+            # The flow ended during the read (another Request was filed).
+            await q.message.reply_text(_STALE_TITLE_TOAST)
+            return ConversationHandler.END
         # A newer title draft or search took over during the read: send
         # nothing.
         return None
@@ -1583,7 +1594,8 @@ async def _show_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
     snapshot = {
         "gen": flow_step_gen(ctx), "version": version,
         "target": dict(target) if target is not None else None,
-        "stamp": stamp, "media": media, "seasons": seasons}
+        "stamp": stamp, "confirm_stamp": _next_stamp(ctx), "media": media,
+        "seasons": seasons}
     ctx.user_data[_CONFIRM_KEY] = snapshot
     label = _media_label(media)
     if seasons is not None:
@@ -1598,7 +1610,7 @@ async def _show_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
             or _title_stamp(ctx) != stamp or _current_version(ctx) != version):
         # A newer title draft, confirm or search took over during the reads.
         return None
-    tail = _stamp_part(stamp)
+    tail = _stamp_part(snapshot["confirm_stamp"])
 
     text = f"Request <b>{html.escape(label)}</b>?"
     if target is not None:
@@ -1656,9 +1668,13 @@ async def request_submit(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         # the ACTIVE flow's draft.
         await q.answer(_STALE_MENU_TOAST, show_alert=True)
         return RQ_CONFIRM
-    if stamp != _title_stamp(ctx):
-        # A confirm of an older title draft in this search: another title or
-        # season pick has been opened since.
+    # Read before any await: the person, title and seasons this confirm named.
+    confirm = ctx.user_data.get(_CONFIRM_KEY)
+    if not isinstance(confirm, dict) or confirm.get("version") != version:
+        confirm = None
+    if stamp != (confirm or {}).get("confirm_stamp"):
+        # Not the newest confirm: another title, season pick or Done has
+        # come since. The newest one files its own snapshot.
         await q.answer(_STALE_TITLE_TOAST, show_alert=True)
         return RQ_CONFIRM
     # The marker holds the identity of this request's draft (owner chat plus
@@ -1667,11 +1683,6 @@ async def request_submit(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     # tap, and a /request started while this one is still submitting has a
     # draft of its own and is not blocked. It is set before the first await,
     # so a Cancel tapped while this answers finds the submit running.
-    # Read before any await: the person, title and seasons this confirm named.
-    confirm = ctx.user_data.get(_CONFIRM_KEY)
-    if (not isinstance(confirm, dict) or confirm.get("version") != version
-            or confirm.get("stamp") != stamp):
-        confirm = None
     if confirm is not None and confirm.get("media"):
         media, seasons = confirm["media"], confirm.get("seasons")
     else:
@@ -1679,7 +1690,8 @@ async def request_submit(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         seasons = (sorted(ctx.user_data.get("rq_selected") or ())
                    if media and media.get("type") == "tv" else None)
     is4k = prefix == RQ_GO_4K
-    item = (media.get("type"), media.get("tmdb_id"), is4k) if media else None
+    item = ((media.get("type"), media.get("tmdb_id"), is4k,
+             tuple(seasons or ())) if media else None)
     marker = begin_submit(ctx, "rq_submitting", RQ_OWNER_KEY, item)
     if marker is None:
         await _answer_busy_submit(q, ctx, item)

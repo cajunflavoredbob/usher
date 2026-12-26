@@ -65,12 +65,17 @@ TICKET_RESEARCH_PARENT: Final = "research_parent"
 
 # /request flow
 RQ_MEDIA: Final = "rqm"               # rqm:<version>:<media_type>:<tmdb_id>
-RQ_SEASON: Final = "rqs"              # rqs:<version>:<n> toggle a season
-RQ_SEASON_NA: Final = "rqna"          # rqna:<version>:<n> unrequestable season
-RQ_SEASON_ALL: Final = "rqall"        # rqall:<version> select all requestable
-RQ_SEASON_DONE: Final = "rqdone"      # rqdone:<version> proceed to confirm
-RQ_GO: Final = "rqgo"                 # rqgo:<version> submit (standard)
-RQ_GO_4K: Final = "rqgo4k"            # rqgo4k:<version> submit as 4K
+# <stamp> on a season button is its title draft's; on rqgo/rqgo4k, its
+# confirm's (bot/request_flow.py).
+RQ_SEASON: Final = "rqs"              # rqs:<version>:<n>:<stamp> toggle a season
+RQ_SEASON_NA: Final = "rqna"          # rqna:<version>:<n>:<stamp> unrequestable
+                                      # season
+RQ_SEASON_ALL: Final = "rqall"        # rqall:<version>:<stamp> select all
+                                      # requestable
+RQ_SEASON_DONE: Final = "rqdone"      # rqdone:<version>:<stamp> proceed to
+                                      # confirm
+RQ_GO: Final = "rqgo"                 # rqgo:<version>:<stamp> submit (standard)
+RQ_GO_4K: Final = "rqgo4k"            # rqgo4k:<version>:<stamp> submit as 4K
 RQ_PAGE: Final = "rqpg"               # rqpg:<version>:<screen> result paging
 RQ_INFO: Final = "rqi"                # rqi:<version>:<media_type>:<tmdb_id>
                                       # picture button on lists drawn before

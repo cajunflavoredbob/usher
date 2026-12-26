@@ -80,7 +80,8 @@ async def _open_a_request(h) -> str:
     record_btn(h.app, USER_ID, SimpleNamespace(message_id=5000, chat_id=CHAT_ID))
     await h.tap("rqfi:movie:222", 5000)
     assert h.user_data["rq_media"]["tmdb_id"] == 222
-    return f'{h.user_data["rq_search_version"]}:{h.user_data["rq_media"]["stamp"]}'
+    confirm = h.user_data["rq_confirm_for"]
+    return f'{h.user_data["rq_search_version"]}:{confirm["confirm_stamp"]}'
 
 
 async def _start_b_request_at_the_list(h) -> int:

@@ -5,6 +5,8 @@ picker or confirm whose title draft was replaced during its slow calls is
 not sent; and what is filed is what the confirm named."""
 from __future__ import annotations
 
+import asyncio
+
 from telegram.ext import ConversationHandler
 
 from seerr import (
@@ -18,6 +20,7 @@ from bot.request_flow import (
     request_page_go,
     request_pick_media,
     request_seasons_done,
+    request_start,
     request_submit,
     request_toggle_season,
 )
@@ -29,7 +32,7 @@ USER_ID = 42
 ADMIN_ID = 999
 OUT_OF_DATE = "That menu is out of date: use the newest one."
 STILL_SENDING = ("Still sending your other Request, so this one wasn't "
-                 "sent. Try again once that one is done.")
+                 "sent. Once it's sent, /request to search again.")
 
 SHOW_A = MediaResult("tv", 9, "Alpha Show", "2024", None)
 SHOW_B = MediaResult("tv", 10, "Beta Show", "2025", None)
@@ -278,3 +281,100 @@ async def test_the_search_list_still_opens_pages_after_several_titles_were_taken
     assert number.callback_query.answers == [("", False)]
     text = ctx.bot.send_message.call_args.kwargs["text"]
     assert "<b>First Movie</b> (2026)" in text
+
+
+async def test_a_movie_refused_while_another_is_filed_files_after_searching_again_as_told():
+    ctx = _ctx(MOVIE_1, MOVIE_2)
+    await request_pick_media(_tap("rqm:1:movie:2"), ctx)
+    seerr = ctx.bot_data["seerr"]
+    created = seerr.create_request.return_value
+    second = _tap("tpgo:1:movie:2")
+
+    async def file(**_kwargs):
+        seerr.create_request.side_effect = None
+        await request_page_go(second, ctx)
+        return created
+    seerr.create_request.side_effect = file
+    await request_page_go(_tap("tpgo:1:movie:1"), ctx)
+    assert "/request to search again" in second.callback_query.answers[0][0]
+    seerr.search.return_value = [MOVIE_2]
+    ctx.args = ["second", "movie"]
+    await request_start(make_update(text="/request second movie",
+                                    user_id=USER_ID), ctx)
+    version = ctx.user_data["rq_search_version"]
+    await request_pick_media(_tap(f"rqm:{version}:movie:2"), ctx)
+    await request_page_go(_tap(f"tpgo:{version}:movie:2"), ctx)
+    assert [c.kwargs["tmdb_id"] for c in seerr.create_request.call_args_list] == [1, 2]
+
+
+async def test_a_shows_picker_whose_search_ended_during_its_season_read_says_the_menu_is_out_of_date():
+    ctx = _ctx(MOVIE_1, SHOW_B)
+    seerr = ctx.bot_data["seerr"]
+    filed, seasons_read = asyncio.Event(), asyncio.Event()
+    created = seerr.create_request.return_value
+
+    async def file(**_kwargs):
+        await filed.wait()
+        return created
+
+    async def read_seasons(tmdb_id):
+        await seasons_read.wait()
+        return SEASONS[tmdb_id]
+    seerr.create_request.side_effect = file
+    seerr.get_tv_season_availability.side_effect = read_seasons
+    movie = asyncio.ensure_future(request_page_go(_tap("tpgo:1:movie:1"), ctx))
+    await asyncio.sleep(0)
+    go_b = _tap("tpgo:1:tv:10")
+    show = asyncio.ensure_future(request_page_go(go_b, ctx))
+    await asyncio.sleep(0)
+    filed.set()
+    await movie  # the movie's Request ends the search
+    seasons_read.set()
+    await show
+    assert [c["text"] for c in go_b.callback_query.message.reply_calls] == [OUT_OF_DATE]
+
+
+async def test_the_same_show_with_other_seasons_tapped_while_the_first_is_filed_is_told_why():
+    ctx = _ctx(SHOW_A)
+    _, first = await _to_confirm(ctx, await _open_picker(ctx, SHOW_A), 1)
+    seerr = ctx.bot_data["seerr"]
+    created = seerr.create_request.return_value
+    later = {}
+
+    async def file(**_kwargs):
+        seerr.create_request.side_effect = None
+        _, confirm = await _to_confirm(
+            ctx, await _open_picker(ctx, SHOW_A, from_list=True), 2)
+        later["tap"] = _tap(_button(confirm, "✅ Request"))
+        await request_submit(later["tap"], ctx)
+        return created
+    seerr.create_request.side_effect = file
+    await request_submit(_tap(_button(first, "✅ Request")), ctx)
+    assert later["tap"].callback_query.answers == [(STILL_SENDING, True)]
+    assert _filed(ctx) == [(9, [1])]
+
+
+async def test_request_on_a_confirm_overtaken_by_a_later_done_of_the_same_show_is_out_of_date():
+    ctx = _ctx(SHOW_A)
+    picker = await _open_picker(ctx, SHOW_A)
+    await request_toggle_season(_tap(_button(picker, "S1")), ctx)
+    first, second = _tap(_button(picker, "▶️ Done")), _tap(_button(picker, "▶️ Done"))
+    draw_first = first.callback_query.edit_message_text
+
+    async def edit(text, **kwargs):
+        # S3 and Done again while the first confirm is on its way.
+        first.callback_query.edit_message_text = draw_first
+        await request_toggle_season(_tap(_button(picker, "S3")), ctx)
+        await request_seasons_done(second, ctx)
+        return await draw_first(text, **kwargs)
+    first.callback_query.edit_message_text = edit
+    await request_seasons_done(first, ctx)
+    confirm = first.callback_query.edits[-1]
+    assert "S1</b>?" in confirm["text"]
+    old = _tap(_button(confirm["reply_markup"], "✅ Request"))
+    await request_submit(old, ctx)
+    assert old.callback_query.answers == [(OUT_OF_DATE, True)]
+    assert _filed(ctx) == []
+    await request_submit(_tap(_button(
+        second.callback_query.edits[-1]["reply_markup"], "✅ Request")), ctx)
+    assert _filed(ctx) == [(9, [1, 3])]
