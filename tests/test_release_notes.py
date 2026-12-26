@@ -5,8 +5,12 @@ import html
 import re
 from pathlib import Path
 
-from bot.release_notes import (CHANGELOG_PATH, LEFT_OUT, MAX_USER_NOTES,
-                               TELEGRAM_LIMIT, USER_NOTE_MAX,
+import pytest
+
+from _version import __version__
+from bot.release_notes import (CHANGELOG_PATH, HEADLINE_SECTIONS, LEFT_OUT,
+                               MAX_USER_NOTES, TELEGRAM_LIMIT, USERS_SECTION,
+                               USER_NOTE_MAX,
                                USER_TEXT_LIMIT, admin_dm, admin_text,
                                latest_user_notes, parse_changelog, parse_version,
                                previous_release, user_text)
@@ -41,7 +45,7 @@ SAMPLE = """# Changelog
 
 - **Tweaked wording**: it reads better.
 
-### Security
+### Notes
 
 - **Not listed**: other sections are not headlines.
 
@@ -173,7 +177,8 @@ def test_every_bullet_in_the_real_changelog_since_0_20_1_gives_a_headline():
         elif line.startswith("### "):
             group = line[4:].strip().lower()
         elif line.startswith("- ") and version and group in (
-                "added", "changed", "fixed"):
+                "added", "changed", "deprecated", "removed", "fixed",
+                "security", "migration"):
             counts[version] = counts.get(version, 0) + 1
     rels = {r.version: r for r in parse_changelog(text)}
     since = parse_version(_ALL_BOLD_SINCE)
@@ -181,7 +186,9 @@ def test_every_bullet_in_the_real_changelog_since_0_20_1_gives_a_headline():
     assert len(checked) >= 9
     for v in checked:
         r = rels[v]
-        assert len(r.added) + len(r.changed) + len(r.fixed) == counts.get(v, 0), v
+        got = (r.added, r.changed, r.deprecated, r.removed, r.fixed,
+               r.security, r.migration)
+        assert sum(map(len, got)) == counts.get(v, 0), v
 
 
 # --- the Admin text ----------------------------------------------------------
@@ -223,7 +230,7 @@ def test_the_range_is_numeric_so_0_10_0_is_after_0_9_0():
 
 
 def test_a_range_with_no_headlines_says_so():
-    text = _log("## [2.0.0] - 2026-01-01\n\n### Security\n\n- **Hidden**: x\n",
+    text = _log("## [2.0.0] - 2026-01-01\n\n### Notes\n\n- **Hidden**: x\n",
                 _release("1.0.0"))
     out = admin_text(parse_changelog(text), "1.0.0", "2.0.0")
     assert out.splitlines()[0] == "🆕 What's new in Usher 2.0.0"
@@ -322,6 +329,102 @@ def test_trimming_never_leaves_a_group_title_with_no_bullet_under_it():
         out = admin_text(parse_changelog(text), "1.0.0", "1.1.0")
         assert _utf16(out) <= TELEGRAM_LIMIT
         assert "</b>\n\nOlder notes" not in out, pad
+
+
+@pytest.mark.parametrize("title", ["Deprecated", "Removed", "Security",
+                                   "Migration"])
+def test_every_section_kind_gives_the_admin_headlines(title):
+    text = _log(f"## [2.0.0] - 2026-01-01\n\n### {title}\n\n- **Gone**: x\n")
+    out = admin_text(parse_changelog(text), "1.0.0", "2.0.0")
+    assert out.endswith(f"\n\n<b>{title}</b>\n• Gone")
+
+
+def test_the_groups_come_in_a_fixed_order():
+    titles = ["Added", "Changed", "Deprecated", "Removed", "Fixed",
+              "Security", "Migration"]
+    text = _log("## [2.0.0] - 2026-01-01\n\n" + "".join(
+        f"### {t}\n\n- **x{t}**: x\n\n" for t in reversed(titles)))
+    out = admin_text(parse_changelog(text), "1.0.0", "2.0.0")
+    assert re.findall(r"<b>(\w+)</b>", out) == titles
+
+
+def test_backticks_are_stripped_from_headlines_and_user_notes():
+    text = _log("## [2.0.0] - 2026-01-01\n\n### Added\n\n"
+                "- **`/mystats` shows `4K`**: x\n\n"
+                "### For users\n\n- Try `/account` now.\n")
+    dm, users = admin_dm(parse_changelog(text), "1.0.0", "1.0.0", "2.0.0")
+    assert "• /mystats shows 4K\n" in dm
+    assert users == "• Try /account now."
+    assert "`" not in dm
+
+
+# --- every release has usable notes ------------------------------------------
+
+def _notes_problems(changelog: str, version: str) -> list[str]:
+    """What is wrong with the notes of `version`, one line each: it has no
+    section, its section gives no headline, or its section or
+    `## [Unreleased]` holds a heading the parser does not read."""
+    known = [f"### {t}".lower() for t in (*HEADLINE_SECTIONS, USERS_SECTION)]
+    problems, checked = [], None
+    for line in changelog.splitlines():
+        if line.startswith("## ["):
+            name = line[4:].partition("]")[0]
+            checked = name if name in (version, "Unreleased") else None
+        elif checked and line.startswith("#") and line.rstrip().lower() not in known:
+            problems.append(f"[{checked}]: unknown heading {line}")
+    rel = next((r for r in parse_changelog(changelog)
+                if r.version == version), None)
+    if rel is None:
+        problems.append(f"{version}: no section")
+    elif not any(getattr(rel, t.lower()) for t in HEADLINE_SECTIONS):
+        problems.append(f"{version}: no headlines")
+    return problems
+
+
+def test_the_current_version_has_usable_notes():
+    text = Path(CHANGELOG_PATH).read_text(encoding="utf-8")
+    assert _notes_problems(text, __version__) == []
+
+
+def test_the_notes_check_catches_a_version_with_no_section():
+    log = _log("## [Unreleased]\n\n### Added\n\n- **New**: x\n",
+               _release("1.0.0"))
+    assert _notes_problems(log, "1.1.0") == ["1.1.0: no section"]
+
+
+@pytest.mark.parametrize("line", ["### Fixes", "### For user", "###Fixed",
+                                  "## Fixed", "#### Fixed"])
+def test_the_notes_check_catches_an_unknown_heading(line):
+    log = _log(_release("1.1.0") + f"\n{line}\n\n- **Lost**: x\n",
+               _release("1.0.0"))
+    assert _notes_problems(log, "1.1.0") == [f"[1.1.0]: unknown heading {line}"]
+
+
+def test_the_notes_check_catches_an_unknown_heading_under_unreleased():
+    log = _log("## [Unreleased]\n\n### Fixes\n\n- **Lost**: x\n",
+               _release("1.0.0"))
+    assert _notes_problems(log, "1.0.0") == [
+        "[Unreleased]: unknown heading ### Fixes"]
+
+
+def test_the_notes_check_reads_no_heading_of_an_older_release():
+    log = _log(_release("1.1.0"),
+               _release("1.0.0") + "\n### Notes\n\n- old\n")
+    assert _notes_problems(log, "1.1.0") == []
+
+
+@pytest.mark.parametrize("body", ["", "### Added\n\n- no bold headline\n",
+                                  "### For users\n\n- Only for users.\n"])
+def test_the_notes_check_catches_a_section_with_no_headlines(body):
+    log = _log(f"## [1.1.0] - 2026-01-01\n\n{body}", _release("1.0.0"))
+    assert _notes_problems(log, "1.1.0") == ["1.1.0: no headlines"]
+
+
+def test_the_notes_check_passes_every_known_heading():
+    log = _log("## [1.0.0] - 2026-01-01\n\n" + "".join(
+        f"### {t}\n\n- **x**: x\n\n"
+        for t in (*HEADLINE_SECTIONS, USERS_SECTION)))
+    assert _notes_problems(log, "1.0.0") == []
 
 
 # --- the User text and the DM ------------------------------------------------
