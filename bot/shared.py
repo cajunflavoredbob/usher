@@ -15,6 +15,7 @@ import time
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone, tzinfo
 from typing import Callable, Final, Optional
+from urllib.parse import urlsplit
 
 import telegram
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, MessageEntity, Update
@@ -579,6 +580,38 @@ def in_group_chat(update) -> bool:
 
 def _is_group_chat(chat) -> bool:
     return getattr(chat, "type", None) in ("group", "supergroup")
+
+
+# The Admin's Fix line when the Ticket, so its 4K status, could not be read.
+FOUR_K_UNCHECKED_LINE = "⚠️ Couldn't check whether this title also has a 4K copy."
+
+
+def four_k_line(bot_data: dict, media_type: Optional[str],
+                has_4k: Optional[bool], *, show_host: bool = True) -> str:
+    """Interim, until each server is known: the Admin's line before a Fix on
+    a title with a 4K copy (`has_4k` True), naming the server the Fix acts on
+    (the panel's Radarr for a movie, Sonarr for a show) by its address's
+    host, or with `show_host` False (a group chat) as the server set up on
+    the panel. FOUR_K_UNCHECKED_LINE when `has_4k` is None (not read).
+    Empty for a title with no 4K copy, or when that server is not
+    connected. Plain text: escape it for HTML."""
+    if has_4k is None:
+        return FOUR_K_UNCHECKED_LINE
+    if not has_4k:
+        return ""
+    client = bot_data.get("radarr" if media_type == "movie" else "sonarr")
+    if client is None:
+        return ""
+    host = None
+    if show_host:
+        try:
+            host = urlsplit(getattr(client, "base_url", "") or "").hostname
+        except ValueError:
+            host = None
+    where = (f"{host}, the server set up on the panel" if host
+             else "the server set up on the panel")
+    return (f"⚠️ This title also has a 4K copy. This Fix acts on the copy "
+            f"on {where}.")
 
 
 def admin_view(update, ctx: ContextTypes.DEFAULT_TYPE) -> bool:

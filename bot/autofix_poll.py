@@ -23,7 +23,7 @@ from fix_kinds import (KIND_MARK_FAILED, OUTCOME_COMPLETE, OUTCOME_FAILED,
 from fix_result import ReleaseFingerprint, compare_fingerprints
 from http_util import NotFoundAPIError, TransientAPIError
 from radarr import RadarrClient
-from seerr import ISSUE_STATUS_RESOLVED
+from seerr import ISSUE_STATUS_RESOLVED, has_4k_copy
 from sonarr import SonarrClient
 from store import UserStore
 
@@ -40,8 +40,9 @@ from bot.progress_card import (PLEX_WAIT_LINE, maybe_bump_priority,
                                resolve_set_progress_line)
 from bot.stuck_downloads import card_state
 from bot.title_languages import default_language
-from bot.shared import (ISSUE_TYPE_SUBTITLES, end_action, media_action_key,
-                        send_result_by_dm, try_begin_action)
+from bot.shared import (ISSUE_TYPE_SUBTITLES, end_action, four_k_line,
+                        media_action_key, send_result_by_dm,
+                        try_begin_action)
 from bot.ticket_reporter import (OTHER, OWN, TicketReporter, completion_words,
                                  read_ticket_reporter)
 from bot.tickets import (enqueue_fix_completion, resolve_fix_context,
@@ -703,6 +704,8 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
     if not no_file_followed:
         tail += ["", words.question]
     extra_lines: list[str] = []
+    # The group copy names no host (see four_k_line).
+    group_extra: list[str] = []
     row = [InlineKeyboardButton(words.no_label,
                                 callback_data=f"{RESOLVE}:{fix.ticket_id}:no")]
     if not retrying:
@@ -727,6 +730,14 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
                 extra_lines.append("")
                 extra_lines.append("⚠️ 🚫 Mark Failed deletes the current file from "
                                    "disk before searching for a replacement.")
+                has_4k = await _ticket_has_4k_copy(ctx, fix.ticket_id)
+                group_extra = list(extra_lines)
+                for out, show_host in ((extra_lines, True),
+                                       (group_extra, False)):
+                    four_k = four_k_line(ctx.bot_data, fix.media_type, has_4k,
+                                         show_host=show_host)
+                    if four_k:
+                        out.append(html.escape(four_k, quote=False))
             keyboard.append([mark_failed_button(fix.ticket_id) if is_admin
                              else ask_admin_button(
                                  fix.ticket_id,
@@ -737,10 +748,23 @@ async def _notify_complete(ctx: ContextTypes.DEFAULT_TYPE, fix, extra: str = "",
         await send_result_by_dm(
             ctx, chat_id=fix.chat_id, user_id=fix.user_id,
             text="\n".join([*build_head(True), *tail, *extra_lines]),
-            group_text="\n".join([*build_head(False), *tail, *extra_lines]),
+            group_text="\n".join([*build_head(False), *tail,
+                                  *(group_extra or extra_lines)]),
             reply_markup=InlineKeyboardMarkup(keyboard))
     except Exception as exc:
         logger.exception("notify_complete send_message failed for fix %d", fix.id, exc_info=exc)
+
+
+async def _ticket_has_4k_copy(ctx, ticket_id) -> Optional[bool]:
+    """Whether Seerr says the Ticket's title has a 4K copy (has_4k_copy), or
+    None when the Ticket can't be read."""
+    try:
+        ticket = await ctx.bot_data["seerr"].get_issue(ticket_id)
+    except Exception:
+        logger.warning("couldn't read #%s for its 4K copy", ticket_id,
+                       exc_info=True)
+        return None
+    return has_4k_copy(getattr(ticket, "status_4k", None))
 
 
 def _is_admin_fix(ctx, fix) -> bool:

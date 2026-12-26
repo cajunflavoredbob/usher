@@ -20,6 +20,7 @@ from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from fix_result import ReleaseFingerprint
+from seerr import has_4k_copy
 
 from bot.callback_prefixes import ASK_ADMIN, TK_FIX_MARK_FAILED
 from bot.hub import keyboard_callbacks
@@ -27,6 +28,7 @@ from bot.shared import (
     ISSUE_TYPE_SUBTITLES,
     end_action,
     format_scope_label,
+    four_k_line,
     new_ticket_dm_kb,
     record_btn,
     truncate_message,
@@ -161,6 +163,11 @@ async def _build_admin_dm(ctx, ticket_id: int, ticket,
         lines += ["", f"<b>Release that came back:</b> {html.escape(release_description(fp))}"]
     lines += ["", "⚠️ 🚫 Mark Failed deletes the current file from disk "
                   "before searching for a replacement."]
+    # Sent to the Admin's private chat, so the line names the host.
+    four_k = four_k_line(ctx.bot_data, ticket.media_type,
+                         has_4k_copy(getattr(ticket, "status_4k", None)))
+    if four_k:
+        lines.append(html.escape(four_k, quote=False))
     kb = InlineKeyboardMarkup([[mark_failed_button(ticket_id)],
                                *base.inline_keyboard])
     return truncate_message("\n".join(lines)), kb
