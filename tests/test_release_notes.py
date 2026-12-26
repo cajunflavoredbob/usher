@@ -87,21 +87,21 @@ def _assert_well_formed(text: str) -> None:
 def test_a_release_gives_its_headlines_by_group_without_bodies():
     rel = {r.version: r for r in parse_changelog(SAMPLE)}["0.3.0"]
     assert rel.date == "2026-03-03"
-    assert rel.added == ("Big thing",)
-    assert rel.changed == ()
-    assert rel.fixed == ("A bug",)
+    assert rel.headlines["Added"] == ("Big thing",)
+    assert rel.headlines["Changed"] == ()
+    assert rel.headlines["Fixed"] == ("A bug",)
 
 
 def test_a_bullet_with_no_bold_headline_is_skipped_not_fatal():
     rel = {r.version: r for r in parse_changelog(SAMPLE)}["0.3.0"]
-    assert "A bullet" not in " ".join(rel.added)
-    assert len(rel.added) == 1
+    assert "A bullet" not in " ".join(rel.headlines["Added"])
+    assert len(rel.headlines["Added"]) == 1
 
 
 def test_other_subsections_are_not_headlines():
     rel = {r.version: r for r in parse_changelog(SAMPLE)}["0.2.0"]
-    assert rel.changed == ("Tweaked wording",)
-    assert rel.added == () and rel.fixed == ()
+    assert rel.headlines["Changed"] == ("Tweaked wording",)
+    assert rel.headlines["Added"] == () and rel.headlines["Fixed"] == ()
 
 
 def test_unreleased_is_not_a_release():
@@ -111,7 +111,7 @@ def test_unreleased_is_not_a_release():
 
 def test_a_colon_inside_the_bold_is_not_part_of_the_headline():
     text = "## [1.0.0] - 2026-01-01\n\n### Added\n\n- **Thing:** body\n"
-    assert parse_changelog(text)[0].added == ("Thing",)
+    assert parse_changelog(text)[0].headlines["Added"] == ("Thing",)
 
 
 def test_for_users_bullets_are_read_with_their_continuation_lines():
@@ -127,7 +127,7 @@ def test_a_nested_bullet_ends_the_collecting_but_keeps_the_parents_own_text():
             "\n### Added\n\n- **Head**: body\n  - **Nested**: x\n    more\n")
     rel = parse_changelog(text)[0]
     assert rel.for_users == ("Parent text wrapped parent",)
-    assert rel.added == ("Head",)
+    assert rel.headlines["Added"] == ("Head",)
 
 
 def test_versions_compare_as_numbers_not_text():
@@ -155,11 +155,11 @@ def test_the_real_changelog_parses_every_release():
     assert len(heads) > 50
     assert all(r.date for r in rels)
     assert all(parse_version(r.version) for r in rels)
-    assert any(r.added or r.changed or r.fixed for r in rels)
+    assert any(any(r.headlines.values()) for r in rels)
 
 
-# From 0.20.1 on, every Added, Changed and Fixed bullet has a bold headline;
-# 0.20.0 and older have some without.
+# From 0.20.1 on, every Added, Changed, Deprecated, Removed, Fixed, Security
+# and Migration bullet has a bold headline; 0.20.0 and older have some without.
 _ALL_BOLD_SINCE = "0.20.1"
 
 
@@ -186,9 +186,7 @@ def test_every_bullet_in_the_real_changelog_since_0_20_1_gives_a_headline():
     assert len(checked) >= 9
     for v in checked:
         r = rels[v]
-        got = (r.added, r.changed, r.deprecated, r.removed, r.fixed,
-               r.security, r.migration)
-        assert sum(map(len, got)) == counts.get(v, 0), v
+        assert sum(map(len, r.headlines.values())) == counts.get(v, 0), v
 
 
 # --- the Admin text ----------------------------------------------------------
@@ -308,7 +306,7 @@ def test_a_later_plain_heading_ends_the_release_it_follows():
             "## Notes\n\n### Added\n\n- **Not a release**: x\n")
     rels = parse_changelog(text)
     assert [r.version for r in rels] == ["1.0.0"]
-    assert rels[0].added == ("In",)
+    assert rels[0].headlines["Added"] == ("In",)
 
 
 def test_the_output_is_newest_first_whatever_the_file_order():
@@ -333,7 +331,7 @@ def test_trimming_never_leaves_a_group_title_with_no_bullet_under_it():
 
 @pytest.mark.parametrize("title", ["Deprecated", "Removed", "Security",
                                    "Migration"])
-def test_every_section_kind_gives_the_admin_headlines(title):
+def test_deprecated_removed_security_and_migration_each_give_the_admin_headlines(title):
     text = _log(f"## [2.0.0] - 2026-01-01\n\n### {title}\n\n- **Gone**: x\n")
     out = admin_text(parse_changelog(text), "1.0.0", "2.0.0")
     assert out.endswith(f"\n\n<b>{title}</b>\n• Gone")
@@ -358,25 +356,28 @@ def test_backticks_are_stripped_from_headlines_and_user_notes():
     assert "`" not in dm
 
 
-# --- every release has usable notes ------------------------------------------
+# --- the current version has usable notes ------------------------------------------
 
 def _notes_problems(changelog: str, version: str) -> list[str]:
     """What is wrong with the notes of `version`, one line each: it has no
-    section, its section gives no headline, or its section or
-    `## [Unreleased]` holds a heading the parser does not read."""
+    `## [version]` section; that section gives no headline; or a line in it
+    or under `## [Unreleased]` starts with `#`, indented or not, and is not,
+    from the first column, `### ` and a name from HEADLINE_SECTIONS or
+    USERS_SECTION (any letter case, trailing spaces aside)."""
     known = [f"### {t}".lower() for t in (*HEADLINE_SECTIONS, USERS_SECTION)]
     problems, checked = [], None
     for line in changelog.splitlines():
         if line.startswith("## ["):
             name = line[4:].partition("]")[0]
             checked = name if name in (version, "Unreleased") else None
-        elif checked and line.startswith("#") and line.rstrip().lower() not in known:
+        elif (checked and line.lstrip().startswith("#")
+              and line.rstrip().lower() not in known):
             problems.append(f"[{checked}]: unknown heading {line}")
     rel = next((r for r in parse_changelog(changelog)
                 if r.version == version), None)
     if rel is None:
         problems.append(f"{version}: no section")
-    elif not any(getattr(rel, t.lower()) for t in HEADLINE_SECTIONS):
+    elif not any(rel.headlines.values()):
         problems.append(f"{version}: no headlines")
     return problems
 
@@ -398,6 +399,21 @@ def test_the_notes_check_catches_an_unknown_heading(line):
     log = _log(_release("1.1.0") + f"\n{line}\n\n- **Lost**: x\n",
                _release("1.0.0"))
     assert _notes_problems(log, "1.1.0") == [f"[1.1.0]: unknown heading {line}"]
+
+
+@pytest.mark.parametrize("line", ["  ### For users", " ### Fixed",
+                                  "   ## Notes"])
+def test_the_notes_check_catches_an_indented_heading(line):
+    log = _log(_release("1.1.0") + f"\n{line}\n\n- Plain note.\n",
+               _release("1.0.0"))
+    assert _notes_problems(log, "1.1.0") == [f"[1.1.0]: unknown heading {line}"]
+
+
+def test_the_notes_check_catches_an_indented_first_heading():
+    log = _log("## [1.1.0] - 2026-01-01\n\n  ### For users\n\n- Plain note.\n"
+               "\n### Added\n\n- **x**: x\n", _release("1.0.0"))
+    assert _notes_problems(log, "1.1.0") == [
+        "[1.1.0]: unknown heading   ### For users"]
 
 
 def test_the_notes_check_catches_an_unknown_heading_under_unreleased():

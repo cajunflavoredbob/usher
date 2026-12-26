@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import html
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
@@ -61,13 +61,8 @@ _BOLD = re.compile(r"\*\*(.+?)\*\*")
 class Release:
     version: str
     date: str
-    added: tuple[str, ...] = ()
-    changed: tuple[str, ...] = ()
-    fixed: tuple[str, ...] = ()
-    deprecated: tuple[str, ...] = ()
-    removed: tuple[str, ...] = ()
-    security: tuple[str, ...] = ()
-    migration: tuple[str, ...] = ()
+    # the Admin's headlines, keyed by the names in HEADLINE_SECTIONS
+    headlines: dict[str, tuple[str, ...]] = field(default_factory=dict)
     for_users: tuple[str, ...] = ()
 
 
@@ -92,7 +87,7 @@ def _plain(text: str) -> str:
 
 def parse_changelog(text: str) -> list[Release]:
     """Every x.y.z release in the file, in file order."""
-    names = [t.lower() for t in HEADLINE_SECTIONS]
+    names = {t.lower(): t for t in HEADLINE_SECTIONS}
     releases: list[Release] = []
     cur: Optional[dict] = None
     section: Optional[str] = None
@@ -108,7 +103,7 @@ def parse_changelog(text: str) -> list[Release]:
             elif section in names:
                 h = _headline(joined)
                 if h:
-                    cur[section].append(h)
+                    cur["headlines"][names[section]].append(h)
         bullet = None
         nested = False
 
@@ -117,8 +112,8 @@ def parse_changelog(text: str) -> list[Release]:
         if cur is not None:
             releases.append(Release(
                 cur["version"], cur["date"],
-                for_users=tuple(cur["for_users"]),
-                **{n: tuple(cur[n]) for n in names}))
+                headlines={t: tuple(h) for t, h in cur["headlines"].items()},
+                for_users=tuple(cur["for_users"])))
 
     for line in text.splitlines():
         m = _RELEASE.match(line)
@@ -126,7 +121,8 @@ def parse_changelog(text: str) -> list[Release]:
             end_release()
             if parse_version(m.group(1)):
                 cur = {"version": m.group(1), "date": m.group(2) or "",
-                       "for_users": [], **{n: [] for n in names}}
+                       "for_users": [],
+                       "headlines": {t: [] for t in HEADLINE_SECTIONS}}
             else:
                 cur = None
             section = None
@@ -174,7 +170,7 @@ def _release_lines(rel: Release, label: bool) -> list[str]:
     empty when the release has no headlines."""
     lines: list[str] = []
     for title in HEADLINE_SECTIONS:
-        items = getattr(rel, title.lower())
+        items = rel.headlines.get(title)
         if not items:
             continue
         lines.append(f"<b>{title}</b>")
