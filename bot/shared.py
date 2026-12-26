@@ -1435,15 +1435,25 @@ def submit_marker_matches(ctx, marker_key: str, owner_key: str) -> bool:
             and marker[0] == draft_identity(ctx, owner_key))
 
 
-def begin_submit(ctx, marker_key: str, owner_key: str) -> Optional[tuple]:
+def begin_submit(ctx, marker_key: str, owner_key: str,
+                 item: Optional[tuple] = None) -> Optional[tuple]:
     """Claim the in-flight marker for the user's current draft, with no await
-    between the check and the set. Returns the marker to hand to end_submit,
-    or None when this draft's submit already runs."""
+    between the check and the set. `item` names what this submit files; the
+    marker keeps it for running_submit_item. Returns the marker to hand to
+    end_submit, or None when this draft's submit already runs."""
     if submit_marker_matches(ctx, marker_key, owner_key):
         return None
-    marker = (draft_identity(ctx, owner_key), flow_step_gen(ctx))
+    marker = (draft_identity(ctx, owner_key), flow_step_gen(ctx), item)
     ctx.user_data[marker_key] = marker
     return marker
+
+
+def running_submit_item(ctx, marker_key: str) -> Optional[tuple]:
+    """The `item` of the submit holding the marker (begin_submit), or None."""
+    marker = ctx.user_data.get(marker_key)
+    if isinstance(marker, tuple) and len(marker) > 2:
+        return marker[2]
+    return None
 
 
 def end_submit(ctx, marker_key: str, marker: tuple) -> None:

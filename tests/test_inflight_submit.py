@@ -74,13 +74,13 @@ async def _settle():
         await asyncio.sleep(0)
 
 
-async def _open_a_request(h) -> int:
+async def _open_a_request(h) -> str:
     """Movie A at its confirm screen, started from a jump button. Returns the
-    version its Send button carries."""
+    "<version>:<stamp>" its Send button carries."""
     record_btn(h.app, USER_ID, SimpleNamespace(message_id=5000, chat_id=CHAT_ID))
     await h.tap("rqfi:movie:222", 5000)
     assert h.user_data["rq_media"]["tmdb_id"] == 222
-    return h.user_data["rq_search_version"]
+    return f'{h.user_data["rq_search_version"]}:{h.user_data["rq_media"]["stamp"]}'
 
 
 async def _start_b_request_at_the_list(h) -> int:

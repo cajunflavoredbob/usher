@@ -1,0 +1,280 @@
+"""Each title a search takes toward a Request is a title draft with a stamp
+of its own. Its season picker and confirm carry the stamp, so a tap on an
+older title draft's message files nothing and says it is out of date; a
+picker or confirm whose title draft was replaced during its slow calls is
+not sent; and what is filed is what the confirm named."""
+from __future__ import annotations
+
+from telegram.ext import ConversationHandler
+
+from seerr import (
+    REQUEST_STATUS_APPROVED,
+    CreatedRequest,
+    MediaResult,
+    SeasonAvailability,
+)
+from bot.request_flow import (
+    request_back_to_list,
+    request_page_go,
+    request_pick_media,
+    request_seasons_done,
+    request_submit,
+    request_toggle_season,
+)
+from bot.shared import RQ_CONFIRM, RQ_PICK_MEDIA, RQ_PICK_SEASONS
+
+from tests._handler_harness import make_ctx, make_link, make_update
+
+USER_ID = 42
+ADMIN_ID = 999
+OUT_OF_DATE = "That menu is out of date: use the newest one."
+STILL_SENDING = ("Still sending your other Request, so this one wasn't "
+                 "sent. Try again once that one is done.")
+
+SHOW_A = MediaResult("tv", 9, "Alpha Show", "2024", None)
+SHOW_B = MediaResult("tv", 10, "Beta Show", "2025", None)
+MOVIE_1 = MediaResult("movie", 1, "First Movie", "2026", None)
+MOVIE_2 = MediaResult("movie", 2, "Second Movie", "2026", None)
+SEASONS = {9: [SeasonAvailability(1, True), SeasonAvailability(2, True),
+               SeasonAvailability(3, True)],
+           10: [SeasonAvailability(1, True), SeasonAvailability(2, True)]}
+
+
+def _ctx(*results):
+    """A Linked user's open search (version 1) holding `results`."""
+    ctx = make_ctx(admin_id=ADMIN_ID, link=make_link(telegram_id=USER_ID),
+                   user_data={
+                       "rq_search_version": 1,
+                       "rq_search_results": {"version": 1, "by_key": {
+                           (r.media_type, r.tmdb_id): r for r in results}},
+                       "rq_perms": 0,
+                   })
+    ctx.args = []
+    ctx.bot_data["conversations"] = {}
+    seerr = ctx.bot_data["seerr"]
+    seerr.get_tv_season_availability.side_effect = lambda tmdb_id: SEASONS[tmdb_id]
+    seerr.create_request.return_value = CreatedRequest(
+        id=5, status=REQUEST_STATUS_APPROVED)
+    return ctx
+
+
+def _tap(data):
+    return make_update(callback_data=data, user_id=USER_ID)
+
+
+def _button(markup, label):
+    return next(b.callback_data for row in markup.inline_keyboard
+                for b in row if b.text == label)
+
+
+async def _open_picker(ctx, show, *, from_list=False):
+    """Open `show`'s page from the list (from the picker or confirm step
+    when `from_list`), tap its Request; returns the picker's markup."""
+    number = _tap(f"rqm:1:tv:{show.tmdb_id}")
+    if from_list:
+        await request_back_to_list(number, ctx)
+    else:
+        assert await request_pick_media(number, ctx) == RQ_PICK_MEDIA
+    go = _tap(f"tpgo:1:tv:{show.tmdb_id}")
+    assert await request_page_go(go, ctx) == RQ_PICK_SEASONS
+    return go.callback_query.message.reply_calls[-1]["reply_markup"]
+
+
+async def _to_confirm(ctx, picker, season):
+    """Tick `season` on `picker` and tap Done; returns (confirm text, markup)."""
+    await request_toggle_season(_tap(_button(picker, f"S{season}")), ctx)
+    done = _tap(_button(picker, "▶️ Done"))
+    assert await request_seasons_done(done, ctx) == RQ_CONFIRM
+    return done.callback_query.edits[-1]["text"], done.callback_query.edits[-1]["reply_markup"]
+
+
+def _filed(ctx):
+    return [(c.kwargs["tmdb_id"], c.kwargs["seasons"])
+            for c in ctx.bot_data["seerr"].create_request.call_args_list]
+
+
+async def test_request_on_show_as_older_confirm_files_nothing_and_says_it_is_out_of_date():
+    ctx = _ctx(SHOW_A, SHOW_B)
+    _, confirm_a = await _to_confirm(ctx, await _open_picker(ctx, SHOW_A), 1)
+    picker_b = await _open_picker(ctx, SHOW_B, from_list=True)
+    _, confirm_b = await _to_confirm(ctx, picker_b, 2)
+    old = _tap(_button(confirm_a, "✅ Request"))
+    await request_submit(old, ctx)
+    assert old.callback_query.answers == [(OUT_OF_DATE, True)]
+    assert _filed(ctx) == []
+    await request_submit(_tap(_button(confirm_b, "✅ Request")), ctx)
+    assert _filed(ctx) == [(10, [2])]
+
+
+async def test_one_show_opened_twice_files_only_the_newer_confirms_seasons():
+    ctx = _ctx(SHOW_A)
+    _, first = await _to_confirm(ctx, await _open_picker(ctx, SHOW_A), 1)
+    _, second = await _to_confirm(
+        ctx, await _open_picker(ctx, SHOW_A, from_list=True), 3)
+    old = _tap(_button(first, "✅ Request"))
+    await request_submit(old, ctx)
+    assert old.callback_query.answers == [(OUT_OF_DATE, True)]
+    assert _filed(ctx) == []
+    await request_submit(_tap(_button(second, "✅ Request")), ctx)
+    assert _filed(ctx) == [(9, [3])]
+
+
+async def test_a_season_tap_on_an_older_picker_leaves_the_newer_pick_alone():
+    ctx = _ctx(SHOW_A, SHOW_B)
+    picker_a = await _open_picker(ctx, SHOW_A)
+    await _open_picker(ctx, SHOW_B, from_list=True)
+    old = _tap(_button(picker_a, "S3"))
+    assert await request_toggle_season(old, ctx) == RQ_PICK_SEASONS
+    assert old.callback_query.answers == [(OUT_OF_DATE, True)]
+    assert ctx.user_data["rq_selected"] == set()
+
+
+async def test_a_shows_picker_is_not_sent_when_another_shows_request_is_tapped_during_its_season_read():
+    ctx = _ctx(SHOW_A, SHOW_B)
+    await request_pick_media(_tap("rqm:1:tv:9"), ctx)
+    await request_pick_media(_tap("rqm:1:tv:10"), ctx)
+    seerr = ctx.bot_data["seerr"]
+    go_b = _tap("tpgo:1:tv:10")
+
+    async def read_seasons(tmdb_id):
+        if tmdb_id == 9:  # B's Request is tapped while A's seasons load
+            seerr.get_tv_season_availability.side_effect = (
+                lambda n: SEASONS[n])
+            await request_page_go(go_b, ctx)
+        return SEASONS[tmdb_id]
+    seerr.get_tv_season_availability.side_effect = read_seasons
+    go_a = _tap("tpgo:1:tv:9")
+    await request_page_go(go_a, ctx)
+    assert go_a.callback_query.message.reply_calls == []
+    assert "Beta Show" in go_b.callback_query.message.reply_calls[-1]["text"]
+    assert ctx.user_data["rq_media"]["tmdb_id"] == 10
+    assert ([s.season_number for s in ctx.user_data["rq_seasons"]]
+            == [1, 2])
+
+
+async def test_a_confirm_is_not_drawn_when_another_title_is_opened_during_its_slow_calls():
+    ctx = _ctx(SHOW_A, SHOW_B)
+    picker_a = await _open_picker(ctx, SHOW_A)
+    await request_toggle_season(_tap(_button(picker_a, "S1")), ctx)
+    seerr = ctx.bot_data["seerr"]
+    quota = seerr.get_quota.return_value
+
+    async def read_quota(*_args, **_kwargs):
+        # B's number on the list is tapped while A's confirm loads.
+        seerr.get_quota.side_effect = None
+        await request_back_to_list(_tap("rqm:1:tv:10"), ctx)
+        return quota
+    seerr.get_quota.side_effect = read_quota
+    done = _tap(_button(picker_a, "▶️ Done"))
+    await request_seasons_done(done, ctx)
+    assert done.callback_query.edits == []
+
+
+async def test_a_done_tapped_again_while_the_first_confirm_loads_draws_only_the_later_one():
+    ctx = _ctx(SHOW_A)
+    picker = await _open_picker(ctx, SHOW_A)
+    await request_toggle_season(_tap(_button(picker, "S1")), ctx)
+    seerr = ctx.bot_data["seerr"]
+    quota = seerr.get_quota.return_value
+    second = _tap(_button(picker, "▶️ Done"))
+
+    async def read_quota(*_args, **_kwargs):
+        seerr.get_quota.side_effect = None
+        await request_toggle_season(_tap(_button(picker, "S3")), ctx)
+        await request_seasons_done(second, ctx)
+        return quota
+    seerr.get_quota.side_effect = read_quota
+    first = _tap(_button(picker, "▶️ Done"))
+    await request_seasons_done(first, ctx)
+    assert first.callback_query.edits == []
+    confirm = second.callback_query.edits[-1]
+    assert "S1, S3</b>?" in confirm["text"]
+    await request_submit(_tap(_button(confirm["reply_markup"], "✅ Request")), ctx)
+    assert _filed(ctx) == [(9, [1, 3])]
+
+
+async def test_a_confirm_is_not_drawn_when_another_shows_picker_opens_during_its_slow_calls():
+    ctx = _ctx(SHOW_A, SHOW_B)
+    picker_a = await _open_picker(ctx, SHOW_A)
+    await request_toggle_season(_tap(_button(picker_a, "S1")), ctx)
+    seerr = ctx.bot_data["seerr"]
+    quota = seerr.get_quota.return_value
+
+    async def read_quota(*_args, **_kwargs):
+        # B's Request opens B's picker while A's confirm loads.
+        seerr.get_quota.side_effect = None
+        await request_page_go(_tap("tpgo:1:tv:10"), ctx)
+        return quota
+    seerr.get_quota.side_effect = read_quota
+    done = _tap(_button(picker_a, "▶️ Done"))
+    await request_seasons_done(done, ctx)
+    assert done.callback_query.edits == []
+    assert ctx.user_data["rq_media"]["tmdb_id"] == 10
+
+
+async def test_a_season_tapped_while_the_confirm_loads_is_neither_named_nor_filed():
+    ctx = _ctx(SHOW_A)
+    picker = await _open_picker(ctx, SHOW_A)
+    await request_toggle_season(_tap(_button(picker, "S1")), ctx)
+    seerr = ctx.bot_data["seerr"]
+    quota = seerr.get_quota.return_value
+
+    async def read_quota(*_args, **_kwargs):
+        seerr.get_quota.side_effect = None
+        await request_toggle_season(_tap(_button(picker, "S3")), ctx)
+        return quota
+    seerr.get_quota.side_effect = read_quota
+    done = _tap(_button(picker, "▶️ Done"))
+    await request_seasons_done(done, ctx)
+    confirm = done.callback_query.edits[-1]
+    assert "Alpha Show (2024) - S1</b>?" in confirm["text"]
+    await request_submit(_tap(_button(confirm["reply_markup"], "✅ Request")), ctx)
+    assert _filed(ctx) == [(9, [1])]
+
+
+async def test_a_second_movie_tapped_while_the_first_is_filed_is_told_why_it_was_not():
+    ctx = _ctx(MOVIE_1, MOVIE_2)
+    await request_pick_media(_tap("rqm:1:movie:1"), ctx)
+    await request_pick_media(_tap("rqm:1:movie:2"), ctx)
+    seerr = ctx.bot_data["seerr"]
+    created = seerr.create_request.return_value
+    second = _tap("tpgo:1:movie:2")
+
+    async def file(**_kwargs):
+        seerr.create_request.side_effect = None
+        await request_page_go(second, ctx)
+        return created
+    seerr.create_request.side_effect = file
+    assert await request_page_go(_tap("tpgo:1:movie:1"), ctx) == ConversationHandler.END
+    assert second.callback_query.answers == [(STILL_SENDING, True)]
+    assert [c.kwargs["tmdb_id"] for c in seerr.create_request.call_args_list] == [1]
+
+
+async def test_request_in_4k_tapped_while_the_standard_copy_is_filed_is_told_why_it_was_not():
+    ctx = _ctx(MOVIE_1)
+    ctx.user_data["rq_perms"] = 0
+    await request_pick_media(_tap("rqm:1:movie:1"), ctx)
+    seerr = ctx.bot_data["seerr"]
+    created = seerr.create_request.return_value
+    four_k = _tap("tpgo4k:1:movie:1")
+
+    async def file(**_kwargs):
+        seerr.create_request.side_effect = None
+        await request_page_go(four_k, ctx)
+        return created
+    seerr.create_request.side_effect = file
+    await request_page_go(_tap("tpgo:1:movie:1"), ctx)
+    assert four_k.callback_query.answers == [(STILL_SENDING, True)]
+    assert [c.kwargs["is4k"] for c in seerr.create_request.call_args_list] == [False]
+
+
+async def test_the_search_list_still_opens_pages_after_several_titles_were_taken_to_their_pickers():
+    ctx = _ctx(SHOW_A, SHOW_B, MOVIE_1)
+    await _open_picker(ctx, SHOW_A)
+    await _open_picker(ctx, SHOW_B, from_list=True)
+    await _open_picker(ctx, SHOW_A, from_list=True)
+    number = _tap("rqm:1:movie:1")
+    await request_back_to_list(number, ctx)
+    assert number.callback_query.answers == [("", False)]
+    text = ctx.bot.send_message.call_args.kwargs["text"]
+    assert "<b>First Movie</b> (2026)" in text

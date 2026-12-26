@@ -142,6 +142,7 @@ from bot.shared import (
     record_card_owner,
     refuse_replaced_draft,
     require_seerr,
+    running_submit_item,
     send_typing,
     submit_in_flight,
     token_for,
@@ -208,6 +209,43 @@ _STALE_MENU_TOAST = "That menu is from an older search: use the newest one."
 
 def _current_version(ctx: ContextTypes.DEFAULT_TYPE) -> int:
     return ctx.user_data.get("rq_search_version") or 0
+
+
+# A title draft is one title taken toward a Request (rq_media). Its stamp
+# (rq_media["stamp"]) rides on its season picker's and confirm's buttons, so
+# a tap on an older title draft's message acts on nothing. The counter is not
+# one of RQ_KEYS, so a stamp is never reused. The search version stays, so
+# the search list keeps working.
+_TITLE_SEQ_KEY = "rq_title_seq"
+_STALE_TITLE_TOAST = "That menu is out of date: use the newest one."
+_STILL_SENDING_TOAST = ("Still sending your other Request, so this one wasn't "
+                        "sent. Try again once that one is done.")
+
+
+def _new_title_draft(ctx: ContextTypes.DEFAULT_TYPE, media: dict) -> None:
+    """Make `media` the title draft, under a new stamp, with no seasons
+    picked."""
+    stamp = (ctx.user_data.get(_TITLE_SEQ_KEY) or 0) + 1
+    ctx.user_data[_TITLE_SEQ_KEY] = stamp
+    ctx.user_data["rq_media"] = {**media, "stamp": stamp}
+    ctx.user_data.pop("rq_seasons", None)
+    ctx.user_data.pop("rq_selected", None)
+
+
+def _title_stamp(ctx: ContextTypes.DEFAULT_TYPE) -> Optional[int]:
+    """The open title draft's stamp, or None without one."""
+    return (ctx.user_data.get("rq_media") or {}).get("stamp")
+
+
+def _stamp_part(stamp: Optional[int]) -> str:
+    """The ":<stamp>" tail of a picker or confirm button's data."""
+    return "" if stamp is None else f":{stamp}"
+
+
+def _tap_stamp(parts: list, index: int) -> Optional[int]:
+    """The stamp a button's data carries at `index`, or None without one.
+    Raises ValueError on a bad one."""
+    return int(parts[index]) if len(parts) > index else None
 
 
 def _via_discover(ctx: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -761,7 +799,7 @@ def _set_draft_media(ctx: ContextTypes.DEFAULT_TYPE, media: dict) -> None:
     # still-gated season/confirm buttons would pass the version check and
     # act on the second flow's draft.
     ctx.user_data["rq_search_version"] = _current_version(ctx) + 1
-    ctx.user_data["rq_media"] = media
+    _new_title_draft(ctx, media)
 
 
 async def request_from_ticket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
@@ -1160,8 +1198,9 @@ async def request_back_to_list(update: Update,
 async def request_page_go(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     """Request or Request in 4K on a title page this search opened. A show
     opens the season picker under the page. A movie files at once, with the
-    confirm step's double-tap guard and the person the page named. A button
-    from an older search files nothing."""
+    confirm step's double-tap guard and the person the page named; a tap
+    while another Request of this search is filed is told why it files
+    nothing. A button from an older search files nothing."""
     q = update.callback_query
     if _replaced(update, ctx):
         return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,
@@ -1180,27 +1219,38 @@ async def request_page_go(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     media = {"type": media_type, "tmdb_id": tmdb_id, "title": selected.title,
              "year": selected.year}
     if media_type == "tv":
+        _new_title_draft(ctx, media)
         await q.answer()
-        ctx.user_data["rq_media"] = media
         return await _show_season_picker(update, ctx, keep_list=True,
                                          as_reply=True)
     # Read before any await: the person this page named.
     confirm = ctx.user_data.get(_CONFIRM_KEY)
     if not isinstance(confirm, dict) or confirm.get("version") != version:
         confirm = None
-    marker = begin_submit(ctx, "rq_submitting", RQ_OWNER_KEY)
+    is4k = prefix == TITLE_GO_4K
+    item = (media_type, tmdb_id, is4k)
+    marker = begin_submit(ctx, "rq_submitting", RQ_OWNER_KEY, item)
     if marker is None:
-        await q.answer()
+        await _answer_busy_submit(q, ctx, item)
         return ConversationHandler.END
     try:
-        await q.answer()
-        is4k = prefix == TITLE_GO_4K
-        ctx.user_data["rq_media"] = media
+        _new_title_draft(ctx, media)
         ctx.user_data["rq_is4k"] = is4k
-        return await _submit_request(update, ctx, is4k=is4k, confirm=confirm,
-                                     reply=True)
+        await q.answer()
+        return await _submit_request(update, ctx, media=media, seasons=None,
+                                     is4k=is4k, confirm=confirm, reply=True)
     finally:
         end_submit(ctx, "rq_submitting", marker)
+
+
+async def _answer_busy_submit(q, ctx: ContextTypes.DEFAULT_TYPE,
+                              item: tuple) -> None:
+    """Answer a Request tap refused because a submit of this search runs: a
+    double tap quietly, a tap that names something else with why."""
+    if running_submit_item(ctx, "rq_submitting") == item:
+        await q.answer()
+    else:
+        await q.answer(_STILL_SENDING_TOAST, show_alert=True)
 
 
 async def title_page_request_ended(update: Update,
@@ -1227,22 +1277,24 @@ async def title_page_request_ended(update: Update,
 
 # Season multi-select
 
-def _season_keyboard(seasons: list, selected: set,
-                     version: int) -> InlineKeyboardMarkup:
+def _season_keyboard(seasons: list, selected: set, version: int,
+                     stamp: Optional[int] = None) -> InlineKeyboardMarkup:
     """Multi-select season grid. Requestable seasons toggle a checkmark;
     already-covered ones render with ✔ and only toast on tap. Every
-    callback carries the flow's search version so a superseded picker
-    can't mutate a newer flow's selection."""
+    callback carries the flow's search version, and every one but Cancel the
+    title draft's stamp, so a superseded picker can't mutate a newer title
+    draft's selection."""
+    tail = _stamp_part(stamp)
     rows: list[list[InlineKeyboardButton]] = []
     row: list[InlineKeyboardButton] = []
     for s in seasons:
         n = s.season_number
         if s.requestable:
             label = f"☑ S{n}" if n in selected else f"S{n}"
-            cb = f"{RQ_SEASON}:{version}:{n}"
+            cb = f"{RQ_SEASON}:{version}:{n}{tail}"
         else:
             label = f"S{n} ✔"
-            cb = f"{RQ_SEASON_NA}:{version}:{n}"
+            cb = f"{RQ_SEASON_NA}:{version}:{n}{tail}"
         row.append(InlineKeyboardButton(label, callback_data=cb))
         if len(row) == SEASON_BUTTONS_PER_ROW:
             rows.append(row)
@@ -1251,9 +1303,9 @@ def _season_keyboard(seasons: list, selected: set,
         rows.append(row)
     rows.append([
         InlineKeyboardButton("📦 Select all",
-                             callback_data=f"{RQ_SEASON_ALL}:{version}"),
+                             callback_data=f"{RQ_SEASON_ALL}:{version}{tail}"),
         InlineKeyboardButton("▶️ Done",
-                             callback_data=f"{RQ_SEASON_DONE}:{version}"),
+                             callback_data=f"{RQ_SEASON_DONE}:{version}{tail}"),
     ])
     rows.append([InlineKeyboardButton(
         "🛑 Cancel", callback_data=f"{RQ_CANCEL}:{version}")])
@@ -1283,6 +1335,7 @@ async def _show_season_picker(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     seerr: SeerrClient = ctx.bot_data["seerr"]
     media = ctx.user_data["rq_media"]
     hub = hub_origin(ctx)
+    version, stamp = _current_version(ctx), media.get("stamp")
 
     async def _dead_end(text: str, retry: Optional[str] = None) -> int:
         if keep_list:
@@ -1291,12 +1344,19 @@ async def _show_season_picker(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
         await end_flow(update, ctx, text, hub, retry, edit=not as_reply)
         return ConversationHandler.END
 
+    error: Optional[Exception] = None
     try:
         seasons = await seerr.get_tv_season_availability(media["tmdb_id"])
     except Exception as exc:
         logger.exception("get_tv_season_availability failed")
+        seasons, error = [], exc
+    if _title_stamp(ctx) != stamp or _current_version(ctx) != version:
+        # A newer title draft or search took over during the read: send
+        # nothing.
+        return None
+    if error is not None:
         return await _dead_end(
-            f"Couldn't fetch seasons. {user_friendly_message(exc)}",
+            f"Couldn't fetch seasons. {user_friendly_message(error)}",
             _new_cb(ctx))
     if not seasons:
         return await _dead_end("No seasons found for this show.")
@@ -1317,7 +1377,7 @@ async def _show_season_picker(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     sent = await send(
         f"Selected: <b>{html.escape(_media_label(media))}</b>\n\n"
         f"Which seasons? {hint}",
-        reply_markup=_season_keyboard(seasons, set(), _current_version(ctx)),
+        reply_markup=_season_keyboard(seasons, set(), version, stamp),
         parse_mode="HTML",
     )
     record_btn(ctx.application, update.effective_user.id, sent)
@@ -1325,23 +1385,35 @@ async def _show_season_picker(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
 
 
 def _parse_versioned(data: str, *, want_arg: bool):
-    """Parse "prefix:version[:arg]" -> (version, arg|None); raises ValueError
-    on shape mismatch."""
+    """Parse "prefix:version[:arg][:stamp]" -> (version, arg|None,
+    stamp|None); raises ValueError on shape mismatch."""
     parts = data.split(":")
     if want_arg:
-        return int(parts[1]), int(parts[2])
-    return int(parts[1]), None
+        return int(parts[1]), int(parts[2]), _tap_stamp(parts, 3)
+    return int(parts[1]), None, _tap_stamp(parts, 2)
+
+
+async def _stale_picker_tap(q, ctx: ContextTypes.DEFAULT_TYPE, version: int,
+                            stamp: Optional[int]) -> bool:
+    """Toast and return True when a picker tap is from an older search or
+    an older title draft."""
+    if version != _current_version(ctx):
+        await q.answer(_STALE_MENU_TOAST, show_alert=True)
+        return True
+    if stamp != _title_stamp(ctx):
+        await q.answer(_STALE_TITLE_TOAST, show_alert=True)
+        return True
+    return False
 
 
 async def request_toggle_season(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     q = update.callback_query
     try:
-        version, n = _parse_versioned(q.data, want_arg=True)
+        version, n, stamp = _parse_versioned(q.data, want_arg=True)
     except (ValueError, IndexError):
         await q.answer()
         return RQ_PICK_SEASONS
-    if version != _current_version(ctx):
-        await q.answer(_STALE_MENU_TOAST, show_alert=True)
+    if await _stale_picker_tap(q, ctx, version, stamp):
         return RQ_PICK_SEASONS
     seasons = ctx.user_data.get("rq_seasons")
     selected: Optional[set] = ctx.user_data.get("rq_selected")
@@ -1358,7 +1430,7 @@ async def request_toggle_season(update: Update, ctx: ContextTypes.DEFAULT_TYPE) 
     await q.answer()
     try:
         await q.edit_message_reply_markup(
-            _season_keyboard(seasons, selected, version))
+            _season_keyboard(seasons, selected, version, stamp))
     except Exception:
         # A double-tap can race two edits; the second is a no-op Telegram
         # rejects with "message is not modified". Selection state is already
@@ -1370,14 +1442,13 @@ async def request_toggle_season(update: Update, ctx: ContextTypes.DEFAULT_TYPE) 
 async def request_season_na(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     q = update.callback_query
     try:
-        version, n = _parse_versioned(q.data, want_arg=True)
+        version, n, stamp = _parse_versioned(q.data, want_arg=True)
     except (ValueError, IndexError):
         await q.answer()
         return RQ_PICK_SEASONS
-    if version != _current_version(ctx):
-        # Same discipline as every sibling: a ✔ tap on a superseded picker
-        # must not narrate the OLD flow's show into the new one.
-        await q.answer(_STALE_MENU_TOAST, show_alert=True)
+    # Same discipline as every sibling: a ✔ tap on a superseded picker
+    # must not narrate the OLD flow's show into the new one.
+    if await _stale_picker_tap(q, ctx, version, stamp):
         return RQ_PICK_SEASONS
     await q.answer(f"Season {n} is already available or requested.", show_alert=False)
     return RQ_PICK_SEASONS
@@ -1386,12 +1457,11 @@ async def request_season_na(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> i
 async def request_select_all(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     q = update.callback_query
     try:
-        version, _ = _parse_versioned(q.data, want_arg=False)
+        version, _, stamp = _parse_versioned(q.data, want_arg=False)
     except (ValueError, IndexError):
         await q.answer()
         return RQ_PICK_SEASONS
-    if version != _current_version(ctx):
-        await q.answer(_STALE_MENU_TOAST, show_alert=True)
+    if await _stale_picker_tap(q, ctx, version, stamp):
         return RQ_PICK_SEASONS
     seasons = ctx.user_data.get("rq_seasons")
     if seasons is None:
@@ -1405,7 +1475,7 @@ async def request_select_all(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     await q.answer("All requestable seasons selected")
     try:
         await q.edit_message_reply_markup(
-            _season_keyboard(seasons, selected, version))
+            _season_keyboard(seasons, selected, version, stamp))
     except Exception as exc:
         logger.debug("season keyboard edit failed (non-fatal)", exc_info=exc)
     return RQ_PICK_SEASONS
@@ -1414,12 +1484,11 @@ async def request_select_all(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
 async def request_seasons_done(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     q = update.callback_query
     try:
-        version, _ = _parse_versioned(q.data, want_arg=False)
+        version, _, stamp = _parse_versioned(q.data, want_arg=False)
     except (ValueError, IndexError):
         await q.answer()
         return RQ_PICK_SEASONS
-    if version != _current_version(ctx):
-        await q.answer(_STALE_MENU_TOAST, show_alert=True)
+    if await _stale_picker_tap(q, ctx, version, stamp):
         return RQ_PICK_SEASONS
     selected: Optional[set] = ctx.user_data.get("rq_selected")
     if selected is None:
@@ -1502,24 +1571,34 @@ async def _show_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
                                            RQ_OWNER_KEY)
     if _behalf_pick_lost(update, ctx):
         return await _refuse_lost_pick(update, ctx)
-    # The person this confirm names, taken before any await and kept under a
-    # key of its own: the submit files with this snapshot only, so a later
-    # entry point clearing rq_for cannot turn it into the Admin's own Request.
+    # The person, title and seasons this confirm names, taken before any
+    # await and kept under a key of its own: the submit files with this
+    # snapshot only, so a later entry point clearing rq_for cannot turn it
+    # into the Admin's own Request, and a season tapped meanwhile is not filed.
     target = _behalf_target(update, ctx)
-    ctx.user_data[_CONFIRM_KEY] = {
-        "gen": flow_step_gen(ctx), "version": _current_version(ctx),
-        "target": dict(target) if target is not None else None}
-    await send_typing(update, ctx)  # quota preview is two network calls
-    media = ctx.user_data["rq_media"]
+    media = dict(ctx.user_data["rq_media"])
+    seasons = (sorted(ctx.user_data.get("rq_selected") or ())
+               if media["type"] == "tv" else None)
+    version, stamp = _current_version(ctx), media.get("stamp")
+    snapshot = {
+        "gen": flow_step_gen(ctx), "version": version,
+        "target": dict(target) if target is not None else None,
+        "stamp": stamp, "media": media, "seasons": seasons}
+    ctx.user_data[_CONFIRM_KEY] = snapshot
     label = _media_label(media)
-    if media["type"] == "tv":
-        label += f" - {_summarize_seasons(sorted(ctx.user_data.get('rq_selected') or ()))}"
+    if seasons is not None:
+        label += f" - {_summarize_seasons(seasons)}"
+    await send_typing(update, ctx)  # quota preview is two network calls
     quota_note = await _quota_line(ctx, update.effective_user.id, media["type"],
                                    target=target)
     force_4k = bool(media.get("force_4k"))
     offer_4k = (not force_4k
                 and await _may_offer_4k(ctx, media["type"], target=target))
-    version = _current_version(ctx)
+    if (ctx.user_data.get(_CONFIRM_KEY) is not snapshot
+            or _title_stamp(ctx) != stamp or _current_version(ctx) != version):
+        # A newer title draft, confirm or search took over during the reads.
+        return None
+    tail = _stamp_part(stamp)
 
     text = f"Request <b>{html.escape(label)}</b>?"
     if target is not None:
@@ -1535,13 +1614,13 @@ async def _show_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
             text += ("\nAlready requested in standard quality: request the "
                      "4K copy too?")
         buttons.append(InlineKeyboardButton(
-            "✨ Request in 4K", callback_data=f"{RQ_GO_4K}:{version}"))
+            "✨ Request in 4K", callback_data=f"{RQ_GO_4K}:{version}{tail}"))
     else:
         buttons.append(InlineKeyboardButton(
-            "✅ Request", callback_data=f"{RQ_GO}:{version}"))
+            "✅ Request", callback_data=f"{RQ_GO}:{version}{tail}"))
         if offer_4k:
             buttons.append(InlineKeyboardButton(
-                "✨ 4K", callback_data=f"{RQ_GO_4K}:{version}"))
+                "✨ 4K", callback_data=f"{RQ_GO_4K}:{version}{tail}"))
     buttons.append(InlineKeyboardButton(
         "🛑 Cancel", callback_data=f"{RQ_CANCEL}:{version}"))
     text += html.escape(quota_note)
@@ -1565,9 +1644,11 @@ async def request_submit(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         return await refuse_replaced_draft(update, REPLACED_TEXT, ctx,
                                            RQ_OWNER_KEY)
     try:
-        prefix, version_s = q.data.split(":")
-        version = int(version_s)
-    except (ValueError, AttributeError):
+        parts = q.data.split(":")
+        prefix, version, stamp = parts[0], int(parts[1]), _tap_stamp(parts, 2)
+        if len(parts) > 3:
+            raise ValueError(q.data)
+    except (ValueError, IndexError, AttributeError):
         await q.answer()
         return ConversationHandler.END
     if version != _current_version(ctx):
@@ -1575,27 +1656,41 @@ async def request_submit(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
         # the ACTIVE flow's draft.
         await q.answer(_STALE_MENU_TOAST, show_alert=True)
         return RQ_CONFIRM
+    if stamp != _title_stamp(ctx):
+        # A confirm of an older title draft in this search: another title or
+        # season pick has been opened since.
+        await q.answer(_STALE_TITLE_TOAST, show_alert=True)
+        return RQ_CONFIRM
     # The marker holds the identity of this request's draft (owner chat plus
     # a per-draft id), not the user's flow generation, which a command in
     # another chat bumps between two taps: it blocks only this flow's double
     # tap, and a /request started while this one is still submitting has a
     # draft of its own and is not blocked. It is set before the first await,
     # so a Cancel tapped while this answers finds the submit running.
-    # Read before any await: the person this confirm named.
+    # Read before any await: the person, title and seasons this confirm named.
     confirm = ctx.user_data.get(_CONFIRM_KEY)
-    if not isinstance(confirm, dict) or confirm.get("version") != version:
+    if (not isinstance(confirm, dict) or confirm.get("version") != version
+            or confirm.get("stamp") != stamp):
         confirm = None
-    marker = begin_submit(ctx, "rq_submitting", RQ_OWNER_KEY)
+    if confirm is not None and confirm.get("media"):
+        media, seasons = confirm["media"], confirm.get("seasons")
+    else:
+        media = ctx.user_data.get("rq_media")
+        seasons = (sorted(ctx.user_data.get("rq_selected") or ())
+                   if media and media.get("type") == "tv" else None)
+    is4k = prefix == RQ_GO_4K
+    item = (media.get("type"), media.get("tmdb_id"), is4k) if media else None
+    marker = begin_submit(ctx, "rq_submitting", RQ_OWNER_KEY, item)
     if marker is None:
-        await q.answer()
+        await _answer_busy_submit(q, ctx, item)
         return ConversationHandler.END
     try:
         await q.answer()
         # Remembered (not just parsed) so a relink-resume re-submits at the
         # tier the user actually chose.
-        is4k = prefix == RQ_GO_4K
         ctx.user_data["rq_is4k"] = is4k
-        return await _submit_request(update, ctx, is4k=is4k, confirm=confirm)
+        return await _submit_request(update, ctx, media=media, seasons=seasons,
+                                     is4k=is4k, confirm=confirm)
     finally:
         # Only our own marker: a newer flow's submit may have replaced it.
         end_submit(ctx, "rq_submitting", marker)
@@ -1632,15 +1727,17 @@ async def _with_subscribe_offer(ctx: ContextTypes.DEFAULT_TYPE, user_id: int,
 
 
 async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
-                          *, is4k: bool = False, confirm: Optional[dict],
+                          *, media: Optional[dict], seasons: Optional[list],
+                          is4k: bool = False, confirm: Optional[dict],
                           reply: bool = False) -> int:
-    """`confirm` is the tapped confirm's or title page's snapshot (None when
-    there is none for its version). With `reply` (a title page, which may be
-    a photo and stays) every message goes out new under the tapped one."""
+    """Files `media` with `seasons` (a show's; None for a movie), what the
+    tapped confirm or title page named. `confirm` is that message's snapshot
+    (None when there is none for its version). With `reply` (a title page,
+    which may be a photo and stays) every message goes out new under the
+    tapped one."""
     q = update.callback_query
     hub = hub_origin(ctx)
     edit = not reply
-    media = ctx.user_data.get("rq_media")
     if not media:
         await end_flow(update, ctx, "Lost conversation state.", hub, _new_cb(ctx),
                        typed_text=f"Lost conversation state. {_start_over(ctx)}",
@@ -1676,9 +1773,8 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                            edit=edit)
             return ConversationHandler.END
 
-    seasons = None
     if media["type"] == "tv":
-        seasons = sorted(ctx.user_data.get("rq_selected") or ())
+        seasons = sorted(seasons or ())
         if not seasons:
             await end_flow(update, ctx, "No seasons selected.", hub, _new_cb(ctx),
                            typed_text=f"No seasons selected. {_start_over(ctx)}",

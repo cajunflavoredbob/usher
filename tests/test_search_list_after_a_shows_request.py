@@ -41,8 +41,9 @@ async def _show_request(h, at_confirm: bool) -> tuple[int, int]:
     assert "Which seasons?" in h.sent[-1]
     if at_confirm:
         picker = _last_menu(h)
-        await h.tap(f"{RQ_SEASON}:{version}:1", picker)
-        await h.tap(f"{RQ_SEASON_DONE}:{version}", picker)
+        stamp = h.user_data["rq_media"]["stamp"]  # the picker's draft
+        await h.tap(f"{RQ_SEASON}:{version}:1:{stamp}", picker)
+        await h.tap(f"{RQ_SEASON_DONE}:{version}:{stamp}", picker)
         assert _state(h) != RQ_PICK_SEASONS
     return version, listing
 

@@ -60,7 +60,8 @@ async def test_the_offer_keeps_the_way_back_to_the_hub():
 async def test_a_title_page_request_offers_subscribe_and_keeps_the_way_back():
     ctx = _ctx(SHOW_MEDIA)
     upd = make_update(callback_data="rqgo:1", user_id=USER_ID)
-    await _submit_request(upd, ctx, confirm=None, reply=True)
+    await _submit_request(upd, ctx, media=SHOW_MEDIA, seasons=[1, 2],
+                          confirm=None, reply=True)
     sent = upd.callback_query.message.reply_calls[0]
     cbs = _cbs(sent["reply_markup"])
     assert cbs[0] == f"folad:{SHOW}"
