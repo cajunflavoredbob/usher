@@ -130,7 +130,7 @@ def _admin_paragraph(bot_data) -> str:
         f"{admin_button_sentence(bot_data)}\n"
         "The other Hubs have more for you: Request for someone in Requests, "
         "the Fix menu on a Ticket, and Access asks, which arrive as a "
-        "message with Approve and Ignore.")
+        "message with Approve (or Tell them to accept) and Ignore.")
 
 
 async def build_help(ctx, user_id: int, *, in_group: bool = False,

@@ -98,8 +98,9 @@ class PlexUser:
 
 @dataclass
 class PlexAccount:
-    """A Plex account's username and email, read only when someone sends an
-    Access ask (a Link never stores the email)."""
+    """A Plex account's username and email, read when Seerr refuses a User's
+    sign-in and when they send an Access ask (a Link never stores the
+    email)."""
     username: str
     email: str
 
@@ -347,7 +348,8 @@ class PlexClient:
             {"ratingKey": rating_key})
 
     async def get_account(self, auth_token: str) -> PlexAccount:
-        """The account's username and email, for an Access ask."""
+        """The account's username and email, for a refused sign-in and an
+        Access ask."""
         r = await execute(self._http, "GET", f"{PLEX_API_BASE}/user",
                           service=_SERVICE,
                           headers={"X-Plex-Token": auth_token})

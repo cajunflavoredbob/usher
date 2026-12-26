@@ -5,18 +5,21 @@ The Link flow's rejected-sign-in message carries "Ask for access" (see
 `offer_markup`, `remember_sign_in`). The tap shows what the Admin will see
 and a Send button; Send reads the person's Plex username and email from
 plex.tv with the fresh token (kept in memory only, for ACCESS_ASK_TOKEN_TTL_S)
-and stores one Access ask, then DMs the Admin with Approve and Ignore.
+and stores one Access ask, then DMs the Admin with Approve (or "Tell them to
+accept" for a pending Invite) and Ignore.
 
-Approve is an entry point of the invite conversation (bot.invite_flow); it
-calls `approve_access_ask` once the Invite is sent. With a pending Invite
-already there, the button reads "Tell them to accept" and the same entry point
-closes the ask through `approve_access_ask` without inviting. Ignore is handled
-here and tells the person nothing."""
+That first button is an entry point of the invite conversation
+(bot.invite_flow). With a pending or accepted Share listed it closes the ask
+through `close_access_ask` without inviting; otherwise the invite flow calls it
+once the Invite is sent, or when Plex refuses it as already shared. Ignore is
+handled here and tells the person nothing."""
 from __future__ import annotations
 
 import html
 import logging
 import time
+from dataclasses import dataclass
+from enum import Enum
 from typing import Optional
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -315,38 +318,52 @@ async def access_ask_ignore(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
                        parse_mode="HTML")
 
 
-_INVITED_DM = ("✅ The Admin approved your ask and sent you an Invite to the "
-               "Plex server. Accept it in Plex (check your email), then /link "
-               "again.")
+@dataclass(frozen=True)
+class Closing:
+    """The words for closing an ask: the person's DM, the Admin DM's outcome
+    and, when set, the outcome if the person couldn't be messaged."""
+    dm: str
+    outcome: str
+    unreached: Optional[str] = None
 
 
-async def approve_access_ask(ctx: ContextTypes.DEFAULT_TYPE, ask_id: int, *,
-                             dm: str = _INVITED_DM,
-                             outcome: str = "✅ Approved: Invite sent.",
-                             unreached: Optional[str] = None
-                             ) -> Optional[bool]:
-    """Close an open ask as approved, DM the person `dm` and put `outcome` on
-    the Admin DM (`unreached`, when given, if the person couldn't be messaged).
-    Returns whether they were messaged, or None when this call closed nothing.
+_INVITE_SENT = Closing(
+    dm=("✅ The Admin approved your ask and sent you an Invite to the "
+        "Plex server. Accept it in Plex (check your email), then /link "
+        "again."),
+    outcome="✅ Approved: Invite sent.")
+
+
+class AskClose(Enum):
+    TOLD = "told"            # closed, the person was messaged
+    UNREACHED = "unreached"  # closed, the message failed
+    HANDLED = "handled"      # not open any more
+    FAILED = "failed"        # a store error: nothing closed
+
+
+async def close_access_ask(ctx: ContextTypes.DEFAULT_TYPE, ask_id: int,
+                           closing: Closing = _INVITE_SENT) -> AskClose:
+    """Close an open ask as approved, DM the person and update the Admin DM.
     Never raises: an Invite may already have gone out."""
     store: UserStore = ctx.bot_data["store"]
     try:
         ask = await store.get_access_ask(ask_id)
         if ask is None or not await store.decide_access_ask(ask_id, "approved"):
-            return None
+            return AskClose.HANDLED
     except Exception:
         logger.exception("couldn't mark access ask %s approved", ask_id)
-        return None
-    told = True
+        return AskClose.FAILED
+    result = AskClose.TOLD
     try:
-        await ctx.bot.send_message(chat_id=ask.telegram_id, text=dm)
+        await ctx.bot.send_message(chat_id=ask.telegram_id, text=closing.dm)
     except TelegramError as exc:
-        told = False
+        result = AskClose.UNREACHED
         logger.info("couldn't tell %s their access ask was approved: %s",
                     ask.telegram_id, exc)
     if ask.admin_message_id:
-        if not told and unreached is not None:
-            outcome = unreached
+        outcome = closing.outcome
+        if result is AskClose.UNREACHED and closing.unreached is not None:
+            outcome = closing.unreached
         try:
             await ctx.bot.edit_message_text(
                 chat_id=ctx.bot_data["admin_id"],
@@ -355,4 +372,4 @@ async def approve_access_ask(ctx: ContextTypes.DEFAULT_TYPE, ask_id: int, *,
                 parse_mode="HTML")
         except TelegramError as exc:
             logger.info("couldn't update the access ask DM: %s", exc)
-    return told
+    return result

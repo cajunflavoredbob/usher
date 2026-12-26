@@ -3,6 +3,7 @@ the Admin's Access ask for them can be finished. Seerr and plex.tv are fakes:
 nothing here shows how the real ones answer a pending Invite."""
 from __future__ import annotations
 
+import sqlite3
 from dataclasses import replace
 from unittest.mock import AsyncMock
 
@@ -17,7 +18,7 @@ from bot.callback_prefixes import (ACCESS_APPROVE, ACCESS_ASK, ACCESS_IGNORE,
 from bot.invite_flow import invite_access_start, invite_libs_done, invite_send
 from bot.shared import INV_LIBS
 from http_util import PermanentAPIError
-from plex import PlexShare, PlexUser
+from plex import PlexAccount, PlexShare, PlexUser
 
 from tests.test_access_asks import (STRANGER, _admin_update, _ctx, _db,
                                     _link_admin, _stranger_update)
@@ -168,13 +169,62 @@ async def test_tell_them_to_accept_says_when_the_person_was_not_reached(
     assert "Told them" not in edited
 
 
-async def test_approve_of_an_accepted_share_opens_no_invite(fresh_store):
+async def test_approve_of_an_accepted_share_closes_the_ask_and_tells_both(
+        fresh_store):
     ask_id, _ = await _sent_ask(fresh_store, [PENDING])
     ctx = _ctx(fresh_store, shares=[ACCEPTED])
     upd = _admin_update(f"{ACCESS_APPROVE}:{ask_id}")
     assert await invite_access_start(upd, ctx) == ConversationHandler.END
-    assert "accepted Share" in upd.effective_message.reply_calls[-1]["text"]
-    assert _status(fresh_store) == "open"
+    ctx.bot_data["plex"].invite_to_server.assert_not_called()
+    assert _status(fresh_store) == "approved"
+    dm = ctx.bot.send_message.call_args.kwargs
+    assert dm["chat_id"] == STRANGER
+    assert "already have access" in dm["text"] and "/link again" in dm["text"]
+    reply = upd.effective_message.reply_calls[-1]["text"]
+    assert "I closed the ask and told them" in reply
+    assert "/uninvite" not in reply
+    edited = ctx.bot.edit_message_text.call_args.kwargs
+    assert "already have access" in edited["text"]
+    assert edited.get("reply_markup") is None
+
+
+@pytest.mark.parametrize("shares", [[PENDING], [ACCEPTED]],
+                         ids=["pending", "accepted"])
+async def test_approve_tells_the_admin_when_the_person_was_not_reached(
+        fresh_store, shares):
+    ask_id, _ = await _sent_ask(fresh_store, [PENDING])
+    ctx = _ctx(fresh_store, shares=shares)
+    ctx.bot.send_message.side_effect = TelegramError("blocked")
+    ctx.bot.edit_message_text.side_effect = TelegramError("gone")
+    upd = _admin_update(f"{ACCESS_APPROVE}:{ask_id}")
+    await invite_access_start(upd, ctx)
+    assert "couldn't message them" in upd.effective_message.reply_calls[-1]["text"]
+
+
+@pytest.mark.parametrize("shares", [[PENDING], [ACCEPTED]],
+                         ids=["pending", "accepted"])
+async def test_approve_tells_the_admin_when_the_ask_could_not_be_closed(
+        fresh_store, monkeypatch, shares):
+    ask_id, _ = await _sent_ask(fresh_store, [PENDING])
+    monkeypatch.setattr(
+        fresh_store, "decide_access_ask",
+        AsyncMock(side_effect=sqlite3.OperationalError("locked")))
+    ctx = _ctx(fresh_store, shares=shares)
+    upd = _admin_update(f"{ACCESS_APPROVE}:{ask_id}")
+    await invite_access_start(upd, ctx)
+    assert "couldn't close the ask" in upd.effective_message.reply_calls[-1]["text"]
+    ctx.bot.send_message.assert_not_called()
+
+
+async def test_approve_of_an_ask_closed_meanwhile_says_it_was_handled(
+        fresh_store, monkeypatch):
+    ask_id, _ = await _sent_ask(fresh_store, [PENDING])
+    monkeypatch.setattr(fresh_store, "decide_access_ask",
+                        AsyncMock(return_value=False))
+    ctx = _ctx(fresh_store, shares=[PENDING])
+    upd = _admin_update(f"{ACCESS_APPROVE}:{ask_id}")
+    await invite_access_start(upd, ctx)
+    assert "already handled" in upd.effective_message.reply_calls[-1]["text"]
     ctx.bot.send_message.assert_not_called()
 
 
@@ -214,12 +264,80 @@ async def test_a_refused_invite_says_when_the_person_was_not_reached(
     assert "told them" not in text
 
 
-async def test_a_refused_invite_for_a_share_accepted_meanwhile_keeps_the_ask(
+async def test_a_refused_invite_for_a_share_accepted_meanwhile_closes_the_ask(
         fresh_store):
     ask_id, _ = await _sent_ask(fresh_store, [])
     ctx = _ctx(fresh_store)
     ctx.bot_data["plex"].list_shares.side_effect = [[], [ACCEPTED]]
     text = await _refused_invite(fresh_store, ctx, ask_id)
-    assert "already has a Share" in text
+    assert "already has access" in text
+    assert "I closed the ask and told them" in text
+    assert "/uninvite" not in text
+    assert _status(fresh_store) == "approved"
+    dm = ctx.bot.send_message.call_args.kwargs
+    assert dm["chat_id"] == STRANGER
+    assert "already have access" in dm["text"]
+
+
+@pytest.mark.parametrize("method", ["get_access_ask", "decide_access_ask"])
+async def test_a_refused_invite_says_when_the_ask_could_not_be_closed(
+        fresh_store, monkeypatch, method):
+    ask_id, _ = await _sent_ask(fresh_store, [])
+    ctx = _ctx(fresh_store)
+    real = getattr(fresh_store, method)
+
+    async def fail_at_send(*args):
+        if ctx.bot_data["plex"].invite_to_server.await_count:
+            raise sqlite3.OperationalError("locked")
+        return await real(*args)
+
+    monkeypatch.setattr(fresh_store, method, fail_at_send)
+    text = await _refused_invite(fresh_store, ctx, ask_id)
+    assert "couldn't close the ask" in text
     assert _status(fresh_store) == "open"
-    ctx.bot.send_message.assert_not_called()
+
+
+@pytest.mark.parametrize("failing", ["get_owned_server", "list_shares"])
+async def test_a_failed_share_listing_keeps_the_refusal_and_ask(fresh_store,
+                                                                failing):
+    await _link_admin(fresh_store)
+    ctx = _ctx(fresh_store, shares=[PENDING])
+    getattr(ctx.bot_data["plex"], failing).side_effect = RuntimeError("down")
+    ctx.bot_data["seerr"].login_with_plex = AsyncMock(
+        side_effect=PermanentAPIError("Access denied.", status_code=403,
+                                      service="Seerr"))
+    await link_flow._finalize_link(_stranger_update(ACCOUNT_LINK), ctx,
+                                   "fresh-tok")
+    kw = ctx.bot.send_message.call_args.kwargs
+    assert "isn't shared on this server" in kw["text"]
+    assert ("🙋 Ask for access", ACCESS_ASK) in _buttons(kw["reply_markup"])
+
+
+async def test_the_plain_refusal_says_to_accept_an_invite_email_first(
+        fresh_store):
+    await _link_admin(fresh_store)
+    _, kw = await _refused_link(fresh_store, [])
+    assert "If Plex emailed you an Invite, accept it first" in kw["text"]
+
+
+async def test_after_a_refused_second_invite_the_refusal_names_the_answered_ask(
+        fresh_store):
+    ask_id, _ = await _sent_ask(fresh_store, [])
+    await _refused_invite(fresh_store, _ctx(fresh_store), ask_id)
+    ctx, kw = await _refused_link(fresh_store, [])
+    assert "The Admin already answered your ask" in kw["text"]
+    assert "accept it first" in kw["text"]
+    assert "invite you" not in kw["text"]
+    assert ("🙋 Ask for access", ACCESS_ASK) in _buttons(kw["reply_markup"])
+    assert "access_ask" in ctx.user_data
+
+
+async def test_an_answered_ask_for_another_plex_account_keeps_the_refusal(
+        fresh_store):
+    ask_id, _ = await _sent_ask(fresh_store, [])
+    await _refused_invite(fresh_store, _ctx(fresh_store), ask_id)
+    ctx = _ctx(fresh_store)
+    ctx.bot_data["plex"].get_account.return_value = PlexAccount(
+        username="second", email="second@example.com")
+    _, kw = await _refused_link(fresh_store, [], ctx=ctx)
+    assert "isn't shared on this server" in kw["text"]

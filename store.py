@@ -3435,6 +3435,17 @@ class UserStore:
         row = await self._run(_do)
         return None if row is None else self._ask_from_row(row)
 
+    async def get_access_ask_for(self, telegram_id: int
+                                 ) -> Optional["AccessAsk"]:
+        """This person's Access ask, in any status."""
+        def _do():
+            with self._conn() as c:
+                return c.execute(
+                    f"SELECT {self._ASK_COLS} FROM access_asks "
+                    "WHERE telegram_id = ?", (telegram_id,)).fetchone()
+        row = await self._run(_do)
+        return None if row is None else self._ask_from_row(row)
+
     async def set_access_ask_message(self, ask_id: int, message_id: int) -> None:
         def _do():
             with self._conn() as c:

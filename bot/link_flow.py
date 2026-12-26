@@ -361,16 +361,27 @@ def _is_admin(ctx: ContextTypes.DEFAULT_TYPE, tg_id: int) -> bool:
     return is_admin_chat(ctx.bot_data.get("admin_id"), tg_id)
 
 
-async def _invite_pending(ctx: ContextTypes.DEFAULT_TYPE,
-                          auth_token: str) -> bool:
-    """Whether the refused Plex account has an Invite it has not accepted.
-    False when that can't be read."""
+async def _refused_invite_state(ctx: ContextTypes.DEFAULT_TYPE, tg_id: int,
+                                auth_token: str) -> Optional[str]:
+    """What the refusal can say about an Invite: "pending" (one is listed, not
+    accepted), "answered" (this person's Access ask for this Plex account was
+    closed as approved and no accepted Share is listed) or None. None too
+    when the account or the ask can't be read."""
     try:
         account = await ctx.bot_data["plex"].get_account(auth_token)
+        state = await share_state(ctx, account.email, account.username)
+        if state in ("pending", "accepted"):
+            return "pending" if state == "pending" else None
+        ask = await ctx.bot_data["store"].get_access_ask_for(tg_id)
     except Exception as exc:
-        logger.info("refused sign-in: Plex account not read: %s", exc)
-        return False
-    return await share_state(ctx, account.email, account.username) == "pending"
+        logger.info("refused sign-in: Invite state not read: %s", exc)
+        return None
+    if ask is None or ask.status != "approved":
+        return None
+    same = any(mine and mine.lower() == (asked or "").lower()
+               for mine, asked in ((account.email, ask.plex_email),
+                                   (account.username, ask.plex_username)))
+    return "answered" if same else None
 
 
 def _try_again_markup(hub: Optional[str], retry: str) -> InlineKeyboardMarkup:
@@ -412,7 +423,8 @@ async def _finalize_link(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                     "accept the sign-in. Check its connection in Usher, or "
                     "sign in with the Plex account that owns this server.")
             markup = _try_again_markup(hub, retry)
-        elif await _invite_pending(ctx, auth_token):
+        elif (invite := await _refused_invite_state(
+                ctx, tg_id, auth_token)) == "pending":
             forget_sign_in(ctx)
             text = ("✓ Plex authorized you, but you haven't accepted your "
                     "Invite to this server yet.\n\n"
@@ -423,10 +435,17 @@ async def _finalize_link(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
             # Keep the fresh sign-in in memory so "Ask for access" can read
             # the person's Plex username and email if they tap and confirm.
             remember_sign_in(ctx, auth_token, hub)
+            if invite == "answered":
+                detail = ("The Admin already answered your ask. If Plex "
+                          "emailed you an Invite, accept it first, then /link "
+                          "again. If you can't find it, ask for access again.")
+            else:
+                detail = ("If Plex emailed you an Invite, accept it first, "
+                          "then /link again. If not, your Plex account "
+                          "probably isn't shared on this server yet. Ask the "
+                          "admin to invite you.")
             text = ("✓ Plex authorized you, but this server didn't accept "
-                    "the sign-in.\n\n"
-                    "Your Plex account probably isn't shared on this server "
-                    "yet. Ask the admin to invite you.")
+                    f"the sign-in.\n\n{detail}")
             markup = offer_markup(hub, ACCOUNT_LINK if hub else None)
         sent = await ctx.bot.send_message(chat_id=chat_id, text=text,
                                           reply_markup=markup)

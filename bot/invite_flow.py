@@ -46,7 +46,7 @@ from plex import PlexClient, PlexShare
 from store import UserStore
 from tautulli import match_share_user
 
-from bot.access_asks import approve_access_ask, share_state
+from bot.access_asks import AskClose, Closing, close_access_ask, share_state
 from bot.admin_hub import ADMIN_HUB, refuse_outside_admin_dm
 from bot.callback_prefixes import (
     ACCESS_APPROVE,
@@ -271,9 +271,9 @@ async def invite_access_start(update: Update,
     """Approve on an Access ask DM: enter the invite flow with the ask's
     email filled in, straight at the Library picker. Admin and DM only. The
     picker leaves the DM as it is, so Approve stays on it until the Invite
-    is sent (cancelling leaves the ask open). With a pending Invite already
-    there, the ask is closed and the person told to accept it; with an
-    accepted Share, only the Admin is answered."""
+    is sent (cancelling leaves the ask open). With a pending Invite
+    or accepted Share already listed, the ask is closed instead and the
+    person messaged."""
     if await refuse_outside_admin_dm(update, ctx):
         return ConversationHandler.END
     q = update.callback_query
@@ -302,19 +302,20 @@ async def invite_access_start(update: Update,
         return ConversationHandler.END
     state = await share_state(ctx, ask.plex_email, ask.plex_username)
     if state == "pending":
-        await approve_access_ask(
-            ctx, ask.id,
-            dm=("✅ The Admin says you already have an Invite to the Plex "
-                "server. Accept it in Plex (check your email), then /link "
-                "again."),
-            outcome="✅ Told them to accept the Invite they already have.",
-            unreached=("⚠️ Closed, but I couldn't message them: tell them to "
-                       "accept the Invite in Plex, then /link."))
+        result = await close_access_ask(ctx, ask.id, _HAS_INVITE)
+        problem = {
+            AskClose.UNREACHED: ("I closed the ask, but couldn't message "
+                                 "them: tell them to accept the Invite in "
+                                 "Plex, then /link."),
+            AskClose.HANDLED: "That ask was already handled.",
+            AskClose.FAILED: _NOT_CLOSED,
+        }.get(result)
+        if problem:
+            await q.message.reply_text(problem)
         return ConversationHandler.END
     if state == "accepted":
-        await q.message.reply_text(
-            "This email already has an accepted Share, so there is nothing "
-            "to invite. Ask them to /link again.")
+        result = await close_access_ask(ctx, ask.id, _HAS_ACCESS)
+        await q.message.reply_text(_has_access_line(who, result))
         return ConversationHandler.END
     ctx.user_data["inv_access_ask"] = ask.id
     claim_draft(ctx, update, _OWNER_KEY)
@@ -642,7 +643,7 @@ async def _invite_send_inner(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
         return ConversationHandler.END
 
     if ask_id is not None:
-        await approve_access_ask(ctx, ask_id)
+        await close_access_ask(ctx, ask_id)
     lib_word = "library" if len(selected) == 1 else "libraries"
     note = ""
     if days:
@@ -658,31 +659,67 @@ async def _invite_send_inner(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
     return ConversationHandler.END
 
 
+_TELL_THEM_TO_ACCEPT = ("⚠️ Closed, but I couldn't message them: tell them to "
+                        "accept the Invite in Plex, then /link.")
+_HAS_INVITE = Closing(
+    dm=("✅ The Admin says you already have an Invite to the Plex server. "
+        "Accept it in Plex (check your email), then /link again."),
+    outcome="✅ Told them to accept the Invite they already have.",
+    unreached=_TELL_THEM_TO_ACCEPT)
+_HAS_ACCESS = Closing(
+    dm=("✅ The Admin answered your ask: you already have access to the Plex "
+        "server. /link again."),
+    outcome="✅ Closed: they already have access.",
+    unreached=("⚠️ Closed, but I couldn't message them: they already have "
+               "access, so tell them to /link again."))
+_PLEX_REFUSED = Closing(
+    dm=("✅ The Admin answered your ask: you already have an Invite or access "
+        "to the Plex server. If Plex emailed you an Invite, accept it first, "
+        "then /link again."),
+    outcome="✅ Closed: Plex says they already have a Share.",
+    unreached=_TELL_THEM_TO_ACCEPT)
+_NOT_CLOSED = "I couldn't close the ask. Tap its button again."
+
+
+def _has_access_line(who: str, result: AskClose) -> str:
+    """The Admin's line for an ask whose Share turned out accepted."""
+    tail = {
+        AskClose.TOLD: " I closed the ask and told them to /link again.",
+        AskClose.UNREACHED: (" I closed the ask, but couldn't message them: "
+                             "tell them to /link again."),
+        AskClose.HANDLED: "",
+        AskClose.FAILED: f" {_NOT_CLOSED}",
+    }[result]
+    return f"{who} already has access to your server.{tail}"
+
+
 async def _finish_shared_ask(ctx: ContextTypes.DEFAULT_TYPE, ask_id: int,
                              email: str) -> Optional[str]:
-    """Plex refused an ask's Invite as already shared: unless the Share is
-    listed as accepted, close the ask and tell the person. Returns the Admin's
-    line, or None when the ask was left as it was."""
+    """Plex refused an ask's Invite as already shared: close the ask and
+    message the person. Returns the Admin's line, or None when the ask was
+    already handled and no accepted Share is listed."""
     store: UserStore = ctx.bot_data["store"]
-    ask = await store.get_access_ask(ask_id)
-    if (ask is None or await share_state(
-            ctx, ask.plex_email, ask.plex_username) == "accepted"):
+    refused = f"{email} already has a Share or a pending Invite on your server."
+    try:
+        ask = await store.get_access_ask(ask_id)
+    except Exception:
+        logger.exception("couldn't read access ask %s", ask_id)
+        return f"{refused} {_NOT_CLOSED}"
+    if ask is None:
         return None
-    told = await approve_access_ask(
-        ctx, ask_id,
-        dm=("✅ The Admin answered your ask: you already have an Invite or "
-            "access to the Plex server. If Plex emailed you an Invite, accept "
-            "it first, then /link again."),
-        outcome="✅ Closed: Plex says they already have a Share.",
-        unreached=("⚠️ Closed, but I couldn't message them: tell them to "
-                   "accept the Invite in Plex, then /link."))
-    if told is None:
+    if await share_state(ctx, ask.plex_email, ask.plex_username) == "accepted":
+        return _has_access_line(
+            email, await close_access_ask(ctx, ask_id, _HAS_ACCESS))
+    result = await close_access_ask(ctx, ask_id, _PLEX_REFUSED)
+    if result is AskClose.HANDLED:
         return None
-    result = ("I closed the ask and told them to accept it." if told else
-              "I closed the ask, but couldn't message them: tell them to "
-              "accept it.")
-    return (f"{email} already has a Share or a pending Invite on your server. "
-            f"{result} If they can't find the email, remove the Invite "
+    if result is AskClose.FAILED:
+        return f"{refused} {_NOT_CLOSED}"
+    told = ("I closed the ask and told them to accept it."
+            if result is AskClose.TOLD else
+            "I closed the ask, but couldn't message them: tell them to "
+            "accept it.")
+    return (f"{refused} {told} If they can't find the email, remove the Invite "
             "(/uninvite, or the Plex web app's sharing settings), then /invite "
             "again and pick its libraries and end date.")
 

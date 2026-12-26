@@ -53,7 +53,7 @@ _Avoid_: unshare
 The date after which the bot Uninvites a Share by itself. The Admin sets it while sending an Invite or from the Share's view; a Share without one never ends on its own. A pending Invite can have one too.
 
 **Access ask**:
-A stranger's request, sent through the bot, for the Admin to Invite them. It comes from the Link flow when Seerr rejects the person's Plex sign-in, and is open until the Admin approves it by sending the Invite, or ignores it. It is offered only after Seerr refuses a User's Plex account, never to the Admin, never on an outage.
+A stranger's request, sent through the bot, for the Admin to Invite them. It comes from the Link flow when Seerr rejects the person's Plex sign-in, and is open until the Admin sends the Invite or ignores it. It also closes with no new Invite when the Admin taps its first button and a Share is already listed for that account, or when Plex refuses the Invite as already shared. It is offered only after Seerr refuses a User's Plex account, never to the Admin, never on an outage, and not while their Invite is listed as pending.
 
 **Broadcast**:
 A plain-text message the Admin sends from the Admin Hub to every Linked user except themselves, under a "From the Admin" header. It is sent as a job that records each recipient as sent or failed, so a restart resumes it without repeats.
