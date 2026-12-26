@@ -226,7 +226,8 @@ class HistoryEntry:
     """One row of a title's subtitle history: Bazarr's `action` number (5 is a
     finished sync; a download carries a provider and subtitle id), the
     language's code2 and flags, the provider and provider subtitle id (None
-    when the row has none) and the subtitle file's path."""
+    when the row has none), the subtitle file's path and `when`, Bazarr's
+    parsed_timestamp text for the row (None when it has none)."""
     action: int
     code2: str
     forced: bool = False
@@ -234,6 +235,7 @@ class HistoryEntry:
     provider: Optional[str] = None
     subs_id: Optional[str] = None
     subtitles_path: Optional[str] = None
+    when: Optional[str] = None
 
 
 # Bazarr's history `action` for a subtitle that a sync finished on (what the
@@ -697,7 +699,8 @@ def _history_entry(row: dict) -> Optional[HistoryEntry]:
                         forced=bool(lang.get("forced")),
                         hi=bool(lang.get("hi")), provider=text("provider"),
                         subs_id=text("subs_id"),
-                        subtitles_path=text("subtitles_path"))
+                        subtitles_path=text("subtitles_path"),
+                        when=text("parsed_timestamp"))
 
 
 def _check_language(language: str) -> None:

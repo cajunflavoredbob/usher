@@ -28,11 +28,12 @@ Starting (`resolve_target`, `start_search`):
   (not forced). With none, or only a built-in one, they are refused before
   anything is sent (`separate_state` tells the report flow which case it is).
 - A replace needs the title's language profile (it searches afterwards); a
-  sync does not. A replace reads the title's subtitle history first. When a
-  non-forced download row matches the subtitle file (same path and language,
-  with a provider and a provider subtitle id), the subtitle is blacklisted
-  through the service (`how` "blacklisted"), which deletes the file; with no
-  matching row the file is deleted through the service (`how` "replaced").
+  sync does not. A replace reads the title's subtitle history first. When the
+  newest non-forced row for the subtitle file other than a sync (same path
+  and language) has a provider and a provider subtitle id, the subtitle is
+  blacklisted through the service (`how` "blacklisted"), which deletes the
+  file; otherwise (a hand upload, or no row) the file is deleted through the
+  service (`how` "replaced").
   Either way one search for the language follows (the service's own re-search
   after a blacklist only fetches the profile's missing languages). If the
   first write is sent but the search is refused or lost, the outcome is MAYBE:
@@ -60,14 +61,13 @@ Finishing (`poll_subtitle_searches`, every minute from the job queue):
   title's history). The fix is done when: for a search, the count of non-forced
   subtitles in the language is above the baseline (0: it is only started when
   the language is missing); for a replace, a separate non-forced subtitle in
-  the language with the replaced subtitle's hearing-impaired flag has a path,
-  size or row id that was not in the baseline list (so a subtitle replaced in
-  place counts, and a deletion alone does not), or the count of download rows
-  for that language and flag is above the baseline (a re-download to the same
-  path, with no size or id to tell it apart). When the replaced subtitle was
-  hearing-impaired (the search asks for a plain one, and none existed at the
-  start), a new plain separate subtitle or a plain download row above the
-  count at the start also counts; for a sync, the count of
+  the language must be listed, and either one of them, hearing-impaired or
+  not, has a path, size or row id that was not in the baseline list (so a
+  subtitle replaced in place counts, and a deletion alone does not), or the
+  count of distinct downloads for the language, either flag, is above the
+  count at the start (a re-download to the same path, with no size or id to
+  tell it apart). A row from before the baseline list held every flag keeps
+  its older rule (the slot's flag only); for a sync, the count of
   "synced" history rows for the language and the picked subtitle's path is
   above the baseline. Then the Progress card is edited, a
   comment is added to the Seerr Ticket and the Reporter is DMed "Did this
@@ -177,10 +177,11 @@ class StartOutcome:
     count the poll compares with: non-forced subtitles in the language before
     a search (0 for a search that was sent: a language the file has is
     refused), "synced" history rows of the picked file for a sync, or download
-    rows of the picked slot for a replace. `marker` is a replace's
-    JSON record of the slot's flag and subtitle ids it started from (see
-    `baseline_marker`), a sync's the file it synced (see `sync_marker`). A
-    replace's `baseline` is the count of download rows for its slot. `how` is
+    rows of the picked slot for a replace. `marker` is a replace's JSON
+    record of the slot's flag, the subtitle ids and the download count it
+    started from (see `baseline_marker`), a sync's the file it synced (see
+    `sync_marker`). A replace's `baseline` is the count of distinct
+    downloads for its slot. `how` is
     a replace's first step: "blacklisted" or "replaced" ("" when it did not
     get that far, or when the answer to that first write was lost)."""
     status: str
@@ -397,18 +398,19 @@ def _identity(sub: SubtitleInfo) -> str:
 
 def baseline_marker(subtitles: list[SubtitleInfo], language: str,
                     hi: bool = False,
-                    plain_downloads: Optional[int] = None) -> str:
+                    downloads: Optional[int] = None) -> str:
     """What a replace compares against: a JSON object holding the flag of the
-    slot it replaces (`hi`, hearing-impaired or not) and `ids`, the path,
+    slot it replaces (`hi`, hearing-impaired or not), `ids`, the path,
     recorded size and row id of the separate subtitles in `language` with
-    that flag now. For a hearing-impaired slot, `plain_downloads` (the count
-    of plain download rows then) is kept too, because the search asks for a
-    plain subtitle and the poll must tell a new plain download apart."""
-    ids = sorted(_identity(s) for s in separate_subtitles(subtitles, language)
-                 if s.hi == hi)
-    data = {"hi": hi, "ids": ids}
-    if hi and plain_downloads is not None:
-        data["plain_downloads"] = plain_downloads
+    that flag now, and `all`, the same for every separate subtitle in
+    `language` whatever its flag. `downloads` (download_count for the
+    language, any flag) is kept when given."""
+    found = separate_subtitles(subtitles, language)
+    data = {"hi": hi,
+            "ids": sorted(_identity(s) for s in found if s.hi == hi),
+            "all": sorted(_identity(s) for s in found)}
+    if downloads is not None:
+        data["downloads"] = downloads
     return json.dumps(data)
 
 
@@ -428,15 +430,22 @@ def _read_marker(marker: str) -> dict:
 
 def has_new_separate(subtitles: list[SubtitleInfo], language: str,
                      marker: str) -> bool:
-    """True when a separate subtitle in `language`, with the flag the marker
-    holds (see baseline_marker), has a path, size or row id that `marker` does
-    not hold. A subtitle replaced in place with a new size or row id counts; a
-    deleted one does not; one of the other hearing-impaired flag does not,
-    except that a hearing-impaired marker also counts any plain separate
-    subtitle (the replace asks for a plain one, and pick_separate takes the
-    hearing-impaired one only when no plain one existed). An unreadable
-    marker counts every plain separate subtitle as new."""
+    """True when a separate subtitle in `language` has a path, size or row id
+    that `marker` (see baseline_marker) does not hold. A subtitle replaced in
+    place with a new size or row id counts; a deleted one does not. With an
+    `all` list in the marker every separate subtitle in the language is
+    compared with it, whatever its hearing-impaired flag.
+
+    A marker with no `all` list (an older row) compares only
+    subtitles with the flag it holds against `ids`, except that a
+    hearing-impaired marker also counts any plain separate subtitle. An
+    unreadable marker counts every plain separate subtitle as new."""
     data = _read_marker(marker)
+    every = data.get("all")
+    if isinstance(every, list):
+        known = set(every)
+        return any(_identity(s) not in known
+                   for s in separate_subtitles(subtitles, language))
     hi = bool(data.get("hi", False))
     ids = data.get("ids")
     before = set(ids) if isinstance(ids, list) else set()
@@ -446,13 +455,18 @@ def has_new_separate(subtitles: list[SubtitleInfo], language: str,
 
 def match_history(history: list[HistoryEntry],
                   sub: SubtitleInfo) -> Optional[HistoryEntry]:
-    """The newest history row that downloaded `sub`: same file path and
-    language, not forced, with a provider and a provider subtitle id. The rows
-    come newest first."""
-    return next((h for h in history
-                 if h.provider and h.subs_id and sub.path
-                 and h.subtitles_path == sub.path and not h.forced
-                 and h.code2.lower() == sub.code2.lower()), None)
+    """The download row behind `sub`: the newest history row, other than a
+    sync, with the same file path and language, not forced, when it has a
+    provider and a provider subtitle id. None when that newest row has none
+    (a hand upload, say) or there is no such row. The rows come newest
+    first."""
+    newest = next((h for h in history
+                   if sub.path and h.action != HISTORY_ACTION_SYNCED
+                   and h.subtitles_path == sub.path and not h.forced
+                   and h.code2.lower() == sub.code2.lower()), None)
+    if newest is None or not (newest.provider and newest.subs_id):
+        return None
+    return newest
 
 
 def synced_count(history: list[HistoryEntry], language: str,
@@ -467,14 +481,20 @@ def synced_count(history: list[HistoryEntry], language: str,
 
 
 def download_count(history: list[HistoryEntry], language: str,
-                   hi: bool) -> int:
-    """How many download rows (a provider and a provider subtitle id, not a
-    sync) the history holds for `language` and the hearing-impaired flag."""
+                   hi: Optional[bool] = None) -> int:
+    """How many distinct downloads (rows with a provider and a provider
+    subtitle id, not a sync, not forced) the history holds for `language`,
+    with the hearing-impaired flag `hi` (any flag when None). The service
+    lists a download once per blacklist entry with its subtitle id, so rows
+    that share the action, flag, provider, subtitle id, path and time are
+    one download."""
     low = language.lower()
-    return sum(1 for h in history
-               if h.provider and h.subs_id
-               and h.action != HISTORY_ACTION_SYNCED and not h.forced
-               and h.hi == hi and h.code2.lower() == low)
+    return len({(h.action, h.hi, h.provider, h.subs_id, h.subtitles_path,
+                 h.when)
+                for h in history
+                if h.provider and h.subs_id
+                and h.action != HISTORY_ACTION_SYNCED and not h.forced
+                and (hi is None or h.hi == hi) and h.code2.lower() == low})
 
 
 async def read_history(bazarr, item_kind: str, item_id: int
@@ -528,11 +548,11 @@ async def start_replace(bot_data: dict, target: SubtitleTarget, language: str
     """Wrong subtitles: blacklist the title's separate subtitle in `language`
     when the history shows which download it was (`how` "blacklisted"), else
     delete it ("replaced"), then send one search for the language. The
-    baseline is the count of download rows for the subtitle's slot. Nothing
-    is raised. See the module docstring for FAILED and MAYBE: before the first
-    write only a definite refusal or a failed read is FAILED; after it, a
-    search that did not start is MAYBE, because the old subtitle may be
-    gone."""
+    baseline is the count of distinct downloads for the subtitle's slot, and
+    the marker holds the count for either flag. Nothing is raised. See the
+    module docstring for FAILED and MAYBE: before the first write only a
+    definite refusal or a failed read is FAILED; after it, a search that did
+    not start is MAYBE, because the old subtitle may be gone."""
     bazarr = bot_data.get("bazarr")
     if bazarr is None:
         return StartOutcome(FAILED, "Subtitles aren't set up right now.")
@@ -541,7 +561,7 @@ async def start_replace(bot_data: dict, target: SubtitleTarget, language: str
         return failed
     row, profile = state
     marker = baseline_marker(row.subtitles, language, pick.hi,
-                             download_count(history, language, False))
+                             download_count(history, language))
     downloads = download_count(history, language, pick.hi)
     entry = match_history(history, pick)
     how = "blacklisted" if entry is not None else "replaced"
@@ -1189,12 +1209,21 @@ def _is_done(search, row, history: list) -> bool:
     """True when the title now shows what the fix was after (see the module
     docstring). `history` is the title's history, read for a replace or sync."""
     if search.fix_kind == KIND_SUBTITLE_REPLACE:
+        if not separate_subtitles(row.subtitles, search.language):
+            return False
+        if has_new_separate(row.subtitles, search.language,
+                            search.baseline_marker):
+            return True
         marker = _read_marker(search.baseline_marker)
+        if isinstance(marker.get("all"), list):
+            before = marker.get("downloads")
+            return (isinstance(before, int)
+                    and download_count(history, search.language) > before)
+        # An older row: download rows of its slot's flag, and plain ones
+        # for a hearing-impaired slot.
         hi = bool(marker.get("hi", False))
         plain_before = marker.get("plain_downloads")
-        return (has_new_separate(row.subtitles, search.language,
-                                 search.baseline_marker)
-                or download_count(history, search.language, hi)
+        return (download_count(history, search.language, hi)
                 > search.baseline
                 or (hi and isinstance(plain_before, int)
                     and download_count(history, search.language, False)

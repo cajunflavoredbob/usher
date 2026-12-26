@@ -1758,7 +1758,8 @@ async def test_wrong_subtitles_with_the_users_one_language_files_the_ticket_blac
     (row,) = await fresh_store.list_pending_subtitle_searches()
     assert row.fix_kind == "subtitle replace"
     assert json.loads(row.baseline_marker) == {
-        "hi": False, "ids": [f"{EN_PATH}|10|1"]}
+        "hi": False, "ids": [f"{EN_PATH}|10|1"], "all": [f"{EN_PATH}|10|1"],
+        "downloads": 1}
     text = _text(update)
     assert ("removed the English subtitle and marked it so it won't be "
             "picked again") in text
@@ -2002,15 +2003,19 @@ async def test_the_submit_message_names_what_each_choice_is_doing(fresh_store):
 
 # --- #100 fix round: robust replace done, sync scope, messages -------------------
 
-def test_a_replace_marker_holds_the_picked_hearing_impaired_flag_and_only_that_slot():
+def test_a_replace_marker_holds_the_picked_flag_its_slot_and_every_separate_subtitle_in_the_language():
     hi_sub = sub("en", path="/m/hi.srt", hi=True, size=1, sid=2)
     plain = sub("en", path=EN_PATH, size=10, sid=1)
     both = sfx.baseline_marker([hi_sub, plain], "en")
-    assert json.loads(both) == {"hi": False, "ids": [f"{EN_PATH}|10|1"]}
-    only_hi = sfx.baseline_marker([hi_sub], "en", hi=True)
-    assert json.loads(only_hi) == {"hi": True, "ids": ["/m/hi.srt|1|2"]}
-    # A changed subtitle of the other flag is not the replaced slot.
-    assert not sfx.has_new_separate(
+    assert json.loads(both) == {
+        "hi": False, "ids": [f"{EN_PATH}|10|1"],
+        "all": [f"{EN_PATH}|10|1", "/m/hi.srt|1|2"]}
+    only_hi = sfx.baseline_marker([hi_sub], "en", hi=True, downloads=2)
+    assert json.loads(only_hi) == {"hi": True, "ids": ["/m/hi.srt|1|2"],
+                                   "all": ["/m/hi.srt|1|2"], "downloads": 2}
+    # A changed subtitle of the other flag is new as well.
+    assert not sfx.has_new_separate([plain, hi_sub], "en", both)
+    assert sfx.has_new_separate(
         [plain, sub("en", path="/m/hi.srt", hi=True, size=9, sid=3)], "en",
         both)
     assert sfx.has_new_separate(
@@ -2037,7 +2042,7 @@ async def test_a_replace_that_comes_back_at_the_same_path_with_no_size_or_id_is_
     _with_en(bz, bare, history=[hist()])
     ctx = _poll_ctx(fresh_store, bz)
     await _started(fresh_store, kind=KIND_SUBTITLE_REPLACE, baseline=1,
-                   marker=sfx.baseline_marker([bare], "en"))
+                   marker=sfx.baseline_marker([bare], "en", downloads=1))
     await sfx.poll_subtitle_searches(ctx)             # nothing new yet
     assert len(await fresh_store.list_pending_subtitle_searches()) == 1
     bz.movie_history[60] = [hist(subs_id="s-new"), hist()]
@@ -2047,7 +2052,7 @@ async def test_a_replace_that_comes_back_at_the_same_path_with_no_size_or_id_is_
     assert recent.outcome == "complete"
 
 
-async def test_a_changed_hearing_impaired_subtitle_does_not_finish_a_plain_replace(
+async def test_a_changed_hearing_impaired_subtitle_finishes_a_plain_replace(
         fresh_store):
     bz = FakeBazarr()
     plain = sub("en", path=EN_PATH, size=10, sid=1)
@@ -2060,8 +2065,7 @@ async def test_a_changed_hearing_impaired_subtitle_does_not_finish_a_plain_repla
     ctx = _poll_ctx(fresh_store, bz)
     await _started(fresh_store, kind=KIND_SUBTITLE_REPLACE, marker=marker)
     await sfx.poll_subtitle_searches(ctx)
-    assert len(await fresh_store.list_pending_subtitle_searches()) == 1
-    ctx.bot.send_message.assert_not_awaited()
+    assert await fresh_store.list_pending_subtitle_searches() == []
 
 
 async def test_a_sync_needs_no_language_profile():
@@ -2145,13 +2149,13 @@ def test_a_hearing_impaired_replace_counts_a_new_plain_subtitle_as_new():
         [sub("en", forced=True, path="/f.srt"), sub("en")], "en", marker)
 
 
-async def test_a_replace_of_a_hearing_impaired_only_slot_remembers_the_plain_downloads_so_far():
+async def test_a_replace_of_a_hearing_impaired_only_slot_remembers_the_downloads_so_far_of_either_flag():
     bz = FakeBazarr()
     _with_en(bz, sub("en", path="/m/hi.srt", hi=True, size=1, sid=2),
              history=[hist(), hist(subs_id="s-2"), hist(hi=True, subs_id="h")])
     out = await sfx.start_replace(_bd(bz), MOVIE_TARGET, "en")
     assert json.loads(out.marker)["hi"] is True
-    assert json.loads(out.marker)["plain_downloads"] == 2
+    assert json.loads(out.marker)["downloads"] == 3
     assert out.baseline == 1          # downloads of the hearing-impaired slot
 
 
@@ -2164,7 +2168,7 @@ async def test_a_hearing_impaired_replace_is_done_by_a_new_plain_subtitle(
     ctx = _poll_ctx(fresh_store, bz)
     marker = sfx.baseline_marker(
         [sub("en", path="/m/hi.srt", hi=True, size=1, sid=2)], "en", hi=True,
-        plain_downloads=0)
+        downloads=1)
     await _started(fresh_store, kind=KIND_SUBTITLE_REPLACE, baseline=1,
                    marker=marker)
     await sfx.poll_subtitle_searches(ctx)
@@ -2172,27 +2176,29 @@ async def test_a_hearing_impaired_replace_is_done_by_a_new_plain_subtitle(
     assert (await fresh_store.recent_fix_event("movie", 600)).outcome == "complete"
 
 
-async def test_a_hearing_impaired_replace_is_done_by_a_new_plain_download_row_alone(
+async def test_a_hearing_impaired_replace_is_done_by_a_new_download_row_while_a_file_with_no_size_or_id_is_there(
         fresh_store):
     await _link(fresh_store, USER)
     bz = FakeBazarr()
-    _with_en(bz, sub("en"), history=[hist(subs_id="s-new"),
-                           hist(hi=True, subs_id="h")])
+    bare_hi = sub("en", path="/m/hi.srt", hi=True)
+    _with_en(bz, bare_hi, history=[hist(subs_id="s-new"),
+                                   hist(hi=True, subs_id="h")])
     ctx = _poll_ctx(fresh_store, bz)
-    marker = sfx.baseline_marker([], "en", hi=True, plain_downloads=0)
+    marker = sfx.baseline_marker([bare_hi], "en", hi=True, downloads=1)
     await _started(fresh_store, kind=KIND_SUBTITLE_REPLACE, baseline=1,
                    marker=marker)
     await sfx.poll_subtitle_searches(ctx)
     assert await fresh_store.list_pending_subtitle_searches() == []
 
 
-async def test_a_hearing_impaired_replace_ignores_the_plain_downloads_that_were_there_at_the_start(
+async def test_a_hearing_impaired_replace_ignores_the_downloads_that_were_there_at_the_start(
         fresh_store):
     bz = FakeBazarr()
-    _with_en(bz, sub("en"), history=[hist(subs_id="old"),
-                           hist(hi=True, subs_id="h")])
+    bare_hi = sub("en", path="/m/hi.srt", hi=True)
+    _with_en(bz, bare_hi, history=[hist(subs_id="old"),
+                                   hist(hi=True, subs_id="h")])
     ctx = _poll_ctx(fresh_store, bz)
-    marker = sfx.baseline_marker([], "en", hi=True, plain_downloads=1)
+    marker = sfx.baseline_marker([bare_hi], "en", hi=True, downloads=2)
     await _started(fresh_store, kind=KIND_SUBTITLE_REPLACE, baseline=1,
                    marker=marker)
     await sfx.poll_subtitle_searches(ctx)
