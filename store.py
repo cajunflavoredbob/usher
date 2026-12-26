@@ -317,7 +317,9 @@ class PendingAutofix:
     sonarr_series_id: Optional[int]     # for tv
     sonarr_episode_id: Optional[int]    # for single-episode tv
     sonarr_season: Optional[int]        # whole-scope tv: the season, 0 for a whole show or the Specials
-    expected_episode_ids: list[int]     # episodes the deleted file held (tv)
+    expected_episode_ids: list[int]     # episodes the Fix waits on (tv): the reported
+                                        # episode and the others its file held, or every
+                                        # episode a whole-scope Fix asked to search
     label: str                          # for the notification text
     ticket_id: int
     ticket_url: str

@@ -60,7 +60,7 @@ def _season_one():
 
 
 @pytest.mark.parametrize("mark_failed", [False, True])
-async def test_a_second_run_after_a_failed_search_searches_the_episodes_with_no_file_and_deletes_nothing(
+async def test_a_second_run_after_a_failed_search_searches_the_missing_episodes_and_deletes_nothing(
         mark_failed):
     fake = _DroppingSonarr(_season_one(), fail_search=True, grabs={
         1: {"id": 500, "downloadId": "pack"}, 2: {"id": 500, "downloadId": "pack"},
@@ -122,7 +122,7 @@ async def test_a_scope_whose_files_have_no_id_says_there_is_no_file_to_delete():
                            "nothing to fix.")
 
 
-async def test_a_scope_with_no_file_reads_as_a_search_of_its_episodes():
+async def test_a_scope_with_no_file_to_delete_reads_as_a_search_of_its_missing_episodes():
     fake = FakeSonarr([_ep(5, 2, 2), _ep(7, 2, 3)])
     scope, err = await fake.client.read_scope(42, 2)
     assert err is None
@@ -286,8 +286,9 @@ async def test_the_try_again_line_of_a_whole_season_says_what_it_searches():
     final = ctx.bot.edit_message_text.call_args.kwargs["text"]
     assert final.endswith(
         "The search must be started again: tap Try again to run Redownload "
-        "again: it deletes any file still left and, once one is deleted or "
-        "when none is left, searches those episodes and every missing one.")
+        "again: it deletes any file still left and, once one is deleted, "
+        "searches those episodes and every missing one; when none is left, "
+        "it searches every missing one.")
 
 
 async def test_a_partial_fix_that_searched_gets_no_try_again():

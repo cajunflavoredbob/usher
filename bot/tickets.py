@@ -1548,8 +1548,9 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
             # Redownload, where a one-file Mark Failed would blocklist the
             # same release again.
             how = ("tap Try again to run Redownload again: it deletes any "
-                   "file still left and, once one is deleted or when none is "
-                   "left, searches those episodes and every missing one"
+                   "file still left and, once one is deleted, searches those "
+                   "episodes and every missing one; when none is left, it "
+                   "searches every missing one"
                    if fix.whole else "tap Try again")
             tail = f"\n\n{search_again_text(how)}"
             markup = InlineKeyboardMarkup([[try_again_button(
