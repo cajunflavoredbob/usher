@@ -264,8 +264,9 @@ class IssueComment:
 ISSUE_STATUS_RESOLVED = 2
 
 # The last line of a whole-Specials report's message as Usher files it.
-# A season 0 Ticket with no episode is the Specials or a whole show, so this line in the Ticket's own
-# record marks it as the Specials; so this line at the end of the report marks a season 0 Ticket with no episode as the Specials.
+# A season 0 Ticket with no episode is the Specials or a whole show, so this
+# line at the end of the report marks a season 0 Ticket with no episode as the
+# Specials.
 SPECIALS_MARK = "[Usher: Specials only]"
 
 
