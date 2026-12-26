@@ -93,7 +93,7 @@ def _filed(ctx):
             for c in ctx.bot_data["seerr"].create_request.call_args_list]
 
 
-async def test_request_on_show_as_older_confirm_files_nothing_and_says_it_is_out_of_date():
+async def test_request_on_an_older_shows_confirm_files_nothing_and_says_it_is_out_of_date():
     ctx = _ctx(SHOW_A, SHOW_B)
     _, confirm_a = await _to_confirm(ctx, await _open_picker(ctx, SHOW_A), 1)
     picker_b = await _open_picker(ctx, SHOW_B, from_list=True)
