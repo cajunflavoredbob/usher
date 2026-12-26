@@ -126,6 +126,7 @@ from bot.shared import (
     RELINK_RESUME_EXECUTORS,
     RQ_DISCOVER_KEY,
     RQ_KEYS,
+    RQ_LIST_KEY,
     RQ_OWNER_KEY,
     claim_draft,
     claimed_hub,
@@ -213,12 +214,13 @@ def _current_version(ctx: ContextTypes.DEFAULT_TYPE) -> int:
 
 # A title draft is one title taken toward a Request (rq_media). Its stamp
 # (rq_media["stamp"]) rides on its season picker's buttons, and each confirm
-# gets a stamp of its own for its Request buttons, so a tap on an older
-# picker's or confirm's message acts on nothing. The counter is not one of
-# RQ_KEYS, so a stamp is never reused. The search version stays, so the
-# search list keeps working.
+# gets a stamp of its own for its Request buttons, so a season, Done or
+# Request tap with an older stamp files nothing. The counter is not one of
+# RQ_KEYS, so a stamp is never reused. _new_title_draft leaves the search
+# version alone, so the list's version check still passes.
 _TITLE_SEQ_KEY = "rq_title_seq"
 _STALE_TITLE_TOAST = "That menu is out of date: use the newest one."
+_SEARCH_ENDED_TEXT = "That menu is out of date. /request to search again."
 _STILL_SENDING_TOAST = ("Still sending your other Request, so this one wasn't "
                         "sent. Once it's sent, /request to search again.")
 
@@ -1073,6 +1075,9 @@ async def _render_results_screen(
 
     sent = await reply_method("\n".join(lines), reply_markup=InlineKeyboardMarkup(rows))
     record_btn(ctx.application, user_id, sent)
+    if getattr(sent, "message_id", None) is not None:
+        # The gate admits this list's taps while its version is live.
+        ctx.user_data[RQ_LIST_KEY] = (sent.chat_id, sent.message_id, version)
     return RQ_PICK_MEDIA
 
 
@@ -1277,8 +1282,7 @@ async def title_page_request_ended(update: Update,
             return
         await q.answer(_FINISH_OPEN_TEXT, show_alert=True)
         return
-    await q.answer("That menu is out of date. /request to search again.",
-                   show_alert=True)
+    await q.answer(_SEARCH_ENDED_TEXT, show_alert=True)
 
 
 # Season multi-select
@@ -1359,10 +1363,11 @@ async def _show_season_picker(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
     if _title_stamp(ctx) != stamp or _current_version(ctx) != version:
         if _title_stamp(ctx) is None and not ctx.user_data.get(
                 "rq_search_results"):
-            # The flow ended during the read (another Request was filed).
-            await q.message.reply_text(_STALE_TITLE_TOAST)
+            # No title draft and no search results are left: say the menu is
+            # out of date.
+            await q.message.reply_text(_SEARCH_ENDED_TEXT)
             return ConversationHandler.END
-        # A newer title draft or search took over during the read: send
+        # The title draft or search version changed during the read: send
         # nothing.
         return None
     if error is not None:
@@ -1397,7 +1402,8 @@ async def _show_season_picker(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
 
 def _parse_versioned(data: str, *, want_arg: bool):
     """Parse "prefix:version[:arg][:stamp]" -> (version, arg|None,
-    stamp|None); raises ValueError on shape mismatch."""
+    stamp|None); raises ValueError on a part that is not a number,
+    IndexError on a missing version or arg."""
     parts = data.split(":")
     if want_arg:
         return int(parts[1]), int(parts[2]), _tap_stamp(parts, 3)
@@ -1608,7 +1614,8 @@ async def _show_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
                 and await _may_offer_4k(ctx, media["type"], target=target))
     if (ctx.user_data.get(_CONFIRM_KEY) is not snapshot
             or _title_stamp(ctx) != stamp or _current_version(ctx) != version):
-        # A newer title draft, confirm or search took over during the reads.
+        # The confirm snapshot, title draft or search version changed during
+        # the reads.
         return None
     tail = _stamp_part(snapshot["confirm_stamp"])
 
@@ -1743,10 +1750,10 @@ async def _submit_request(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                           is4k: bool = False, confirm: Optional[dict],
                           reply: bool = False) -> int:
     """Files `media` with `seasons` (a show's; None for a movie), what the
-    tapped confirm or title page named. `confirm` is that message's snapshot
-    (None when there is none for its version). With `reply` (a title page,
-    which may be a photo and stays) every message goes out new under the
-    tapped one."""
+    tapped confirm or title page named. `confirm` is the _CONFIRM_KEY
+    snapshot of the tapped message's search version (None when there is
+    none for that version). With `reply` (a title page, which may be a photo
+    and stays) every message goes out new under the tapped one."""
     q = update.callback_query
     hub = hub_origin(ctx)
     edit = not reply

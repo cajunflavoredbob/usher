@@ -76,7 +76,7 @@ async def _settle():
 
 async def _open_a_request(h) -> str:
     """Movie A at its confirm screen, started from a jump button. Returns the
-    "<version>:<stamp>" its Send button carries."""
+    "<version>:<stamp>" its Request button carries."""
     record_btn(h.app, USER_ID, SimpleNamespace(message_id=5000, chat_id=CHAT_ID))
     await h.tap("rqfi:movie:222", 5000)
     assert h.user_data["rq_media"]["tmdb_id"] == 222

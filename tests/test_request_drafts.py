@@ -1,11 +1,14 @@
 """Each title a search takes toward a Request is a title draft with a stamp
-of its own. Its season picker and confirm carry the stamp, so a tap on an
-older title draft's message files nothing and says it is out of date; a
-picker or confirm whose title draft was replaced during its slow calls is
+of its own. Its season picker's buttons but Cancel carry that stamp and
+each confirm's Request buttons one of their own; a tap with an older one of
+the same search that reaches its handler files nothing and says it is out of
+date; a picker or confirm whose title draft was replaced during its slow calls is
 not sent; and what is filed is what the confirm named."""
 from __future__ import annotations
 
 import asyncio
+import time
+from unittest.mock import AsyncMock
 
 from telegram.ext import ConversationHandler
 
@@ -24,13 +27,15 @@ from bot.request_flow import (
     request_submit,
     request_toggle_season,
 )
-from bot.shared import RQ_CONFIRM, RQ_PICK_MEDIA, RQ_PICK_SEASONS
+from bot.shared import BTN_TTL_SECONDS, RQ_CONFIRM, RQ_PICK_MEDIA, RQ_PICK_SEASONS
 
 from tests._handler_harness import make_ctx, make_link, make_update
+from tests.test_request_behalf_snapshot import _last_menu, h  # noqa: F401 (fixture)
 
 USER_ID = 42
 ADMIN_ID = 999
 OUT_OF_DATE = "That menu is out of date: use the newest one."
+SEARCH_ENDED = "That menu is out of date. /request to search again."
 STILL_SENDING = ("Still sending your other Request, so this one wasn't "
                  "sent. Once it's sent, /request to search again.")
 
@@ -271,16 +276,39 @@ async def test_request_in_4k_tapped_while_the_standard_copy_is_filed_is_told_why
     assert [c.kwargs["is4k"] for c in seerr.create_request.call_args_list] == [False]
 
 
-async def test_the_search_list_still_opens_pages_after_several_titles_were_taken_to_their_pickers():
-    ctx = _ctx(SHOW_A, SHOW_B, MOVIE_1)
-    await _open_picker(ctx, SHOW_A)
-    await _open_picker(ctx, SHOW_B, from_list=True)
-    await _open_picker(ctx, SHOW_A, from_list=True)
-    number = _tap("rqm:1:movie:1")
-    await request_back_to_list(number, ctx)
-    assert number.callback_query.answers == [("", False)]
-    text = ctx.bot.send_message.call_args.kwargs["text"]
-    assert "<b>First Movie</b> (2026)" in text
+async def _three_pickers_from_one_list(h) -> tuple[int, int]:
+    """Search, then open three shows' pages and pickers from the list.
+    Returns (version, the list's message id)."""
+    seerr = h.app.bot_data["seerr"]
+    shows = [MediaResult("tv", 20 + i, f"Show {i}", "2024", None) for i in range(3)]
+    seerr.search = AsyncMock(return_value=[*shows, MOVIE_1])
+    seerr.get_tv_season_availability = AsyncMock(
+        return_value=[SeasonAvailability(1, True)])
+    await h.say("/request show")
+    version = h.user_data["rq_search_version"]
+    listing = _last_menu(h)
+    for show in shows:
+        await h.tap(f"rqm:{version}:tv:{show.tmdb_id}", listing)
+        await h.tap(f"tpgo:{version}:tv:{show.tmdb_id}", _last_menu(h))
+        assert "Which seasons?" in h.sent[-1]
+    return version, listing
+
+
+async def test_the_search_lists_numbers_pass_the_button_gate_after_three_shows_pickers_were_opened(h):
+    version, listing = await _three_pickers_from_one_list(h)
+    await h.tap(f"rqm:{version}:movie:1", listing)
+    assert "First Movie" in h.sent[-1]
+
+
+async def test_a_search_list_older_than_the_button_lifetime_stays_behind_the_button_gate(
+        h, monkeypatch):
+    version, listing = await _three_pickers_from_one_list(h)
+    sent = len(h.sent)
+    old = time.time() - BTN_TTL_SECONDS - 60
+    monkeypatch.setattr(time, "time", lambda: old)
+    await h.tap(f"rqm:{version}:movie:1", listing)
+    assert len(h.sent) == sent
+
 
 
 async def test_a_movie_refused_while_another_is_filed_files_after_searching_again_as_told():
@@ -331,7 +359,7 @@ async def test_a_shows_picker_whose_search_ended_during_its_season_read_says_the
     await movie  # the movie's Request ends the search
     seasons_read.set()
     await show
-    assert [c["text"] for c in go_b.callback_query.message.reply_calls] == [OUT_OF_DATE]
+    assert [c["text"] for c in go_b.callback_query.message.reply_calls] == [SEARCH_ENDED]
 
 
 async def test_the_same_show_with_other_seasons_tapped_while_the_first_is_filed_is_told_why():
@@ -378,3 +406,13 @@ async def test_request_on_a_confirm_overtaken_by_a_later_done_of_the_same_show_i
     await request_submit(_tap(_button(
         second.callback_query.edits[-1]["reply_markup"], "✅ Request")), ctx)
     assert _filed(ctx) == [(9, [1, 3])]
+
+
+async def test_a_number_on_a_message_that_is_not_the_search_list_stays_behind_the_button_gate(h):
+    seerr = h.app.bot_data["seerr"]
+    seerr.search = AsyncMock(return_value=[MOVIE_1])
+    await h.say("/request movie")
+    version = h.user_data["rq_search_version"]
+    sent = len(h.sent)
+    await h.tap(f"rqm:{version}:movie:1", 9999)
+    assert len(h.sent) == sent

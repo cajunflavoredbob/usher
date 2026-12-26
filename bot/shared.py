@@ -57,6 +57,8 @@ from bot.callback_prefixes import (
     SUBSCRIPTION_ADD,
     SUBSCRIPTION_UNDO,
     FOLLOW_ADD,
+    RQ_MEDIA,
+    RQ_PAGE,
     RQ_REMAINING,
     TITLE_GO,
     TITLE_GO_4K,
@@ -1022,6 +1024,27 @@ async def _group_tap_allowed(ctx, message, user_id: int, data) -> bool:
     return False
 
 
+def _live_search_list_tap(ctx, q, data: str, now: datetime) -> bool:
+    """A number or page arrow carrying the version of the open /request
+    search's own list message (RQ_LIST_KEY, one of RQ_KEYS, so ending the
+    flow drops it and the next search's list replaces it), on that message,
+    while it is younger than BTN_TTL_SECONDS: admitted however many menus
+    (one season picker per title opened from it) were recorded since. The
+    handlers still check the version against the user's current one."""
+    parts = data.split(":")
+    if parts[0] not in (RQ_MEDIA, RQ_PAGE) or len(parts) < 2:
+        return False
+    try:
+        version = int(parts[1])
+    except ValueError:
+        return False
+    user_data = ctx.user_data or {}
+    tapped = (getattr(q.message, "chat_id", None), q.message.message_id,
+              version)
+    return (user_data.get(RQ_LIST_KEY) == tapped
+            and _message_is_fresh(q.message, now))
+
+
 def _message_is_fresh(message, now: datetime) -> bool:
     """Whether a callback's message was sent or last edited within
     BTN_TTL_SECONDS. Telegram stamps a callback's message with its date, and
@@ -1149,12 +1172,14 @@ async def global_btn_gate(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         raise ApplicationHandlerStop
     if isinstance(data, str) and data.split(":", 1)[0] in _GATE_EXEMPT_PREFIXES:
         return
+    now = datetime.now(timezone.utc)
+    if isinstance(data, str) and _live_search_list_tap(ctx, q, data, now):
+        return
     # Snapshot via list copy so concurrent record_btn calls don't mutate
     # the iterable we're inspecting.
     entries = list(ctx.application.bot_data.get("btn_msgs", {}).get(user_id, []))
     msg_id = q.message.message_id
     chat_id = getattr(q.message, "chat_id", None)
-    now = datetime.now(timezone.utc)
     if not entries:
         # No record (new user, a restart, or pruned after every entry
         # expired): the tapped message's own age decides.
@@ -1339,7 +1364,9 @@ _ISSUE_KEYS_KEPT_ON_FORCE_END: Final = ("hub_origin", "submitting_ticket")
 # must survive across flows so a superseded message's version-stamped buttons
 # can never collide with a fresh flow's counter restarting at 1.
 RQ_DISCOVER_KEY: Final = "rq_discover"  # set while the search was started from Discover
-RQ_KEYS: Final = ("rq_media", "rq_search_results",
+# The open search's list message: (chat id, message id, search version).
+RQ_LIST_KEY: Final = "rq_list_msg"
+RQ_KEYS: Final = ("rq_media", "rq_search_results", RQ_LIST_KEY,
                   "rq_results", "rq_screen", "rq_perms", "rq_is4k",
                   "rq_seasons", "rq_selected", "rq_submitting", "rq_for",
                   "rq_confirm_for", "rq_chat", "rq_chat_draft",
