@@ -139,7 +139,7 @@ async def test_followup_no_seerr_client_renders_nothing():
     assert await followup_scope_label(None, {"issue": {}}, 42, "tv") == ""
 
 
-async def test_followup_season_zero_with_no_store_reads_specials_or_all_seasons():
+async def test_followup_whole_season_zero_with_no_store_reads_specials_or_all_seasons():
     """A season 0 ticket with no episode is the Specials or the whole show."""
     seerr = _seerr(season=0, episode=None)
     assert (await followup_scope_label(seerr, {"issue": {}}, 42, "tv")

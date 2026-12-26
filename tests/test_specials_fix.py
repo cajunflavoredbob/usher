@@ -346,7 +346,7 @@ async def test_whole_specials_is_false_for_any_ticket_not_on_the_whole_season_ze
     assert await whole_specials(fresh_store, _ticket(episode=2)) is False
 
 
-async def test_whole_specials_is_none_for_an_unmarked_ticket_when_the_store_cannot_be_read():
+async def test_whole_specials_is_none_for_an_unmarked_whole_season_zero_ticket_when_the_store_cannot_be_read():
     store = AsyncMock()
     store.is_specials_ticket.side_effect = RuntimeError("locked")
     assert await whole_specials(store, _ticket()) is None
@@ -390,7 +390,7 @@ async def test_a_marked_specials_ticket_with_no_store_record_fixes_only_the_spec
     assert sorted(fake.blocklisted) == blocklisted
 
 
-async def test_an_unrecorded_season_zero_ticket_whose_report_was_not_read_is_refused(fresh_store):
+async def test_an_unrecorded_whole_season_zero_ticket_whose_report_was_not_read_is_refused(fresh_store):
     fake = FakeSonarr(SHOW)
     ctx = _ctx(fresh_store, _ticket(specials_marked=None), fake)
     upd = await _tap(tk_fix_confirm, ctx, f"{TK_FIX_CONFIRM}:42:d:3")
