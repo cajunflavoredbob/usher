@@ -185,8 +185,8 @@ class StartOutcome:
     replace's JSON record of the slot's flag, the path, size and id of its
     separate subtitles (`ids`) and of every separate subtitle in the
     language (`all`), and the distinct downloads, any flag (`downloads`)
-    (see `baseline_marker`), a sync's the file it synced (see
-    `sync_marker`). `how` is a replace's first step:
+    (see `baseline_marker`), a sync's the path of the subtitle file it
+    syncs (see `sync_marker`). `how` is a replace's first step:
     "blacklisted" or "replaced" ("" when it did not get that far, or when
     the answer to that first write was lost)."""
     status: str
@@ -462,7 +462,7 @@ def match_history(history: list[HistoryEntry],
                   sub: SubtitleInfo) -> Optional[HistoryEntry]:
     """The download row behind `sub`: the newest history row, other than a
     sync, with the same file path and language, not forced, when it has a
-    provider and a provider subtitle id. None when that newest row has none
+    provider and a provider subtitle id. None when that newest row lacks either
     (a hand upload or a delete, say) or there is no such row. The rows come
     newest first."""
     newest = next((h for h in history

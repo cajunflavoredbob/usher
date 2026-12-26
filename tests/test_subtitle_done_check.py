@@ -1,4 +1,5 @@
-"""A Subtitle fix's replace is done only when a new subtitle file is there
+"""A Subtitle fix's replace is done only when a subtitle file in the language
+is listed and either a file is new or the history shows a new download
 (#227): a new file in the language counts whatever its hearing-impaired mark,
 each download is counted once, a replace is not done while no separate
 subtitle in the language is listed, and the newest history row for the file,
