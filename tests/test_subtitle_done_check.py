@@ -1,10 +1,12 @@
 """A Subtitle fix's replace is done only when a new subtitle file is there
 (#227): a new file in the language counts whatever its hearing-impaired mark,
-each download is counted once, a download with no file left does not count,
-and the newest history row for the file decides whether it can be
-blacklisted. The history rows are shaped like Bazarr's own: its history read
-lists a download once per blacklist entry with the same provider subtitle id,
-and a hand upload or a delete logs a row with no provider."""
+each download is counted once, a replace is not done while no separate
+subtitle in the language is listed, and the newest history row for the file
+decides whether it can be blacklisted. The history rows are shaped like
+Bazarr's own: its history read lists a download once per blacklist entry with
+the same provider subtitle id, a hand upload logs action 4 with provider
+"manual" and no subtitle id, and a delete logs action 0 with no provider and
+no subtitle id."""
 from __future__ import annotations
 
 import json
@@ -31,10 +33,18 @@ def row(*, action=1, provider="prov", subs_id="s-1", path=EN_PATH, hi=False,
                         subs_id=subs_id, subtitles_path=path, when=when)
 
 
+# What Bazarr logs for a hand upload and for a delete that removed the file.
+UPLOAD = row(action=4, provider="manual", subs_id=None, when=T2)
+DELETE = row(action=sfx.HISTORY_ACTION_DELETED, provider=None, subs_id=None,
+             when=T2)
+
+
 async def _replace_started(store, outcome, *, item_kind="movie", item_id=60):
-    """The poll row a replace with `outcome` files."""
-    event = await store.log_autofix(USER, "movie", 600,
-                                    kind=KIND_SUBTITLE_REPLACE)
+    """The poll row a replace with `outcome` files, its event logged on the
+    movie, or on episode 2 of season 1 for an episode."""
+    where = (("movie", 600) if item_kind == "movie"
+             else ("tv", 700, 1, 2))
+    event = await store.log_autofix(USER, *where, kind=KIND_SUBTITLE_REPLACE)
     return await _row(store, user_id=USER, item_kind=item_kind,
                       item_id=item_id, baseline=outcome.baseline,
                       event_id=event, fix_kind=KIND_SUBTITLE_REPLACE,
@@ -98,7 +108,7 @@ async def test_a_second_episode_of_a_season_pack_ends_none_found_not_complete(
     await sfx.poll_subtitle_searches(ctx)
     (dm,) = ctx.bot.send_message.await_args_list
     assert "No new English subtitle was found" in dm.kwargs["text"]
-    assert (await fresh_store.recent_fix_event("movie", 600)).outcome == "timeout"
+    assert (await fresh_store.recent_fix_event("tv", 700, 1, 2)).outcome == "timeout"
 
 
 async def test_a_download_listed_twice_does_not_finish_a_replace_while_the_old_file_stays(
@@ -117,7 +127,7 @@ async def test_a_download_listed_twice_does_not_finish_a_replace_while_the_old_f
     ctx.bot.send_message.assert_not_awaited()
 
 
-async def test_a_new_download_row_with_no_subtitle_file_left_does_not_finish_a_replace(
+async def test_a_replace_is_not_done_while_no_separate_subtitle_in_the_language_is_listed(
         fresh_store):
     bz = FakeBazarr()
     bz.movie_subs[60] = (1, [sub("en", path=EN_PATH, size=10, sid=1)])
@@ -141,16 +151,14 @@ def test_one_subtitle_downloaded_at_two_times_counts_twice_and_one_row_listed_tw
 
 def test_a_history_row_with_no_provider_or_no_subtitle_id_is_not_a_download():
     assert sfx.download_count(
-        [row(provider=None), row(subs_id=None),
-         row(action=0, provider=None, subs_id=None)], "en") == 0
+        [row(provider=None), row(subs_id=None), DELETE, UPLOAD], "en") == 0
     assert sfx.download_count([row()], "en") == 1
 
 
 async def test_a_hand_uploaded_subtitle_at_the_same_path_is_deleted_not_an_older_download_blacklisted():
     bz = FakeBazarr()
     bz.movie_subs[60] = (1, [sub("en", path=EN_PATH, size=10, sid=1)])
-    bz.movie_history[60] = [row(action=4, provider=None, subs_id=None,
-                                when=T2), row(subs_id="old")]
+    bz.movie_history[60] = [UPLOAD, row(subs_id="old")]
     out = await sfx.start_replace(_bd(bz), MOVIE_TARGET, "en")
     assert out.how == "replaced"
     assert bz.calls == [("delete", "movie", 60, "en", False, False, EN_PATH),
@@ -194,3 +202,37 @@ async def test_a_history_read_keeps_each_rows_parsed_time():
     (entry,) = await client.get_episode_history(11)
     assert entry.when == T2
     await client.close()
+
+
+async def test_a_delete_row_newer_than_the_download_still_lets_the_download_be_blacklisted():
+    # A delete that left the file listed, then Wrong subtitles again.
+    bz = FakeBazarr()
+    bz.movie_subs[60] = (1, [sub("en", path=EN_PATH, size=10, sid=1)])
+    bz.movie_history[60] = [DELETE, row(subs_id="old")]
+    out = await sfx.start_replace(_bd(bz), MOVIE_TARGET, "en")
+    assert out.how == "blacklisted"
+    assert bz.calls[0][4] == "old"
+
+
+def test_a_hand_upload_row_is_never_the_download_to_blacklist():
+    assert sfx.match_history([UPLOAD], sub("en", path=EN_PATH)) is None
+
+
+async def test_an_older_replace_row_counts_a_download_listed_twice_at_the_start_twice(
+        fresh_store):
+    # Started before #227: its baseline counted each listed row, so a pack
+    # listed twice was 2, and a new download at the same path makes 3 rows.
+    bz = FakeBazarr()
+    bare = sub("en", path=EN_PATH)
+    bz.movie_subs[60] = (1, [bare])
+    pack = row(subs_id="pack")
+    bz.movie_history[60] = [pack, pack]
+    marker = json.dumps({"hi": False, "ids": [sfx._identity(bare)]})
+    await _started(fresh_store, kind=KIND_SUBTITLE_REPLACE, baseline=2,
+                   marker=marker)
+    ctx = _poll_ctx(fresh_store, bz)
+    await sfx.poll_subtitle_searches(ctx)
+    assert len(await fresh_store.list_pending_subtitle_searches()) == 1
+    bz.movie_history[60] = [row(subs_id="new", when=T2), pack, pack]
+    await sfx.poll_subtitle_searches(ctx)
+    assert await fresh_store.list_pending_subtitle_searches() == []

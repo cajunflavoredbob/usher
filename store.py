@@ -283,7 +283,8 @@ class PendingSubtitleSearch:
                                         # forced) when it started; sync: the
                                         # "synced" history rows for the
                                         # language and file; replace: the
-                                        # download rows for the slot
+                                        # distinct downloads for the slot
+                                        # (download rows, older rows)
     label: str
     ticket_id: int
     ticket_url: str
@@ -296,11 +297,14 @@ class PendingSubtitleSearch:
                                         # when it started ("" = not read)
     fix_kind: str = KIND_SUBTITLE_SEARCH  # the Fix kind it logged: search,
                                         # replace or sync
-    baseline_marker: str = ""           # replace: JSON {"hi", "ids"}: the
-                                        # slot's flag and the separate
-                                        # subtitles in it before the Fix
-                                        # (path, size and id each); sync:
-                                        # JSON {"path"} of the file synced
+    baseline_marker: str = ""           # replace: JSON {"hi", "ids",
+                                        # "all", "downloads"}: the slot's
+                                        # flag, the separate subtitles in
+                                        # it and in the language (path,
+                                        # size and id each) and the
+                                        # distinct downloads, any flag,
+                                        # before the Fix; sync: JSON
+                                        # {"path"} of the file synced
 
 
 @dataclass

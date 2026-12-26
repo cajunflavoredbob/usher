@@ -224,10 +224,10 @@ class SubtitleInfo:
 @dataclass(frozen=True)
 class HistoryEntry:
     """One row of a title's subtitle history: Bazarr's `action` number (5 is a
-    finished sync; a download carries a provider and subtitle id), the
-    language's code2 and flags, the provider and provider subtitle id (None
-    when the row has none), the subtitle file's path and `when`, Bazarr's
-    parsed_timestamp text for the row (None when it has none)."""
+    finished sync, 0 a delete; a download carries a provider and subtitle
+    id), the language's code2 and flags, the provider and provider subtitle
+    id (None when the row has none), the subtitle file's path and `when`,
+    Bazarr's parsed_timestamp text for the row (None when it has none)."""
     action: int
     code2: str
     forced: bool = False
@@ -241,6 +241,10 @@ class HistoryEntry:
 # Bazarr's history `action` for a subtitle that a sync finished on (what the
 # subtitle syncer logs after it rewrote the file).
 HISTORY_ACTION_SYNCED = 5
+
+# Bazarr's history `action` for a subtitle file it deleted (logged with no
+# provider and no subtitle id, only when the file was removed).
+HISTORY_ACTION_DELETED = 0
 
 
 @dataclass
