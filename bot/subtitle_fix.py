@@ -29,10 +29,10 @@ Starting (`resolve_target`, `start_search`):
   anything is sent (`separate_state` tells the report flow which case it is).
 - A replace needs the title's language profile (it searches afterwards); a
   sync does not. A replace reads the title's subtitle history first. When the
-  newest non-forced row for the subtitle file other than a sync or a delete
-  (same path and language) has a provider and a provider subtitle id, the
-  subtitle is blacklisted through the service (`how` "blacklisted"), which
-  deletes the file; otherwise (a hand upload, or no row) the file is deleted
+  newest non-forced row for the subtitle file other than a sync (same path
+  and language) has a provider and a provider subtitle id, the subtitle is
+  blacklisted through the service (`how` "blacklisted"), which deletes the
+  file; otherwise (a hand upload, a delete, or no row) the file is deleted
   through the service (`how` "replaced").
   Either way one search for the language follows (the service's own re-search
   after a blacklist only fetches the profile's missing languages). If the
@@ -67,10 +67,11 @@ Finishing (`poll_subtitle_searches`, every minute from the job queue):
   count of distinct downloads for the language, either flag, is above the
   count at the start (a re-download to the same path, with no size or id to
   tell it apart). A row from before the baseline list held every flag
-  compares only subtitles of the slot's flag (and, for a hearing-impaired
-  slot, any plain one) and counts download rows one per row, as it did:
-  those of the slot's flag above the baseline, and for a hearing-impaired
-  slot plain ones above the plain count at the start; for a sync, the count
+  compares only subtitles of the slot's flag with `ids` (a hearing-impaired
+  slot also counts any plain separate subtitle as new) and counts download
+  rows one per row: those of the slot's flag above the baseline, and for a
+  hearing-impaired slot, when the marker holds `plain_downloads`, plain ones
+  above it; for a sync, the count
   of "synced" history rows for the language and the picked subtitle's path is
   above the baseline. Then the Progress card is edited, a
   comment is added to the Seerr Ticket and the Reporter is DMed "Did this
@@ -110,9 +111,8 @@ from typing import Optional
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
 
-from bazarr import (BLACKLIST_TIMEOUT_S, HISTORY_ACTION_DELETED,
-                    HISTORY_ACTION_SYNCED, HistoryEntry, SubtitleInfo,
-                    TitleNotSearchableError)
+from bazarr import (BLACKLIST_TIMEOUT_S, HISTORY_ACTION_SYNCED,
+                    HistoryEntry, SubtitleInfo, TitleNotSearchableError)
 from fix_kinds import (KIND_SUBTITLE_REPLACE, KIND_SUBTITLE_SEARCH,
                        KIND_SUBTITLE_SYNC, OUTCOME_COMPLETE, OUTCOME_FAILED,
                        OUTCOME_TIMEOUT)
@@ -182,9 +182,11 @@ class StartOutcome:
     a search (0 for a search that was sent: a language the file has is
     refused), "synced" history rows of the picked file for a sync, or the
     distinct downloads of the picked slot for a replace. `marker` is a
-    replace's JSON record of the slot's flag, the subtitle ids and the
-    download count it started from (see `baseline_marker`), a sync's the
-    file it synced (see `sync_marker`). `how` is a replace's first step:
+    replace's JSON record of the slot's flag, the path, size and id of its
+    separate subtitles (`ids`) and of every separate subtitle in the
+    language (`all`), and the distinct downloads, any flag (`downloads`)
+    (see `baseline_marker`), a sync's the file it synced (see
+    `sync_marker`). `how` is a replace's first step:
     "blacklisted" or "replaced" ("" when it did not get that far, or when
     the answer to that first write was lost)."""
     status: str
@@ -459,14 +461,12 @@ def has_new_separate(subtitles: list[SubtitleInfo], language: str,
 def match_history(history: list[HistoryEntry],
                   sub: SubtitleInfo) -> Optional[HistoryEntry]:
     """The download row behind `sub`: the newest history row, other than a
-    sync or a delete, with the same file path and language, not forced, when
-    it has a provider and a provider subtitle id. None when that newest row
-    has none (a hand upload, say) or there is no such row. The rows come
+    sync, with the same file path and language, not forced, when it has a
+    provider and a provider subtitle id. None when that newest row has none
+    (a hand upload or a delete, say) or there is no such row. The rows come
     newest first."""
     newest = next((h for h in history
-                   if sub.path
-                   and h.action not in (HISTORY_ACTION_SYNCED,
-                                        HISTORY_ACTION_DELETED)
+                   if sub.path and h.action != HISTORY_ACTION_SYNCED
                    and h.subtitles_path == sub.path and not h.forced
                    and h.code2.lower() == sub.code2.lower()), None)
     if newest is None or not (newest.provider and newest.subs_id):

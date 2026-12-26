@@ -1,12 +1,12 @@
 """A Subtitle fix's replace is done only when a new subtitle file is there
 (#227): a new file in the language counts whatever its hearing-impaired mark,
 each download is counted once, a replace is not done while no separate
-subtitle in the language is listed, and the newest history row for the file
-decides whether it can be blacklisted. The history rows are shaped like
-Bazarr's own: its history read lists a download once per blacklist entry with
-the same provider subtitle id, a hand upload logs action 4 with provider
-"manual" and no subtitle id, and a delete logs action 0 with no provider and
-no subtitle id."""
+subtitle in the language is listed, and the newest history row for the file,
+other than a sync, decides whether it can be blacklisted. The history rows
+are shaped like Bazarr's own: its history read lists a download once per
+blacklist entry with the same provider subtitle id, a hand upload logs action
+4 with provider "manual" and no subtitle id, and a delete logs action 0 with
+no provider and no subtitle id."""
 from __future__ import annotations
 
 import json
@@ -35,8 +35,7 @@ def row(*, action=1, provider="prov", subs_id="s-1", path=EN_PATH, hi=False,
 
 # What Bazarr logs for a hand upload and for a delete that removed the file.
 UPLOAD = row(action=4, provider="manual", subs_id=None, when=T2)
-DELETE = row(action=sfx.HISTORY_ACTION_DELETED, provider=None, subs_id=None,
-             when=T2)
+DELETE = row(action=0, provider=None, subs_id=None, when=T2)
 
 
 async def _replace_started(store, outcome, *, item_kind="movie", item_id=60):
@@ -204,14 +203,14 @@ async def test_a_history_read_keeps_each_rows_parsed_time():
     await client.close()
 
 
-async def test_a_delete_row_newer_than_the_download_still_lets_the_download_be_blacklisted():
-    # A delete that left the file listed, then Wrong subtitles again.
+async def test_a_delete_row_newer_than_the_download_means_no_blacklist():
     bz = FakeBazarr()
     bz.movie_subs[60] = (1, [sub("en", path=EN_PATH, size=10, sid=1)])
     bz.movie_history[60] = [DELETE, row(subs_id="old")]
     out = await sfx.start_replace(_bd(bz), MOVIE_TARGET, "en")
-    assert out.how == "blacklisted"
-    assert bz.calls[0][4] == "old"
+    assert out.how == "replaced"
+    assert bz.calls == [("delete", "movie", 60, "en", False, False, EN_PATH),
+                        ("search", "movie", 60, "en")]
 
 
 def test_a_hand_upload_row_is_never_the_download_to_blacklist():

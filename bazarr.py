@@ -242,10 +242,6 @@ class HistoryEntry:
 # subtitle syncer logs after it rewrote the file).
 HISTORY_ACTION_SYNCED = 5
 
-# Bazarr's history `action` for a subtitle file it deleted (logged with no
-# provider and no subtitle id, only when the file was removed).
-HISTORY_ACTION_DELETED = 0
-
 
 @dataclass
 class TitleSubtitles:
