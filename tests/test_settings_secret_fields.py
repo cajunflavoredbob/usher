@@ -250,10 +250,23 @@ async def test_whitespace_only_key_in_radarr_test_uses_stored_key(
     ("/admin/plex", {"plex_server_url": "http://192.0.2.10:32400"},
      "plex_server_token"),
 ])
-async def test_ticked_remove_box_clears_optional_key_even_if_typed(
+async def test_typed_optional_key_beats_a_ticked_remove_box(
         client, path, extra, field):
     r = await _post(client, path,
                     {**extra, field: "typed-anyway", f"clear_{field}": "on"})
+    assert r.status == 200
+    assert getattr(client.store.settings, field) == "typed-anyway"
+
+
+@pytest.mark.parametrize("path,extra,field", [
+    ("/admin/radarr", {"radarr_url": "http://192.0.2.10:7878"},
+     "radarr_api_key"),
+    ("/admin/plex", {"plex_server_url": "http://192.0.2.10:32400"},
+     "plex_server_token"),
+])
+async def test_ticked_remove_box_with_a_blank_key_clears_it(
+        client, path, extra, field):
+    r = await _post(client, path, {**extra, field: "", f"clear_{field}": "on"})
     assert r.status == 200
     assert getattr(client.store.settings, field) == ""
 

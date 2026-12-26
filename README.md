@@ -175,7 +175,7 @@ If an Auto-fix, Redownload or Mark Failed from anyone already ran on the same mo
 
 Usher receives events from Seerr so Ticket comments and resolutions, and Request updates, reach the user in Telegram.
 
-1. In `/admin`, open the **Seerr** page and copy the webhook URL. A secret is mandatory and Usher rejects unauthenticated webhook POSTs. The panel never shows a saved secret again, so click **Generate**, **Copy** the new secret, then **Save**.
+1. In `/admin`, open the **Seerr** page and copy the webhook URL. A secret is mandatory and Usher rejects unauthenticated webhook POSTs. The panel never shows a saved secret again, so click **Generate**, **Copy** the new secret, then **Save**. If the Save is refused, nothing on the page is saved, the secret box comes back blank and the page says to type the secret again: paste it back in, fix what the error names, and Save.
 2. In Seerr → Settings → Notifications → **Webhook**: set the URL, paste the secret into the **Authorization Header** field, and enable the **Issue Reported**, **Issue Comment**, and **Issue Resolved** events, plus the Request events: Request Pending Approval, Request Approved, Request Automatically Approved, Request Available, Request Declined and Request Processing Failed (Usher handles all of them; leaving one off drops that notification type, and /status lists the missing ones).
 3. Use the Seerr page's **Test webhook** button to confirm Usher's receiver accepts the saved secret, then use Seerr's own **Test** button on its webhook page to confirm Seerr can reach Usher with it.
 
