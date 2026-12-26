@@ -3,23 +3,24 @@
 One job, every 15 minutes. It reads what Radarr and Sonarr imported since
 its last stored mark (`GET /history/since`, `downloadFolderImported`; or
 Tautulli's recently added list when Tautulli is linked), records
-each import once in the new_content table, then sends the Follow pings: new
-episodes are grouped per user and show into one DM with Watch now, and an
-episode is pinged once however many polls or restarts pass (the row's pinged
-flag is set as soon as its pings were handled). A Follow added after an
-episode was imported never gets that episode."""
+each import once in the new_content table with its import time, then sends
+the Follow pings: new episodes are grouped per user and show into one DM
+with Watch now, and an episode is pinged once however many polls or restarts
+pass (the row's pinged flag is set as soon as its pings were handled). A
+Follow added after an episode was imported never gets that episode."""
 from __future__ import annotations
 
 import html
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from telegram import InlineKeyboardMarkup
 
 from bot.follows import follow_button
 from bot.shared import watch_now_button
+from const import db_time
 from tautulli import ids_from_guids
 
 logger = logging.getLogger("usher")
@@ -34,11 +35,13 @@ TAUTULLI_READ_PAGES = 40
 TAUTULLI_MAX_ITEMS = 250
 TAUTULLI_RETRY_S = 6 * 3600
 # On the Tautulli path, an arr import counts as an earlier file only when it is
-# dated this much before the item's newest import: closer than that is part of
-# the same arrival (a quick upgrade). An Upgrade delete is exempt only when it
-# falls after the item's first import and within this gap of it; one in the
-# same second as the first import (an atomic move) counts. Plex's own
-# added_at, which can trail the import by hours, plays no part.
+# dated this much before the item's newest import and not after the Tautulli
+# mark: closer than that, or after the mark, is part of the same arrival (an
+# upgrade before Usher first read the item). An Upgrade delete is exempt only
+# when it falls after the item's first import and within this gap of it or
+# with that first import after the mark; one in the same second as the first
+# import (an atomic move) counts. Plex's own added_at, which can trail the
+# import by hours, plays no part.
 TAUTULLI_PRIOR_GAP_S = 10 * 60
 
 
@@ -63,6 +66,15 @@ def _epoch(value) -> Optional[float]:
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
     return parsed.timestamp()
+
+
+def _db_time_of(value) -> Optional[str]:
+    """`value` (epoch seconds, or an ISO 8601 string) as a stored UTC time,
+    or None when it is missing or unreadable."""
+    when = _epoch(value) if isinstance(value, str) else value
+    if not isinstance(when, (int, float)) or when <= 0:
+        return None
+    return db_time(datetime.fromtimestamp(when, timezone.utc))
 
 
 def _is_older(record, rec_id) -> bool:
@@ -140,7 +152,8 @@ async def _poll_radarr(store, radarr) -> None:
                 continue
         await store.add_new_content(
             f"radarr:{rec['id']}", "movie", tmdb_id,
-            movie.get("title") or "?")
+            movie.get("title") or "?",
+            imported_at=_db_time_of(rec.get("date")))
     await store.set_poller_mark(
         RADARR_MARK, _mark_before_failed(records, since, failed))
 
@@ -207,7 +220,8 @@ async def _poll_sonarr(store, sonarr) -> None:
                 continue
         await store.add_new_content(
             f"sonarr:{rec['id']}", "episode", series["tmdb_id"],
-            series["title"], season, number, tvdb_id=series["tvdb_id"])
+            series["title"], season, number, tvdb_id=series["tvdb_id"],
+            imported_at=_db_time_of(rec.get("date")))
     await store.set_poller_mark(
         SONARR_MARK, _mark_before_failed(records, since, failed))
 
@@ -293,26 +307,35 @@ def _delete_reason(r) -> str:
     return reason.strip().lower() if isinstance(reason, str) else ""
 
 
-async def _was_imported_before(arr, find_id,
-                               fail_open: bool = False) -> bool:
-    """With a configured Radarr or Sonarr that knows the item: True when its
-    history shows a file existed before the latest import, meaning this add
-    is an upgrade, a Fix or a re-import. Two kinds of record prove it: an
-    import dated more than TAUTULLI_PRIOR_GAP_S before the NEWEST import, and
-    any file-deleted record whatever its age (a Library-Imported title has no
-    earlier import, so the delete written by its upgrade or Fix is the only
+class ImportHistory(NamedTuple):
+    earlier: bool  # a file existed before this arrival
+    first_import: Optional[float]  # epoch seconds; None when not known
+
+
+async def _import_history(arr, find_id, since: int,
+                          fail_open: bool = False) -> ImportHistory:
+    """With a configured Radarr or Sonarr that knows the item: `earlier` is
+    True when its history shows a file existed before the latest import,
+    meaning this add is an upgrade, a Fix or a re-import. Two kinds of record
+    prove it: an import dated more than TAUTULLI_PRIOR_GAP_S before the
+    NEWEST import and not after `since` (the Tautulli mark, epoch seconds),
+    and any file-deleted record whatever its age (a Library-Imported title has
+    no earlier import, so the delete written by its upgrade or Fix is the only
     evidence). The one exception is a file-deleted record with reason
-    "Upgrade" dated after the item's FIRST import and within the gap of
-    it: a brand new title upgraded in its first minutes is still new. A delete
-    in the same second as the first import is not exempt: a Library-Imported
-    title upgraded by an atomic move writes both in one second. A first
-    import (however late Plex lists it) does not count. A delete with no
-    reason counts. False when there is no such client, or it does not know
-    the item. A lookup error propagates so the caller reads the item again;
-    once `fail_open` is set (the retry window has passed) the error is logged
-    and the item counts as new, so it is announced rather than dropped."""
+    "Upgrade" dated after the item's FIRST import and within the gap of it,
+    or after a first import that is itself after `since`: a brand new title
+    upgraded before Usher first read it is still new. A delete in the same
+    second as the first import is not exempt: a Library-Imported title
+    upgraded by an atomic move writes both in one second. A first import
+    (however late Plex lists it) does not count. A delete with no reason
+    counts. `first_import` is the item's earliest import when `earlier` is
+    False and history holds one, else None. `earlier` is False when there is
+    no such client, or it does not know the item. A lookup error propagates
+    so the caller reads the item again; once `fail_open` is set (the retry
+    window has passed) the error is logged and the item counts as new, so it
+    is announced rather than dropped."""
     if arr is None:
-        return False
+        return ImportHistory(False, None)
     newest: list[int] = []
 
     def when_of(r):
@@ -333,13 +356,13 @@ async def _was_imported_before(arr, find_id,
         if is_import(r):
             if not newest:
                 newest.append(when)
-            return when < newest[0] - TAUTULLI_PRIOR_GAP_S
+            return when < newest[0] - TAUTULLI_PRIOR_GAP_S and when <= since
         return _delete_reason(r) != "upgrade"
 
     try:
         item_id = await find_id()
         if item_id is None:
-            return False
+            return ImportHistory(False, None)
         records = await arr.get_import_records(item_id, stop=before)
     except Exception:
         if not fail_open:
@@ -347,11 +370,11 @@ async def _was_imported_before(arr, find_id,
         logger.warning("Sonarr/Radarr history lookup failed past the retry "
                        "window; the Tautulli item is recorded as new",
                        exc_info=True)
-        return False
+        return ImportHistory(False, None)
     newest.clear()
     ordered = sorted(records, key=lambda r: when_of(r) or 0, reverse=True)
     if any(before(r) for r in ordered):
-        return True
+        return ImportHistory(True, None)
     imports = [when_of(r) for r in ordered
                if is_import(r) and when_of(r) is not None]
     first = min(imports) if imports else None
@@ -359,10 +382,11 @@ async def _was_imported_before(arr, find_id,
         when = when_of(r)
         if when is None or is_import(r):
             continue
-        if (first is not None and first < when <= first + TAUTULLI_PRIOR_GAP_S):
+        if first is not None and first < when and (
+                when <= first + TAUTULLI_PRIOR_GAP_S or first > since):
             continue
-        return True
-    return False
+        return ImportHistory(True, None)
+    return ImportHistory(False, first)
 
 
 async def _poll_tautulli(store, tautulli, radarr=None, sonarr=None) -> None:
@@ -441,13 +465,15 @@ async def _poll_tautulli(store, tautulli, radarr=None, sonarr=None) -> None:
                     tmdb, _tvdb = ids_from_guids(
                         await tautulli.get_metadata(key))
                 if tmdb:
-                    if await _was_imported_before(
-                            radarr, lambda: radarr_movie_id(tmdb),
-                            fail_open=not retry):
+                    history = await _import_history(
+                        radarr, lambda: radarr_movie_id(tmdb), since,
+                        fail_open=not retry)
+                    if history.earlier:
                         continue
                     await store.add_new_content(
                         f"tautulli:{key}", "movie", tmdb,
-                        item.get("title") or "?")
+                        item.get("title") or "?",
+                        imported_at=_db_time_of(history.first_import or added))
                 elif retry:
                     pending.append(added)
                 continue
@@ -472,14 +498,15 @@ async def _poll_tautulli(store, tautulli, radarr=None, sonarr=None) -> None:
                          or item.get("parent_title")
                          or (item.get("title") if kind == "show" else None)
                          or "?")
-                if await _was_imported_before(
-                        sonarr,
-                        lambda: sonarr_episode_id(tvdb, season, number),
-                        fail_open=not retry):
+                history = await _import_history(
+                    sonarr, lambda: sonarr_episode_id(tvdb, season, number),
+                    since, fail_open=not retry)
+                if history.earlier:
                     continue
                 await store.add_new_content(
                     f"tautulli:{ep_key}", "episode", tmdb, title, season,
-                    number, tvdb_id=tvdb or 0)
+                    number, tvdb_id=tvdb or 0,
+                    imported_at=_db_time_of(history.first_import or added))
         except Exception:
             if not retry:
                 logger.warning("Tautulli item %s skipped", key, exc_info=True)

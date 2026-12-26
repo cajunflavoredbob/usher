@@ -712,7 +712,9 @@ class UserStore:
             # movie or episode; for an episode tmdb_id and title name the
             # show. source_key ("radarr:<history id>") makes a record count
             # once however often it is read; pinged = 1 once the Follow
-            # pings for the row were handled.
+            # pings for the row were handled. added_at is when the poller
+            # recorded the row; imported_at is when the file was imported
+            # (UTC), NULL when not known.
             c.execute(
                 """
                 CREATE TABLE IF NOT EXISTS new_content (
@@ -725,7 +727,8 @@ class UserStore:
                     season INTEGER,
                     episode INTEGER,
                     added_at TEXT NOT NULL DEFAULT (datetime('now')),
-                    pinged INTEGER NOT NULL DEFAULT 0
+                    pinged INTEGER NOT NULL DEFAULT 0,
+                    imported_at TEXT
                 )
                 """
             )
@@ -949,7 +952,7 @@ class UserStore:
     # schema; 0 = any pre-stamp database (CREATE TABLE IF NOT
     # EXISTS never reconciles an existing old-shape table, and a missing
     # column is a permanent poller kill).
-    SCHEMA_VERSION = 9
+    SCHEMA_VERSION = 10
 
     # Full expected column sets, table -> (column, ADD COLUMN ddl). ALTER
     # TABLE ADD COLUMN needs a default for NOT NULL adds, so nullable/
@@ -1050,6 +1053,11 @@ class UserStore:
             # when a "Now available" DM did. A row made before this column
             # is a "Now available" one.
             ("by_episode", "ALTER TABLE availability_pinged ADD COLUMN by_episode INTEGER NOT NULL DEFAULT 0"),
+        ],
+        "new_content": [
+            # Schema 10: when the file was imported. A row made before this
+            # column reads as NULL (its added_at stands in).
+            ("imported_at", "ALTER TABLE new_content ADD COLUMN imported_at TEXT"),
         ],
         "broadcasts": [
             # A row made before this column is a typed Broadcast, so one that
@@ -2035,10 +2043,13 @@ class UserStore:
                               season: Optional[int] = None,
                               episode: Optional[int] = None,
                               tvdb_id: int = 0,
-                              added_at: Optional[str] = None) -> bool:
-        """Record one import. False when this source record was already
-        recorded, or the same movie or episode already has a row (from either
-        source), so an upgrade import never pings twice."""
+                              added_at: Optional[str] = None,
+                              imported_at: Optional[str] = None) -> bool:
+        """Record one import. `imported_at` (UTC 'YYYY-MM-DD HH:MM:SS') is
+        when the file was imported, None when not known. False when this
+        source record was already recorded, or the same movie or episode
+        already has a row (from either source), so an upgrade import never
+        pings twice."""
         def _do() -> bool:
             with self._conn() as c:
                 if media_type == "episode" and c.execute(
@@ -2056,11 +2067,12 @@ class UserStore:
                     """
                     INSERT OR IGNORE INTO new_content
                         (source_key, media_type, tmdb_id, tvdb_id, title,
-                         season, episode, added_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')))
+                         season, episode, added_at, imported_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, datetime('now')),
+                            ?)
                     """,
                     (source_key, media_type, tmdb_id, tvdb_id or 0, title,
-                     season, episode, added_at))
+                     season, episode, added_at, imported_at))
                 return cur.rowcount > 0
         return await self._run(_do)
 
@@ -2090,16 +2102,19 @@ class UserStore:
                     """, (start, end)).fetchall()
         return await self._run(_do)
 
-    async def first_episode_added_at(self, tmdb_id: int) -> Optional[str]:
-        """The earliest added_at (UTC 'YYYY-MM-DD HH:MM:SS') of any episode
-        row ever recorded for the show, or None when it has none."""
-        def _do() -> Optional[str]:
+    async def first_episode_times(self, tmdb_id: int
+                                  ) -> Optional[tuple[str, str]]:
+        """(earliest added_at, earliest import time) of the episode rows ever
+        recorded for the show, both UTC 'YYYY-MM-DD HH:MM:SS', or None when it
+        has none. A row with no imported_at counts its added_at."""
+        def _do() -> Optional[tuple[str, str]]:
             with self._conn() as c:
                 row = c.execute(
-                    "SELECT MIN(added_at) FROM new_content "
+                    "SELECT MIN(added_at), "
+                    "MIN(COALESCE(imported_at, added_at)) FROM new_content "
                     "WHERE media_type = 'episode' AND tmdb_id = ?",
                     (tmdb_id,)).fetchone()
-            return row[0] if row else None
+            return (row[0], row[1]) if row and row[0] else None
         return await self._run(_do)
 
     # The Digest and Coming soon frequency ticks, by slot name.
