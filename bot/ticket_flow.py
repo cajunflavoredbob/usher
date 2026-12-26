@@ -1736,6 +1736,7 @@ async def _submit_ticket_inner(
                                 kwargs["sonarr_series_id"] = poll_info.get("series_id")
                                 kwargs["sonarr_episode_id"] = poll_info.get("episode_id")
                                 kwargs["expected_episode_ids"] = poll_info.get("episode_ids")
+                                kwargs["seerr_tvdb_id"] = media.get("tvdb_id")
                             pending_id = await store.add_pending_autofix(**kwargs)
                             prefix = "🔧" if result.ok else "⚠️"
                             lines.append(f"{prefix} Auto-fix: {result.message}")

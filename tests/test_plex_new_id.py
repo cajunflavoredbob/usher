@@ -549,3 +549,27 @@ async def test_a_fix_whose_movie_is_gone_forgets_its_search(fresh_store):
     await poll_pending_autofixes(ctx)
     assert await _done(fresh_store, pid)
     assert pid not in plex_wait._found and pid not in plex_wait._searched_at
+
+
+async def test_a_reporters_auto_fix_on_a_new_ticket_stores_seerrs_tvdb_id():
+    from bot import ticket_flow
+    from seerr import CreatedIssue
+    from tests._handler_harness import make_link, make_update
+    media = {"type": "tv", "tmdb_id": 7, "tvdb_id": 900, "title": "Show",
+             "year": "2026", "seerr_media_id": 10}
+    ctx = make_ctx(admin_id=ADMIN, link=make_link(telegram_id=USER),
+                   user_data={"media": media, "issue_type": 1, "season": 1,
+                              "episode": 1, "description": "no sound"})
+    ctx.bot_data["seerr"].create_issue = AsyncMock(
+        return_value=CreatedIssue(id=77, url="http://seerr.example/issues/77"))
+    ctx.bot_data["allowlist"] = {USER}
+    ctx.bot_data["settings_store"].settings.daily_autofix_unlimited = True
+    result = FixResult.success("ok", steps_done=["delete", "search"],
+                               poll_info={"series_id": 8, "episode_id": 501,
+                                          "episode_ids": [501]})
+    upd = make_update(callback_data="x", user_id=USER)
+    with patch.object(ticket_flow, "run_arr_action",
+                      AsyncMock(return_value=result)):
+        await ticket_flow._submit_ticket_inner(upd, ctx, autofix=True)
+    kwargs = ctx.bot_data["store"].add_pending_autofix.call_args.kwargs
+    assert kwargs["seerr_tvdb_id"] == 900
