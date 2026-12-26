@@ -9,7 +9,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/cajunflavoredbob/usher/issues</Support>
   <Project>https://github.com/cajunflavoredbob/usher</Project>
-  <Overview>A Telegram bot and web admin panel for a Plex server and Seerr (the unified Overseerr/Jellyseerr successor). Users sign in with Plex, request movies and shows, browse what is trending, get told when a title becomes available, and report problems as Tickets. Optional self-service auto-fix tells Radarr or Sonarr to delete the file and re-search, and the admin can invite people to the Plex server. All configuration happens in a built-in admin web UI -- no environment variables required.</Overview>
+  <Overview>A Telegram bot and web admin panel for a Plex server and Seerr (the unified Overseerr/Jellyseerr successor). Users sign in with Plex, request movies and shows, browse what is trending, get told when a title becomes available, and report problems as Tickets. Optional self-service auto-fix tells Radarr or Sonarr to delete the file and re-search, and the Admin can invite people to the Plex server. First-run setup happens in a built-in admin web UI -- no environment variables required.</Overview>
   <Category>MediaApp:Other</Category>
   <WebUI>http://[IP]:[PORT:8765]/admin</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/cajunflavoredbob/usher/main/unraid-template.xml</TemplateURL>
@@ -38,7 +38,7 @@
   <Requires/>
   <DonateText/>
   <DonateLink/>
-  <Description>A Telegram bot for a Plex server and [Seerr](https://seerr.dev/): users request movies and shows, browse what is trending, get told when a title becomes available, and report problems as Tickets, with optional self-service auto-fix. The admin can invite people to the Plex server.&#xD;
+  <Description>A Telegram bot for a Plex server and [Seerr](https://seerr.dev/): Users request movies and shows, browse what is trending, get told when a title becomes available, and report problems as Tickets, with optional self-service auto-fix. The Admin can invite people to the Plex server.&#xD;
 &#xD;
 **Setup**&#xD;
 1. Install the container (no environment variables needed)&#xD;
@@ -51,7 +51,7 @@
 &#xD;
 **Web UI features**&#xD;
 - Edit any setting with hot reload (Telegram bot token + admin ID changes restart the container automatically)&#xD;
-- Download a backup (settings + mappings DB + encryption key): with a passphrase it is an encrypted `.usher-backup` file, without one a plain ZIP that holds every key and token in plain text&#xD;
+- Download a backup (settings + mappings DB + the encryption key file if there is one): with a passphrase it is an encrypted `.usher-backup` file, without one a plain ZIP, not encrypted, in which the bot token and service keys are readable&#xD;
 - Restore from backup (container restarts automatically)&#xD;
 - Change admin password&#xD;
 &#xD;

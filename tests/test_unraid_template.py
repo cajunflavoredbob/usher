@@ -20,7 +20,7 @@ def test_template_parses_as_xml():
     assert root.findtext("Name") == "usher"
 
 
-def test_template_date_is_the_date_of_the_newest_release_it_lists():
+def test_template_date_is_the_changelog_date_of_the_first_release_it_lists():
     root = _template()
     newest = re.match(r"### v(\d+\.\d+\.\d+)\s", root.findtext("Changes"))
     assert newest, "Changes does not start with a version heading"
@@ -30,7 +30,7 @@ def test_template_date_is_the_date_of_the_newest_release_it_lists():
     assert root.findtext("Date") == dated[1]
 
 
-def test_template_says_only_the_passphrase_backup_is_encrypted():
+def test_template_description_names_an_encrypted_usher_backup_and_a_plain_zip():
     text = _template().findtext("Description")
     assert "encrypted backup ZIP" not in text
     assert "encrypted `.usher-backup` file" in text

@@ -1,6 +1,6 @@
 # Usher
 
-A Telegram bot and web admin panel that sit in front of a Plex server and its [Seerr](https://seerr.dev/) request manager. Users sign in with Plex, which gives each one a Link. They then request movies and shows, browse what is trending, get told when a title becomes available, and report problems as Tickets. Requests and Tickets are made in Seerr as the actual user. The bot can also fix a bad file by telling Radarr or Sonarr to delete it and search again, and the Admin can invite people to the Plex server. Configuration is done through the built-in web admin panel.
+A Telegram bot and web admin panel that sit in front of a Plex server and its [Seerr](https://seerr.dev/) request manager. Users sign in with Plex, which gives each one a Link. They then request movies and shows, browse what is trending, get told when a title becomes available, and report problems as Tickets. Requests and Tickets are made in Seerr as the actual user. The bot can also fix a bad file by telling Radarr or Sonarr to delete it and search again, and the Admin can invite people to the Plex server. First-run setup is done through the built-in web admin panel.
 
 ## Features
 
@@ -57,7 +57,7 @@ Usher runs two things in one container:
 1. A **Telegram bot** (python-telegram-bot, long-polling, so no inbound Telegram URL is needed).
 2. An **HTTP server** (aiohttp) on port **8765** that serves the `/admin` web admin panel and receives Seerr webhooks at `/webhook/seerr`.
 
-All configuration lives in `/data/settings.json`, managed through the web admin panel. On first run, before a Panel account and the required fields exist, Usher starts in **setup-only mode** (just the web admin panel), then restarts into full mode once setup is complete.
+Settings saved in the web admin panel live in `/data/settings.json`. On first run, before a Panel account and the required fields exist, Usher starts in **setup-only mode** (just the web admin panel), then restarts into full mode once setup is complete.
 
 ## Install (Docker)
 
@@ -86,7 +86,7 @@ The container no longer runs Usher as root. It starts as root only long enough t
 Usher is not in Community Applications; the repo ships `unraid-template.xml` instead.
 
 1. Save [`unraid-template.xml`](https://raw.githubusercontent.com/cajunflavoredbob/usher/main/unraid-template.xml) on your server as `/boot/config/plugins/dockerMan/templates-user/my-usher.xml`. Do this for the first install only: Unraid saves the container's settings in that same file, so saving the template there again overwrites them.
-2. On the Docker tab, click **Add Container**, then pick **usher** in the **Template** list, under **User templates**.
+2. On the Docker tab, click **Add Container**, then pick **usher** under **User templates**.
 3. Set **App Data** (e.g. `/mnt/user/appdata/usher`) and the **Web UI / Webhook Port** (default `8765`). Start the container. The advanced view has **PUID** and **PGID**, which default to `99` and `100`. Leave them unless your appdata belongs to another user. On the first start after an upgrade, Usher changes the owner of existing files in App Data to that user.
 4. Do [First-run setup](#first-run-setup).
 
