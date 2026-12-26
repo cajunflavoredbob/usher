@@ -1,7 +1,7 @@
-"""#219: a title search or season lookup in the report flow that finishes
-after the report moved on (another title tapped, a newer search, a /cancel)
-changes nothing and ends quietly, so the filed Ticket and its Auto-fix act on the title the
-report names. The Auto-fix confirm names the show, season and episode."""
+"""#219: a title search or season lookup in the report flow that the report
+moves on from while the Seerr call runs (another title tapped, a newer
+search, a /cancel) changes nothing and ends quietly, so the filed Ticket and
+its Auto-fix act on the title the report names. The Auto-fix confirm names the show, season and episode."""
 from __future__ import annotations
 
 import asyncio
