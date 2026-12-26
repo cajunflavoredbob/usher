@@ -1,7 +1,8 @@
 """Access asks: a stranger whose Plex sign-in Seerr rejected asks the Admin
 for an Invite. See the Access ask entry in GLOSSARY.md.
 
-The Link flow's rejected-sign-in message carries "Ask for access" (see
+The Link flow's rejected-sign-in message carries "Ask for access", except
+to the Admin and while their Invite is listed as pending (see
 `offer_markup`, `remember_sign_in`). The tap shows what the Admin will see
 and a Send button; Send reads the person's Plex username and email from
 plex.tv with the fresh token (kept in memory only, for ACCESS_ASK_TOKEN_TTL_S)
@@ -119,7 +120,8 @@ _PREVIEW = ("🙋 <b>Ask the Admin for access</b>\n\n"
             "The Admin will see your Telegram name and @username (if you have "
             "one), and the username and email of the Plex account you just "
             "signed in with. They can "
-            "then invite you, or ignore the ask. Send it?")
+            "then invite you, tell you that you already have an Invite or "
+            "access, or ignore the ask. Send it?")
 
 
 async def access_ask_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -293,8 +295,9 @@ async def _send(update: Update, ctx: ContextTypes.DEFAULT_TYPE,
                    "Send it again?", _preview_markup())
         return
     forget_sign_in(ctx)
-    await show("📨 Sent to the Admin. If they approve, you'll get a message "
-               "here to accept the Invite in Plex and link again.", _end(hub))
+    await show("📨 Sent to the Admin. If they invite you, or find you already "
+               "have an Invite or access, you'll get a message here saying "
+               "what to do next.", _end(hub))
 
 
 async def access_ask_ignore(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:

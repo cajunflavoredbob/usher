@@ -108,7 +108,7 @@ async def test_an_accepted_share_seerr_still_refuses_keeps_the_refusal(
     assert ("🙋 Ask for access", ACCESS_ASK) in _buttons(kw["reply_markup"])
 
 
-async def test_unreadable_shares_keep_the_refusal_and_ask_for_access(
+async def test_an_unreadable_plex_account_keeps_the_refusal_and_ask_for_access(
         fresh_store):
     await _link_admin(fresh_store)
     ctx = _ctx(fresh_store)
@@ -247,7 +247,7 @@ async def test_a_refused_second_invite_finishes_an_ask_with_no_listed_share(
     ask_id, _ = await _sent_ask(fresh_store, [])
     ctx = _ctx(fresh_store)
     text = await _refused_invite(fresh_store, ctx, ask_id)
-    assert "closed the ask and told them" in text
+    assert "closed the ask and told them to accept an Invite Plex emailed" in text
     assert _status(fresh_store) == "approved"
     dm = ctx.bot.send_message.call_args.kwargs
     assert dm["chat_id"] == STRANGER
@@ -260,8 +260,11 @@ async def test_a_refused_invite_says_when_the_person_was_not_reached(
     ctx = _ctx(fresh_store)
     ctx.bot.send_message.side_effect = TelegramError("blocked")
     text = await _refused_invite(fresh_store, ctx, ask_id)
-    assert "couldn't message them" in text
+    assert ("couldn't message them: tell them to accept an Invite Plex "
+            "emailed them") in text
     assert "told them" not in text
+    edited = ctx.bot.edit_message_text.call_args.kwargs["text"]
+    assert "if Plex emailed them an Invite, they need to accept it" in edited
 
 
 async def test_a_refused_invite_for_a_share_accepted_meanwhile_closes_the_ask(

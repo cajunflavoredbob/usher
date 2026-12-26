@@ -82,6 +82,7 @@ async def test_ask_tap_previews_and_stores_nothing(fresh_store):
     await access_ask_start(upd, ctx)
     edit = upd.callback_query.edits[0]
     assert "email" in edit["text"] and "Telegram name" in edit["text"]
+    assert "you already have an Invite or access" in edit["text"]
     assert _callbacks(edit["reply_markup"]) == [ACCESS_SEND, ACCESS_CANCEL]
     ctx.bot_data["plex"].get_account.assert_not_called()
     assert _db(fresh_store).execute(
@@ -127,6 +128,7 @@ async def test_send_creates_one_open_ask_and_one_admin_dm(fresh_store):
     assert _callbacks(kwargs["reply_markup"]) == [
         f"{ACCESS_APPROVE}:{ask_id}", f"{ACCESS_IGNORE}:{ask_id}"]
     assert "Sent to the Admin" in upd.callback_query.edits[-1]["text"]
+    assert "already have an Invite or access" in upd.callback_query.edits[-1]["text"]
 
 
 async def test_the_admin_dm_is_not_recorded_in_the_admins_button_history(fresh_store):

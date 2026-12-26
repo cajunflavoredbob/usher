@@ -270,8 +270,8 @@ async def invite_access_start(update: Update,
                               ctx: ContextTypes.DEFAULT_TYPE) -> int:
     """Approve on an Access ask DM: enter the invite flow with the ask's
     email filled in, straight at the Library picker. Admin and DM only. The
-    picker leaves the DM as it is, so Approve stays on it until the Invite
-    is sent (cancelling leaves the ask open). With a pending Invite
+    picker is a new reply, so the DM is left as it is; cancelling leaves the
+    ask open. With a pending Invite
     or accepted Share already listed, the ask is closed instead and the
     person messaged."""
     if await refuse_outside_admin_dm(update, ctx):
@@ -677,7 +677,8 @@ _PLEX_REFUSED = Closing(
         "to the Plex server. If Plex emailed you an Invite, accept it first, "
         "then /link again."),
     outcome="✅ Closed: Plex says they already have a Share.",
-    unreached=_TELL_THEM_TO_ACCEPT)
+    unreached=("⚠️ Closed, but I couldn't message them: if Plex emailed them "
+               "an Invite, they need to accept it, then /link."))
 _NOT_CLOSED = "I couldn't close the ask. Tap its button again."
 
 
@@ -696,8 +697,9 @@ def _has_access_line(who: str, result: AskClose) -> str:
 async def _finish_shared_ask(ctx: ContextTypes.DEFAULT_TYPE, ask_id: int,
                              email: str) -> Optional[str]:
     """Plex refused an ask's Invite as already shared: close the ask and
-    message the person. Returns the Admin's line, or None when the ask was
-    already handled and no accepted Share is listed."""
+    message the person. Returns the Admin's line, or None when the ask row
+    is gone, or when no accepted Share is listed and the ask was no longer
+    open."""
     store: UserStore = ctx.bot_data["store"]
     refused = f"{email} already has a Share or a pending Invite on your server."
     try:
@@ -715,10 +717,10 @@ async def _finish_shared_ask(ctx: ContextTypes.DEFAULT_TYPE, ask_id: int,
         return None
     if result is AskClose.FAILED:
         return f"{refused} {_NOT_CLOSED}"
-    told = ("I closed the ask and told them to accept it."
-            if result is AskClose.TOLD else
+    told = ("I closed the ask and told them to accept an Invite Plex emailed "
+            "them." if result is AskClose.TOLD else
             "I closed the ask, but couldn't message them: tell them to "
-            "accept it.")
+            "accept an Invite Plex emailed them.")
     return (f"{refused} {told} If they can't find the email, remove the Invite "
             "(/uninvite, or the Plex web app's sharing settings), then /invite "
             "again and pick its libraries and end date.")
