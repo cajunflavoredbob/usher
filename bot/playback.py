@@ -46,8 +46,8 @@ def _pick_row(rows: list, media_type: str, season: Optional[int],
     row of that season (the whole Specials, with `specials`, season 0); an
     episode Ticket only that season and episode."""
     # Seerr sends 0 for "not set". Season 0 with an episode number is
-    # Specials; season 0 with no episode is a whole-show Ticket unless
-    # `specials` says it is the whole Specials.
+    # Specials; season 0 with no episode picks like a whole-show Ticket unless
+    # `specials` is set.
     episode = episode or None
     if episode is None and not specials:
         season = season or None

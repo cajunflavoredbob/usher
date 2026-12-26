@@ -1,14 +1,15 @@
 """A Ticket on the Specials (season 0) stays the Specials up to the Admin's Fix
-(#216). Seerr reads season 0 as "all seasons", so the report flow ends a
-whole-Specials report's message with a fixed mark line and records each
-Specials Ticket in the store. The Fix, Ask the Admin, the playback line, the
+(#216). A season 0 Ticket with no episode is the Specials or a whole show, so the report flow ends a
+whole-Specials report's message with a fixed mark line and tries to record each
+Specials Ticket it files in the store. The Fix, Ask the Admin, the playback line, the
 Admin's DMs and the Ticket card and list read the mark or that record. A
 season 0 Ticket Usher cannot tell apart gets no whole-scope Fix. The Fix runs
 on a real Sonarr client over a fake transport and a real temporary store.
 
-The last part pins the ids and scope each Fix sends to Sonarr and Radarr, the
-title a report files and the action a subtitle picker runs (findings 09-6
-and 10-6 of the full audit)."""
+The last part pins the ids and scope that the Admin's Redownload and Mark
+Failed and the blocklist on a repeat send to Sonarr and Radarr, the title a
+picked search result puts in the draft and the action a subtitle picker runs
+(findings 09-6 and 10-6 of the full audit)."""
 from __future__ import annotations
 
 import dataclasses
@@ -69,8 +70,7 @@ def _when(hours: float) -> str:
 
 def _ticket(*, season=0, episode=None, created_at=None, specials_marked=False,
             **kw) -> IssueListItem:
-    """A Ticket as get_issue reads it: its report read, with no Specials mark
-    unless `specials_marked`."""
+    """A Ticket as get_issue reads it. By default `specials_marked` is False: its report read, with no Specials mark."""
     return IssueListItem(
         id=42, issue_type=1, status=1,
         created_at=created_at or _when(2), tmdb_id=7, media_type="tv",
@@ -346,7 +346,7 @@ async def test_whole_specials_is_false_for_any_ticket_not_on_the_whole_season_ze
     assert await whole_specials(fresh_store, _ticket(episode=2)) is False
 
 
-async def test_whole_specials_is_none_when_the_store_cannot_be_read():
+async def test_whole_specials_is_none_for_an_unmarked_ticket_when_the_store_cannot_be_read():
     store = AsyncMock()
     store.is_specials_ticket.side_effect = RuntimeError("locked")
     assert await whole_specials(store, _ticket()) is None
@@ -390,7 +390,7 @@ async def test_a_marked_specials_ticket_with_no_store_record_fixes_only_the_spec
     assert sorted(fake.blocklisted) == blocklisted
 
 
-async def test_a_season_zero_ticket_whose_report_was_not_read_is_refused(fresh_store):
+async def test_an_unrecorded_season_zero_ticket_whose_report_was_not_read_is_refused(fresh_store):
     fake = FakeSonarr(SHOW)
     ctx = _ctx(fresh_store, _ticket(specials_marked=None), fake)
     upd = await _tap(tk_fix_confirm, ctx, f"{TK_FIX_CONFIRM}:42:d:3")
@@ -672,7 +672,7 @@ async def test_on_a_tv_repeat_mark_failed_deletes_the_tickets_own_episode():
     assert (log.kwargs["season"], log.kwargs["episode"]) == (2, 5)
 
 
-async def test_a_pick_from_the_search_list_files_the_title_tapped_not_the_first():
+async def test_a_pick_from_the_search_list_takes_the_title_tapped_not_the_first():
     ctx = make_ctx(admin_id=ADMIN)
     ctx.bot_data["seerr"].search.return_value = [
         MediaResult(media_type="movie", tmdb_id=500, title="Example Movie",

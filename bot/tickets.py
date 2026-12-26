@@ -1028,7 +1028,7 @@ class _FixContext:
     rating_key: Optional[str] = None   # the title's Plex rating key (Seerr)
     issue_type: Optional[int] = None   # the Ticket's Issue type (Seerr's number)
     reporter_id: Optional[int] = None  # the Reporter's Seerr user id
-    specials: bool = False  # a season 0 Ticket Usher filed on the Specials
+    specials: bool = False  # season 0, no episode: whole_specials answered True
 
     @property
     def whole(self) -> bool:
@@ -1038,8 +1038,7 @@ class _FixContext:
 
     @property
     def scope_season(self) -> Optional[int]:
-        """The season a whole-scope Fix covers: 0 for the Specials, None for
-        a whole show (Seerr writes "all seasons" as season 0, or none)."""
+        """The season a whole-scope Fix covers: 0 for the Specials, None for a whole show."""
         if self.specials:
             return 0
         return self.season or None

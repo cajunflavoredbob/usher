@@ -198,8 +198,7 @@ def format_status(summary: dict[str, str]) -> str:
 
 
 def is_season_zero_scope(media_type, season, episode) -> bool:
-    """A TV scope on season 0 with no episode: the whole Specials, or Seerr's
-    "all seasons"."""
+    """A TV scope on season 0 with no episode: the whole Specials or a whole show."""
     return media_type == "tv" and season == 0 and not episode
 
 
@@ -224,9 +223,8 @@ def format_media_label(
     base = title or "(unknown)"
     if year:
         base = f"{base} ({year})"
-    # Season 0 with an episode is one Specials episode (S00Exx). With none
-    # it is the whole Specials when `specials` says so, else Seerr's "all
-    # seasons", which renders nothing extra.
+    # Season 0 with an episode is one Specials episode (S00Exx). With none it is the whole Specials when
+    # `specials` says so, else nothing extra is rendered.
     if season is not None and episode:
         base += f" - S{int(season):02d}E{int(episode):02d}"
     elif season:
@@ -307,8 +305,7 @@ def format_scope_label(media_type, season, episode, *,
     'Season 1, Episode 5' / 'Season 1' / 'Specials, Episode 2' / 'Specials'
     / 'All seasons'. Empty for movies.
 
-    Season 0 with an episode is one Specials episode. Season 0 with no
-    episode is the Specials or Seerr's "all seasons": `specials` is
+    Season 0 with an episode is one Specials episode. Season 0 with no episode is the Specials or all seasons: `specials` is
     whole_specials' answer (True, False, or None when it can't be told,
     which reads 'Specials or all seasons'). No season reads 'All seasons'.
 
@@ -330,20 +327,19 @@ def format_scope_label(media_type, season, episode, *,
     return f"Season {season}"
 
 
-# A season 0 Ticket made this soon after Usher began recording Specials
-# Tickets still cannot be told apart (the two clocks may differ).
+# A season 0 Ticket with no episode, no Specials mark and no Specials record,
+# made this soon after Usher began recording Specials Tickets, still cannot be
+# told apart (the two clocks may differ).
 SPECIALS_CLOCK_MARGIN: Final = timedelta(hours=1)
 
 
 async def whole_specials(store, ticket) -> Optional[bool]:
-    """For a TV Ticket on season 0 with no episode: True when Usher filed it
-    on the Specials (its report ends with seerr.SPECIALS_MARK, or the store
-    holds its Specials record), False when it is Seerr's whole show (its
-    report read with no mark, made after Usher began recording Specials
-    Tickets, and not by the report flow), None when that can't be told (its
-    report not read, an older Ticket, one the report flow filed with neither
-    mark nor record, a failed read, or no `store`). False for any other
-    Ticket. Never raises."""
+    """For a TV Ticket on season 0 with no episode: True when its report ends
+    with seerr.SPECIALS_MARK or the store holds its Specials record. With
+    neither: False when its report was read, the store holds no follow-up
+    record of it and it was made at least SPECIALS_CLOCK_MARGIN after Usher
+    began recording Specials Tickets, else None. With no `store` or on a
+    failed read, None unless marked. False for any other Ticket. Never raises."""
     if not is_season_zero_scope(getattr(ticket, "media_type", None),
                                 getattr(ticket, "problem_season", None),
                                 getattr(ticket, "problem_episode", None)):
@@ -396,11 +392,11 @@ async def ticket_scope_label(seerr, store, payload: dict, ticket_id, media_type,
 
     Seerr puts `Affected Season`/`Affected Episode` in the `extra` array of
     the ISSUE_CREATED webhook only, and may leave the season out for season
-    0. Follow-up payloads carry neither, so absence there means "unknown",
+    0. A follow-up payload with no season or episode means "unknown",
     NOT the whole series. When the payload has no season, or has season 0
     with no episode and no Specials mark, the Ticket is fetched from the
     REST API: its season and episode fill a missing season. A new Ticket
-    with no season even then reads as season 0. For season 0 with no
+    with no season and no episode even then reads as season 0. For season 0 with no
     episode, `specials` for format_scope_label is True when the new Ticket's
     message (payload `message`) ends with seerr.SPECIALS_MARK; else
     whole_specials' answer when the fetched Ticket is on season 0 with no

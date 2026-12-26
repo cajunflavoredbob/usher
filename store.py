@@ -969,11 +969,11 @@ class UserStore:
                 )
                 """
             )
-            # Schema 11: one row per Ticket the report flow filed on the
-            # Specials (season 0). Seerr reads season 0 as "all seasons", so
+            # Schema 11: a row for a Ticket the report flow filed on the
+            # Specials (season 0). A season 0 Ticket with no episode is the Specials or a whole show, so
             # this row, or the Specials mark in the Ticket's Seerr message,
             # tells a Specials Ticket from a whole show. The poller mark is
-            # when the table first existed: an unmarked season 0 Ticket made
+            # when the table first existed: an unmarked season 0 Ticket with no episode made
             # before it cannot be told apart.
             c.execute(
                 """

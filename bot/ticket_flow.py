@@ -1554,9 +1554,9 @@ async def _submit_ticket_inner(
         return ConversationHandler.END
 
     whole_specials_report = is_season_zero_scope(media["type"], season, episode)
-    # Seerr reads season 0 as "all seasons": the mark in the Ticket's own
-    # record keeps a whole-Specials Ticket the Specials, whatever happens to
-    # the local writes below.
+    # A season 0 Ticket with no episode is the Specials or a whole show: the
+    # mark in the Ticket's own record keeps a whole-Specials Ticket the
+    # Specials for the Admin's Fix, whatever happens to the local writes below.
     full_message = (with_specials_mark(description) if whole_specials_report
                     else description)
 
@@ -1600,8 +1600,7 @@ async def _submit_ticket_inner(
         season=season if media["type"] == "tv" else None,
         episode=episode, specials=whole_specials_report,
     )
-    # The whole-season "(whole season)" hint is unique to this surface, so
-    # tack it on after the canonical label.
+    # Add the "(whole season)" hint after the canonical label.
     if media["type"] == "tv" and season and not episode:
         label += " (whole season)"
 
