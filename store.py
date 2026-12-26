@@ -720,8 +720,10 @@ class UserStore:
             # show. source_key ("radarr:<history id>") makes a record count
             # once however often it is read; pinged = 1 once the Follow
             # pings for the row were handled. added_at is when the poller
-            # recorded the row; imported_at is when the file was imported
-            # (UTC), NULL when not known.
+            # recorded the row; imported_at is the import time the poller
+            # passed (UTC): the history record's date, or on the Tautulli
+            # path history.first_import, else Plex's added-at; NULL when not
+            # known.
             c.execute(
                 """
                 CREATE TABLE IF NOT EXISTS new_content (
@@ -1062,8 +1064,8 @@ class UserStore:
             ("by_episode", "ALTER TABLE availability_pinged ADD COLUMN by_episode INTEGER NOT NULL DEFAULT 0"),
         ],
         "new_content": [
-            # Schema 10: when the file was imported. A row made before this
-            # column reads as NULL (its added_at stands in).
+            # Schema 10: imported_at, the row's import time. A row made
+            # before this column reads as NULL (its added_at stands in).
             ("imported_at", "ALTER TABLE new_content ADD COLUMN imported_at TEXT"),
         ],
         "broadcasts": [
@@ -2053,8 +2055,8 @@ class UserStore:
                               added_at: Optional[str] = None,
                               imported_at: Optional[str] = None) -> bool:
         """Record one import. `imported_at` (UTC 'YYYY-MM-DD HH:MM:SS') is
-        when the file was imported, None when not known. False when this
-        source record was already recorded, or the same movie or episode
+        the import time the caller passes, None when not known. False when
+        this source record was already recorded, or the same movie or episode
         already has a row (from either source), so an upgrade import never
         pings twice."""
         def _do() -> bool:
@@ -2111,9 +2113,9 @@ class UserStore:
 
     async def first_episode_times(self, tmdb_id: int
                                   ) -> Optional[FirstEpisodeTimes]:
-        """The earliest added_at and earliest import time of the episode rows
-        ever recorded for the show, or None when it has none. A row with no
-        imported_at counts its added_at."""
+        """The earliest added_at and earliest import time of the show's
+        episode rows still in new_content, or None when it has none. A row
+        with no imported_at counts its added_at."""
         def _do() -> Optional[FirstEpisodeTimes]:
             with self._conn() as c:
                 row = c.execute(

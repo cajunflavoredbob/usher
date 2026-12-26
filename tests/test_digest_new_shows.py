@@ -1,6 +1,7 @@
-"""A new show reaches the Digest however long after its import Usher's poll
-records it, on the Sonarr path and the Tautulli path, and a new title upgraded
-before Usher first reads it still counts as new (#230)."""
+"""A new show imported up to 71 minutes before Usher's poll records it
+reaches the Digest, on the Sonarr path and the Tautulli path, and a new title
+imported up to 3 hours before the poll and upgraded before Usher first reads
+it still counts as new (#230)."""
 from __future__ import annotations
 
 import sqlite3
@@ -18,8 +19,9 @@ from tests._handler_harness import make_ctx
 
 ADMIN_ID = 999
 USER = 1
-# Import times spread over one 15-minute poll: how long before the poll each
-# show's file was imported.
+# Offsets spread over one 15-minute poll, counted back from the poll: the
+# Sonarr test imports a show at each, and the Tautulli test lists shows in
+# Plex at SPREAD[1] to SPREAD[4].
 SPREAD = [timedelta(seconds=s) for s in (0, 120, 300, 540, 660, 780, 899)]
 
 
@@ -158,7 +160,7 @@ async def test_a_show_recorded_after_its_period_was_sent_is_listed_in_the_next(
     assert _listed(ctx) == ["📺 Show 1"]
 
 
-async def test_a_show_with_a_file_older_than_its_first_import_is_left_out(
+async def test_a_show_with_a_file_over_ten_minutes_older_than_its_first_import_is_left_out(
         fresh_store):
     await _linked_daily(fresh_store)
     poll = _utcnow()

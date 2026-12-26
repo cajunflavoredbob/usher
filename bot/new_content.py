@@ -3,11 +3,12 @@
 One job, every 15 minutes. It reads what Radarr and Sonarr imported since
 its last stored mark (`GET /history/since`, `downloadFolderImported`; or
 Tautulli's recently added list when Tautulli is linked), records
-each import once in the new_content table with its import time, then sends
-the Follow pings: new episodes are grouped per user and show into one DM
-with Watch now, and an episode is pinged once however many polls or restarts
-pass (the row's pinged flag is set as soon as its pings were handled). A
-Follow added after an episode was imported never gets that episode."""
+each new movie or episode in the new_content table, with an import time when
+one is known, then sends the Follow pings: new episodes are grouped per user
+and show into one DM with Watch now, and an episode is pinged once however
+many polls or restarts pass (the row's pinged flag is set as soon as its
+pings were handled). A Follow added after an episode was imported never
+gets that episode."""
 from __future__ import annotations
 
 import html
@@ -43,9 +44,8 @@ TAUTULLI_RETRY_S = 6 * 3600
 # one in the same second as the first import (an atomic move) counts. Plex's
 # own added_at, which can trail the import by hours, plays no part.
 TAUTULLI_PRIOR_GAP_S = 10 * 60
-# The longest believable lag between a title's first import and Usher first
-# recording it. A first import older than that belongs to a title that was
-# already on the server.
+# The lag between a title's first import and Usher first recording it past
+# which Usher no longer counts that import as the title's arrival.
 FIRST_RECORD_LAG = timedelta(days=1)
 
 
@@ -326,21 +326,20 @@ async def _import_history(arr, find_id, now: float,
     file-deleted record whatever its age (a Library-Imported title has no
     earlier import, so the delete written by its upgrade or Fix is the only
     evidence). An older import within FIRST_RECORD_LAG of `now` does not
-    count, so a title first imported in that time and imported again stays
-    new. The one exception to the delete rule is a file-deleted record with
-    reason "Upgrade" dated after the item's FIRST import and within the gap
-    of it, or after a first import no more than FIRST_RECORD_LAG before
-    `now`: a brand new title upgraded before Usher first read it is still
-    new. A delete in the same second as the first import is not exempt: a
-    Library-Imported title upgraded by an atomic move writes both in one
-    second. A first import alone (however late Plex lists it) does not
-    count. A delete with no reason counts. `first_import` is the item's
-    earliest import when `earlier` is False and history holds one, else
-    None. `earlier` is False when there is
-    no such client, or it does not know the item. A lookup error propagates
-    so the caller reads the item again; once `fail_open` is set (the retry
-    window has passed) the error is logged and the item counts as new, so it
-    is announced rather than dropped."""
+    count by itself. The one exception to the delete rule is a file-deleted
+    record with reason "Upgrade" dated after the item's FIRST import and
+    within the gap of it, or after a first import no more than
+    FIRST_RECORD_LAG before `now`: a brand new title upgraded before Usher
+    first read it is still new. A delete in the same second as the first
+    import is not exempt: a Library-Imported title upgraded by an atomic
+    move writes both in one second. A first import alone (however late Plex
+    lists it) does not count. A delete with no reason counts. `first_import`
+    is the item's earliest import when `earlier` is False and history holds
+    one, else None. `earlier` is False when there is no such client, or it
+    does not know the item. A lookup error propagates so the caller reads
+    the item again; once `fail_open` is set (the retry window has passed)
+    the error is logged and the item counts as new, so it is announced
+    rather than dropped."""
     if arr is None:
         return ImportHistory(False, None)
     newest: list[int] = []

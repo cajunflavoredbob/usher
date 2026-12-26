@@ -6,16 +6,16 @@ on its day for Weekly and Monthly) it sends each Linked user who ticked that
 slot the new titles from the new_content table (the same table the Follow
 pings read, filled by bot.new_content) since the slot's previous send. A movie
 is listed when its first import falls in the period. A show is listed only
-when its earliest row ever falls in the period and every episode file Sonarr
-holds for it was added no more than IMPORT_GRACE before the show's earliest
-import on record (or before that row, when the import is more than
-FIRST_RECORD_LAG older than it) and before the period ends, so new episodes
-or a new season of a show already on the server are never listed (a show
-Sonarr cannot be asked about is left out). A row's period is set by when the
-poller recorded it, never by its import time, so no row lands in a period
-already sent. Each
-user's message leaves out the titles they Subscribe to (a title already pinged
-on arrival too) or Requested themselves, ranks the rest by TMDb popularity
+when its earliest row still in new_content falls in the period and every
+episode file Sonarr holds for it was added no more than IMPORT_GRACE before
+the show's earliest import on record (or before that row, when the import is
+more than FIRST_RECORD_LAG older than it) and before the period ends, so a
+show with an episode file added more than IMPORT_GRACE before its anchor is
+never listed (a show Sonarr cannot be asked about is left out). A row's
+period is set by when the poller recorded it, never by its import time, so
+no row lands in a period already sent. Each user's message leaves out the
+titles they Subscribe to (a title already pinged on arrival too) or
+Requested themselves, ranks the rest by TMDb popularity
 (highest first, ties by title), lists up to the user's titles per message and
 counts the rest as "and N more". A user's first Digest that goes out opens
 with an intro (what it is, the schedule lines of the slots the Admin offers,
@@ -245,10 +245,11 @@ async def _new_titles(app, rows: list[tuple], start: datetime,
                       end: datetime) -> list[Title]:
     """The period's new titles, most popular first, ties by title: each
     movie with a first import in the rows, and each show whose earliest row
-    ever falls in the period and whose every episode file was added no more
-    than IMPORT_GRACE before its anchor and before the period ends. The
-    anchor is the show's earliest import on record when that is at most
-    FIRST_RECORD_LAG before its earliest row, else that row's time."""
+    still in new_content falls in the period and whose every episode file
+    was added no more than IMPORT_GRACE before its anchor and before the
+    period ends. The anchor is the show's earliest import on record when
+    that is at most FIRST_RECORD_LAG before its earliest row, else that
+    row's time."""
     sonarr = app.bot_data.get("sonarr")
     seerr = app.bot_data.get("seerr")
     store = app.bot_data["store"]
