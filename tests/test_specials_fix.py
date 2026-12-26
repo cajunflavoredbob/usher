@@ -163,10 +163,10 @@ async def test_redownload_on_a_specials_ticket_deletes_and_searches_only_the_spe
     ctx = _ctx(fresh_store, _ticket(), fake)
     await _tap(tk_fix_confirm, ctx, f"{TK_FIX_CONFIRM}:42:d:2")
     assert sorted(fake.deleted) == [1, 2]
-    assert fake.searched == [[6, 7]]
+    assert fake.searched == [[6, 7, 9]]
     assert fake.blocklisted == []
     (row,) = await fresh_store.list_pending_autofixes()
-    assert (row.sonarr_series_id, row.expected_episode_ids) == (8, [6, 7])
+    assert (row.sonarr_series_id, row.expected_episode_ids) == (8, [6, 7, 9])
     assert row.sonarr_season == 0
     assert row.label == "Show (2020) - Specials"
 
@@ -179,7 +179,7 @@ async def test_mark_failed_on_a_specials_ticket_blocklists_only_the_specials_gra
     await _tap(tk_fix_confirm, ctx, f"{TK_FIX_CONFIRM}:42:m:2")
     assert sorted(fake.blocklisted) == [601, 602]
     assert sorted(fake.deleted) == [1, 2]
-    assert fake.searched == [[6, 7]]
+    assert fake.searched == [[6, 7, 9]]
 
 
 async def test_a_fix_on_one_specials_episode_deletes_only_that_episode_file(
@@ -387,7 +387,7 @@ async def test_a_marked_specials_ticket_with_no_store_record_fixes_only_the_spec
         created_at=_when(0.5) if created_at == "margin" else created_at), fake)
     await _tap(tk_fix_confirm, ctx, f"{TK_FIX_CONFIRM}:42:{letter}:2")
     assert sorted(fake.deleted) == [1, 2]
-    assert fake.searched == [[6, 7]]
+    assert fake.searched == [[6, 7, 9]]
     assert sorted(fake.blocklisted) == blocklisted
 
 

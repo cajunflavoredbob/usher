@@ -29,7 +29,7 @@ from telegram.ext import (
     filters,
 )
 
-from fix_result import FixResult
+from fix_result import FixResult, search_again_text
 from http_util import user_friendly_message
 from radarr import RadarrClient
 from seerr import (CreatedIssue, PlexTokenInvalidError, SeerrClient,
@@ -1766,8 +1766,8 @@ async def _submit_ticket_inner(
                         # No search step ran, so there's nothing to poll for.
                         lines.append(f"⚠️ Auto-fix: {result.message}")
                         if result.search_failed:
-                            lines.append("The search must be started again: "
-                                         "the admin can do it from the Ticket.")
+                            lines.append(search_again_text(
+                                "the admin can do it from the Ticket"))
             finally:
                 end_action(ctx, media_key)
 

@@ -185,6 +185,12 @@ def search_failure(exc: APIError, what: str = "the search") -> str:
     return f"{what} didn't start {reason_text(exc)}"
 
 
+def search_again_text(how: str) -> str:
+    """The line after a result whose search call failed: "The search must
+    be started again: `how`." """
+    return f"The search must be started again: {how}."
+
+
 def search_failed_result(exc: APIError, steps: list[str], *,
                          poll_info: Optional[dict],
                          before: "ReleaseFingerprint",

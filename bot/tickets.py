@@ -37,7 +37,7 @@ from telegram.ext import (
 )
 
 from fix_kinds import KIND_MARK_FAILED, KIND_REDOWNLOAD
-from fix_result import FixResult
+from fix_result import FixResult, search_again_text
 from http_util import user_friendly_message
 from radarr import RadarrClient
 from seerr import ISSUE_STATUS_RESOLVED, PlexTokenInvalidError, SeerrClient
@@ -752,8 +752,9 @@ async def tk_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                    "video file from disk before searching for a replacement.")
     elif whole:
         warning = ("⚠️ Both options try to delete every episode file in this scope "
-                   "from disk before searching for replacements. You will be "
-                   "asked to confirm first.")
+                   "from disk before searching for replacements; a scope with "
+                   "no file is only searched. You will be asked to confirm "
+                   "first.")
     else:
         warning = ("⚠️ Both options delete the current file from disk before "
                    "searching for a replacement.")
@@ -1299,6 +1300,37 @@ class _ProgressCard:
         self.message_id = None
 
 
+def _is_progress_card(message, ticket_id: int) -> bool:
+    """True when `message`'s only button is the Progress card's Try again."""
+    return keyboard_callbacks(message) == [f"{TK_FIX_REDOWNLOAD}:{ticket_id}"]
+
+
+class _NewMessageQuery:
+    """Stands in for a tapped query so that its edits go to a new message,
+    sent on the first edit, and the tapped message keeps its text and
+    buttons."""
+
+    def __init__(self, q, bot):
+        self._q = q
+        self._bot = bot
+        self._sent = None
+        self.data = q.data
+        self.from_user = q.from_user
+        self.message = q.message
+
+    async def answer(self, *args, **kwargs):
+        return await self._q.answer(*args, **kwargs)
+
+    async def edit_message_text(self, text: str, **kwargs):
+        if self._sent is None:
+            self._sent = await self._q.message.reply_text(text, **kwargs)
+            self.message = self._sent
+            return self._sent
+        return await self._bot.edit_message_text(
+            chat_id=self._sent.chat_id, message_id=self._sent.message_id,
+            text=text, **kwargs)
+
+
 _CONFIRM_LETTER: Final = {"redownload": "d", "mark_failed": "m"}
 _STRATEGY_FOR_LETTER: Final = {v: k for k, v in _CONFIRM_LETTER.items()}
 
@@ -1394,7 +1426,8 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
     working state, result and download progress go on a new Progress card.
     A Fix that can't start leaves its reason and "⬅️ Ticket" on the Ticket
     card; one that starts but whose Arr call didn't run does the same and
-    deletes the Progress card."""
+    deletes the Progress card. Try again on a Progress card leaves that card
+    as it is: what the Ticket card would show goes in a new message."""
     q = update.callback_query
     # Admin check before the blank answer: a query takes one answer, so
     # answering first would swallow the "Admin only." toast.
@@ -1408,6 +1441,10 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
         return
     # Read before the first edit below strips the keyboard.
     origin = _card_origin(q.message)
+    if origin is Origin.NONE and _is_progress_card(q.message, ticket_id):
+        # The Progress card's Try again: its result stays, the rerun goes
+        # in a new message.
+        q = _NewMessageQuery(q, ctx.bot)
     # Try again always goes back through the Fix button itself (and, on a
     # whole season or show, its confirm step).
     retry = (f"{TK_FIX_REDOWNLOAD if strategy == 'redownload' else TK_FIX_MARK_FAILED}"
@@ -1506,9 +1543,12 @@ async def apply_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *,
         tail = "\n\n🔔 I'll DM when the new file finishes downloading." if result.should_poll else ""
         markup = None
         if result.search_failed:
-            # Redownload: with the file gone it only searches, where a
-            # one-file Mark Failed would blocklist the same release again.
-            tail = "\n\nThe search must be started again: tap Try again."
+            # Redownload, where a one-file Mark Failed would blocklist the
+            # same release again.
+            how = ("tap Try again to search every episode with no file (any "
+                   "file still left is deleted first)" if fix.whole
+                   else "tap Try again")
+            tail = f"\n\n{search_again_text(how)}"
             markup = InlineKeyboardMarkup([[try_again_button(
                 f"{TK_FIX_REDOWNLOAD}:{ticket_id}")]])
         await card.show(

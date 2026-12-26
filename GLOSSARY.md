@@ -78,7 +78,7 @@ The message Usher sends about an open Ticket with no Auto-fix, once at the Follo
 _Avoid_: nudge
 
 **Fix**:
-Replacing a bad file named in a Ticket. The Admin can also Fix a whole season, the whole Specials or a whole show: Redownload or Mark failed first shows a confirm with the count of episode files, then replaces only the episodes that have a file, with one Progress card for the run. Specials are left out of a whole show. A season 0 Ticket the bot cannot tell apart as the Specials or a whole show, such as one made before it marked Specials reports, gets no whole Fix, only a line saying to fix it by hand.
+Replacing a bad file named in a Ticket. The Admin can also Fix a whole season, the whole Specials or a whole show: Redownload or Mark failed first shows a confirm with the count of episode files, then replaces the episodes that have a file and searches the ones with no file too, with one Progress card for the run. A scope with no file gets a confirm for a search, and nothing is deleted. Specials are left out of a whole show. A season 0 Ticket the bot cannot tell apart as the Specials or a whole show, such as one made before it marked Specials reports, gets no whole Fix, only a line saying to fix it by hand.
 
 **Redownload**:
 A Fix that deletes the file and searches for it again.

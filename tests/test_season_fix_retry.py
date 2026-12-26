@@ -1,6 +1,8 @@
 """A whole-season Fix whose search failed can be run again: a scope where no
-episode has a file searches those episodes and deletes nothing. A search
-that fails after a delete says the file is gone and offers Try again. A
+episode has a file searches those episodes and deletes nothing, and one
+with files left deletes them and searches them with every episode that has
+no file. A search that fails after a delete says the file is gone, and the
+Admin's Progress card offers Try again, which keeps that card's text. A
 settings save mid-run leaves the client the Fix holds open. A long
 whole-season result still fits one message, and its counts match what ran."""
 from __future__ import annotations
@@ -12,8 +14,10 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from telegram import InlineKeyboardMarkup
 
 from bot.callback_prefixes import TK_FIX_CONFIRM, TK_FIX_REDOWNLOAD
+from bot.hub import try_again_button
 from bot.tickets import _ProgressCard, apply_fix, tk_fix_confirm, tk_fix_redownload
 from fix_result import FixResult
 from radarr import RadarrClient
@@ -33,7 +37,8 @@ def _no_retry_sleep(monkeypatch):
 
 
 class _DroppingSonarr(FakeSonarr):
-    """FakeSonarr whose deleted files are gone from the episode list."""
+    """FakeSonarr that sets hasFile False and episodeFileId 0 on the
+    episodes of a file once its DELETE succeeds."""
 
     def _handle(self, request: httpx.Request) -> httpx.Response:
         response = super()._handle(request)
@@ -76,6 +81,47 @@ async def test_a_second_run_after_a_failed_search_searches_the_episodes_with_no_
                                 "episode_ids": [1, 2, 3]}
 
 
+async def test_try_again_after_a_partly_failed_run_deletes_the_file_left_and_searches_every_episode():
+    fake = _DroppingSonarr(_season_one(), fail_search=True, fail_delete={13})
+    first = await fake.client.auto_fix_scope(42, 1)
+    assert first.search_failed and fake.deleted == [11, 12]
+    fake.fail_search, fake.fail_delete = False, set()
+    second = await fake.client.auto_fix_scope(42, 1)
+    assert fake.deleted == [11, 12, 13]
+    assert fake.searched == [[1, 2, 3]]
+    assert second.status == "ok"
+    assert ("deleted 1 episode file, and triggered re-search for 3 episodes "
+            "(2 with no file before this run).") in second.message
+    assert second.poll_info["episode_ids"] == [1, 2, 3]
+
+
+async def test_a_failed_search_names_the_episodes_with_no_file_it_covered():
+    fake = FakeSonarr([_ep(1, 1, 1, 11), _ep(2, 1, 2)], fail_search=True)
+    result = await fake.client.auto_fix_scope(42, 1)
+    assert ("deleted 1 episode file, but the search for 2 episodes (1 with no "
+            "file before this run) didn't start") in result.message
+
+
+def test_one_reason_past_the_named_ones_is_one_other_error():
+    from sonarr import _scope_failure
+    failed = [SonarrEpisode(i, 1, i, "E", True, i) for i in range(1, 5)]
+    assert _scope_failure(failed, ["a", "b", "c", "d"]).endswith(
+        "a; b; c; and 1 other error.")
+    assert _scope_failure(failed, ["a", "b", "c", "d", "e"]).endswith(
+        "a; b; c; and 2 other errors.")
+
+
+async def test_a_scope_whose_files_have_no_id_says_there_is_no_file_to_delete():
+    fake = FakeSonarr([_ep(5, 2, 2)])
+    fake.episodes[0]["hasFile"] = True
+    scope, err = await fake.client.read_scope(42, 2)
+    assert scope is None and err.status == "failed"
+    assert "lists no episode in" not in err.message
+    assert err.message == ("The download system lists a file for each episode "
+                           "in season 2 but no file to delete, so there is "
+                           "nothing to fix.")
+
+
 async def test_a_scope_with_no_file_reads_as_a_search_of_its_episodes():
     fake = FakeSonarr([_ep(5, 2, 2), _ep(7, 2, 3)])
     scope, err = await fake.client.read_scope(42, 2)
@@ -97,6 +143,7 @@ async def test_a_search_only_run_whose_search_fails_deleted_nothing_and_is_faile
     result = await fake.client.auto_fix_scope(42, 2)
     assert result.status == "failed"
     assert "Nothing was deleted" in result.message
+    assert fake.deleted == []
 
 
 def _search_only_ctx():
@@ -212,6 +259,36 @@ async def test_the_progress_card_of_a_failed_search_offers_try_again_through_red
     ctx.bot_data["store"].add_pending_autofix.assert_not_called()
 
 
+async def test_try_again_on_the_progress_card_keeps_the_card_and_works_in_a_new_message():
+    result = FixResult.success("Deleted file and triggered re-search.",
+                               ["delete", "search"], poll_info={"movie_id": 555})
+    ctx = _movie_ctx(result)
+    upd = make_update(callback_data=f"{TK_FIX_REDOWNLOAD}:5", user_id=999)
+    q = upd.callback_query
+    q.message.reply_markup = InlineKeyboardMarkup([[try_again_button(
+        f"{TK_FIX_REDOWNLOAD}:5")]])
+    await tk_fix_redownload(upd, ctx)
+    assert q.edits == [] and q.markup_edits == []
+    assert q.message.reply_calls[0]["text"] == "⏳ Starting Redownload for #5..."
+    ctx.bot_data["radarr"].auto_fix.assert_awaited_once()
+
+
+async def test_the_try_again_line_of_a_whole_season_says_what_it_searches():
+    from tests.test_whole_scope_fix import _ctx as scope_ctx
+    ctx = scope_ctx(season=1)
+    ctx.bot_data["sonarr"].auto_fix_scope.return_value = FixResult.partial(
+        "'Show' season 1: deleted 10 episode files, but the search didn't "
+        "start (x).", ["delete"], poll_info={"series_id": 8, "episode_id": 100,
+                                             "episode_ids": [100]},
+        search_failed=True)
+    upd = make_update(callback_data=f"{TK_FIX_CONFIRM}:42:d:10", user_id=ADMIN)
+    await tk_fix_confirm(upd, ctx)
+    final = ctx.bot.edit_message_text.call_args.kwargs["text"]
+    assert final.endswith(
+        "The search must be started again: tap Try again to search every "
+        "episode with no file (any file still left is deleted first).")
+
+
 async def test_a_partial_fix_that_searched_gets_no_try_again():
     result = FixResult.partial("half", ["delete", "search"],
                                poll_info={"movie_id": 555})
@@ -260,13 +337,20 @@ async def test_a_settings_save_during_a_whole_season_fix_keeps_the_client_open_u
     holder.bot_data.update(admin_id=1, sonarr=client,
                            settings_store=SimpleNamespace(settings=Settings()))
     fix = asyncio.create_task(client.auto_fix_scope(42, 1))
-    while len(deletes) < 2:
-        await _real_sleep(0)
-    app_mod._build_clients_from_settings(holder)
-    for _ in range(20):
-        await _real_sleep(0)
-    assert not client._client.is_closed
-    release.set()
+
+    async def _second_delete():
+        while len(deletes) < 2 and not fix.done():
+            await _real_sleep(0)
+
+    try:
+        await asyncio.wait_for(_second_delete(), 5)
+        assert len(deletes) == 2, "the Fix ended before its second delete"
+        app_mod._build_clients_from_settings(holder)
+        for _ in range(20):
+            await _real_sleep(0)
+        assert not client._client.is_closed
+    finally:
+        release.set()
     result = await asyncio.wait_for(fix, 5)
     assert result.status == "ok"
     assert sorted(deletes) == [11, 12, 13]

@@ -130,14 +130,14 @@ async def test_redownload_a_whole_show_covers_every_season_from_one_and_leaves_s
     result = await fake.client.auto_fix_scope(42, None)
     assert result.status == "ok"
     assert sorted(fake.deleted) == [11, 12, 13, 21]
-    assert fake.searched == [[1, 2, 3, 4]]
+    assert fake.searched == [[1, 2, 3, 4, 5]]
 
 
-async def test_a_whole_scope_fix_skips_episodes_that_have_no_file():
+async def test_a_whole_scope_fix_deletes_the_files_and_searches_the_episodes_with_none_too():
     fake = FakeSonarr(SHOW)
     await fake.client.auto_fix_scope(42, 2)
     assert fake.deleted == [21]
-    assert fake.searched == [[4]]
+    assert fake.searched == [[4, 5]]
 
 
 async def test_a_scope_with_no_file_in_it_only_searches_its_episodes():
@@ -157,11 +157,11 @@ async def test_a_file_shared_by_two_episodes_is_deleted_once_and_both_are_search
                                 "episode_ids": [1, 2, 3]}
 
 
-async def test_the_run_carries_one_poll_info_with_every_touched_episode_and_no_fingerprint():
+async def test_the_run_carries_one_poll_info_with_every_searched_episode_and_no_fingerprint():
     fake = FakeSonarr(SHOW)
     result = await fake.client.auto_fix_scope(42, None)
     assert result.poll_info == {"series_id": 8, "episode_id": 1,
-                                "episode_ids": [1, 2, 3, 4]}
+                                "episode_ids": [1, 2, 3, 4, 5]}
     assert not result.before.known
     assert result.should_poll
 
