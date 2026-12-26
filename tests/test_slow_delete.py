@@ -633,7 +633,7 @@ async def test_a_whole_season_redownload_whose_delete_was_refused_says_nothing_w
     assert not app.searched()
 
 
-# --- a file whose delete may still be running gets no second DELETE ---
+# --- a file not seen gone gets no second DELETE for a while ---
 
 
 async def test_a_second_mark_failed_on_a_file_not_seen_gone_sends_no_second_delete(

@@ -86,8 +86,8 @@ class RadarrClient:
                                 movie_id: int) -> DeleteOutcome:
         """Delete the movie's file and wait it out (see
         http_util.delete_file). The DELETE is resent only after a connect
-        failure or a 429, and not sent while an earlier one may still be
-        running."""
+        failure or a 429; delete_file sends none for a file it holds in
+        _still_removing."""
         return await delete_file(
             self._client, f"/moviefile/{movie_file_id}", service=_SERVICE,
             has_file=lambda: self.movie_has_file(movie_id))

@@ -260,7 +260,8 @@ _DELETE_UNSURE_STATUSES = {408, 502, 504}
 _now = time.monotonic
 
 # A file DELETE whose answer was lost or a 408, 502 or 504 may still be
-# running in the app: (app base URL, file URL) -> when it was sent. Until the
+# running in the app: (app base URL, file URL) -> when its answer was lost or
+# its 408, 502 or 504 came back. Until the
 # file is seen gone, for STILL_REMOVING_KEEP_S, a later delete_file of that
 # file sends no DELETE and only checks for it. Memory only.
 STILL_REMOVING_KEEP_S = 30 * 60.0
@@ -314,9 +315,10 @@ async def delete_file(
     poll_s: Optional[float] = None,
 ) -> DeleteOutcome:
     """Send a file DELETE. The DELETE is resent only after a connect
-    failure or a 429. Within STILL_REMOVING_KEEP_S of a delete of the same
-    file on the same app that ended still_deleting, no DELETE is sent: the
-    file is only checked for, as after a lost answer.
+    failure or a 429. Within STILL_REMOVING_KEEP_S of a DELETE of the same
+    file on the same app failing with a lost answer or a 408, 502 or 504,
+    no DELETE is sent unless a delete_file check has since seen the file
+    gone: the file is only checked for, as after a lost answer.
     A refusal is followed by one `has_file` check; a lost or proxy-timed-out
     answer by a `has_file` check every `poll_s` (DELETE_POLL_S) until the
     file is gone or `wait_s` (DELETE_WAIT_S) has passed (see poll_until).
@@ -355,8 +357,9 @@ async def delete_file(
                         what="the file after a delete"):
         _still_removing.pop(key, None)
         return DeleteOutcome("deleted")
-    logger.warning("%s: file not seen gone %.0fs after a delete whose answer "
-                   "was lost or a 408, 502 or 504", service, wait_s)
+    logger.warning("%s: file not seen gone after %.0fs of checks for a delete "
+                   "whose answer was lost or a 408, 502 or 504",
+                   service, wait_s)
     return DeleteOutcome("still_deleting", error)
 
 
